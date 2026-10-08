@@ -134,3 +134,10 @@ def cmd_init(ctx: Ctx, args) -> int:
     tables = ctx.con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]
     print(f"db={ctx.settings.db_path} tables={tables}")
     return 0
+
+
+@step("rospatent", "загрузить свежий CSV реестра товарных знаков Роспатента")
+def step_rospatent(ctx: Ctx) -> dict:
+    from brands.sources import rospatent
+
+    return rospatent.update(ctx.con, ctx.http, ctx.settings.cache_dir)

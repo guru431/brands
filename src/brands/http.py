@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
+import ssl
 import time
 import urllib.robotparser
 from collections.abc import Callable
@@ -11,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import certifi
 import httpx
 
 from brands import clock
@@ -19,6 +22,15 @@ USER_AGENT = "ktovladeet-bot/0.1 (+https://ktovladeet.ru/about/)"
 ROBOTS_AGENT = "ktovladeet-bot"
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 BACKOFF = (0.0, 5.0, 20.0)
+EXTRA_CA = Path(__file__).with_name("extra_ca.pem")
+
+
+@functools.cache
+def ssl_context() -> ssl.SSLContext:
+    """Корни certifi + промежуточные сертификаты, которые некоторые серверы не отдают (rospatent.gov.ru)."""
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    ctx.load_verify_locations(cafile=str(EXTRA_CA))
+    return ctx
 
 
 class FetchError(RuntimeError):
@@ -59,7 +71,7 @@ class Http:
         self._last: dict[str, float] = {}
         self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
         self._client = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
-                                    transport=transport)
+                                    verify=ssl_context(), transport=transport)
 
     def close(self) -> None:
         self._client.close()
