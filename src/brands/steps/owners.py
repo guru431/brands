@@ -90,6 +90,8 @@ def run(con: sqlite3.Connection, checko, settings, *, max_age_days: int = 7, max
             counts["stopped"] = 1
             break
         except CheckoError:
+            # ошибка по этому ИНН — следующая попытка при плановой перепроверке, не каждую ночь
+            con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org_id))
             counts["errors"] += 1
             continue
         try:

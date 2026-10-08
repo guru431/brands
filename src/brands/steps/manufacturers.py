@@ -80,6 +80,9 @@ def run(con: sqlite3.Connection, checko, llm, settings) -> dict[str, int]:
             counts["stopped"] = 1
             break
         except (CheckoError, LlmError):
+            # отказ — не повод повторять каждую ночь (спецификация 4.3): следующая попытка через RETRY_DAYS
+            with tx(con):
+                _mark(con, row["name_norm"], None, "unresolved", None, None)
             counts["errors"] += 1
             continue
         with tx(con):
