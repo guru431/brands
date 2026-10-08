@@ -156,3 +156,10 @@ def step_rospatent(ctx: Ctx) -> dict:
     from brands.sources import rospatent
 
     return rospatent.update(ctx.con, ctx.http, ctx.settings.cache_dir)
+
+
+@step("shelf", "обойти категории напитков «Магнита»: бренды и производители")
+def step_shelf(ctx: Ctx) -> dict:
+    from brands.steps import shelf
+
+    return shelf.run(ctx.con, ctx.http, ctx.settings)

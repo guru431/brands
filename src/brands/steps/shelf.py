@@ -1,0 +1,66 @@
+"""Шаг 1. Полка: бренды и производители в категориях напитков «Магнита». Берутся только факты."""
+from __future__ import annotations
+
+import sqlite3
+
+from brands import clock, store
+from brands.db import tx
+from brands.http import FetchError
+from brands.norm import match_key, norm_name, org_query
+from brands.sources import magnit
+
+_UPSERT_ITEM = (
+    "INSERT INTO shelf_item(retailer, sku, name, brand_raw, manufacturer_raw, manufacturer_norm, category_id, url, "
+    "source_id, brand_id, observed_at) VALUES ('magnit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "ON CONFLICT(retailer, sku) DO UPDATE SET name = excluded.name, brand_raw = excluded.brand_raw, "
+    "manufacturer_raw = excluded.manufacturer_raw, manufacturer_norm = excluded.manufacturer_norm, "
+    "category_id = excluded.category_id, url = excluded.url, source_id = excluded.source_id, "
+    "brand_id = excluded.brand_id, observed_at = excluded.observed_at"
+)
+
+
+def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
+    counts = {"pages": 0, "products": 0, "skipped": 0, "brands_new": 0}
+    for shop in settings.magnit_shops:
+        for cat_path, category_id in settings.magnit_categories.items():
+            seen: set[str] = set()
+            for page in range(1, settings.magnit_max_pages + 1):
+                url = magnit.category_url(cat_path, shop=shop, shop_type=settings.magnit_shop_type, page=page)
+                fetched = http.get(url, max_age_days=1)
+                counts["pages"] += 1
+                if fetched.status != 200:
+                    break
+                fresh = [p for p in magnit.parse_category(fetched.text()) if p not in seen]
+                if not fresh:
+                    break
+                seen.update(fresh)
+                for path in fresh:
+                    _product(con, http, settings, shop, path, category_id, counts)
+    return counts
+
+
+def _product(con, http, settings, shop: str, path: str, category_id: str, counts: dict) -> None:
+    try:
+        fetched = http.get(magnit.product_url(path, shop=shop, shop_type=settings.magnit_shop_type), max_age_days=25)
+    except FetchError:
+        counts["skipped"] += 1
+        return
+    item = magnit.parse_product(fetched.text()) if fetched.status == 200 else None
+    if item is None or norm_name(item.brand) in settings.generic_brand_names:
+        counts["skipped"] += 1
+        return
+    with tx(con):
+        known = con.execute("SELECT 1 FROM brand_alias WHERE alias_norm = ?", (match_key(item.brand),)).fetchone()
+        brand_id = store.upsert_brand(con, item.brand, category_id)
+        counts["brands_new"] += 0 if known else 1
+        source_id = store.add_source(con, url=item.url or magnit.BASE + path, kind="retailer", publisher="magnit.ru",
+                                     content=fetched.content)
+        maker_norm = org_query(item.manufacturer) if item.manufacturer else None
+        con.execute(_UPSERT_ITEM, (item.sku, item.name, item.brand, item.manufacturer, maker_norm, category_id,
+                                   item.url or magnit.BASE + path, source_id, brand_id, clock.now_iso()))
+        store.add_claim(con, subject=store.ref("brand", brand_id), relation="sold_in", obj="retailer:magnit",
+                        source_id=source_id, method="parser")
+        if maker_norm:
+            con.execute("INSERT OR IGNORE INTO manufacturer_name(name_norm, raw_name) VALUES (?, ?)",
+                        (maker_norm, item.manufacturer))
+    counts["products"] += 1
