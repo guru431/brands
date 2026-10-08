@@ -13,6 +13,7 @@ LEVEL_RANK = {"registry": 3, "company_report": 2, "press": 1, "unconfirmed": 0}
 KIND_LEVEL = {"registry": "registry", "company_report": "company_report", "retailer": "company_report",
               "press": "press"}
 OWNERSHIP = ("owner", "chain_end")
+SNAPSHOT = (*OWNERSHIP, "holder")  # отношения, у которых реестр присылает снимок целиком
 FILLABLE = {"end:ao_not_disclosed", "end:foreign_untraced", "end:not_researched"}
 MAX_DEPTH = 20
 
@@ -52,7 +53,7 @@ def load_claims(con: sqlite3.Connection) -> list[dict]:
 def current_claims(claims: list[dict]) -> list[dict]:
     """По реестрам — только последний снимок пары (субъект, издатель); прежние снимки остаются историей."""
     def registry_ownership(c):
-        return c["source_kind"] == "registry" and c["relation"] in OWNERSHIP
+        return c["source_kind"] == "registry" and c["relation"] in SNAPSHOT
 
     latest: dict[tuple[str, str], str] = {}
     for c in claims:
@@ -135,9 +136,11 @@ def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], e
 
 
 def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset(),
-                confirm_tm: bool = True) -> list[Edge]:
+                confirm_tm: bool = True, inactive_marks: frozenset[str] = frozenset()) -> list[Edge]:
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for c in current_claims(claims):
+        if c["subject"] in inactive_marks or c["object"] in inactive_marks:
+            continue  # знак больше не действует по CSV Роспатента — связи с ним не публикуются
         groups[(c["subject"], c["relation"], c["object"])].append(c)
     edges = []
     for (subject, relation, obj), evidence in groups.items():
@@ -230,7 +233,11 @@ def diff(prev_edges: dict[str, Edge], new_edges: dict[str, Edge], prev_tops: dic
 
 def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> BuildResult:
     retailer_refs = frozenset(f"org:ru:{inn}" for inns in settings.retailer_inns.values() for inn in inns)
-    edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm)
+    inactive = frozenset(r[0] for r in con.execute(
+        "SELECT DISTINCT c.object FROM claim c JOIN tm_registry t ON t.reg_no = substr(c.object, 4) "
+        "WHERE c.relation = 'uses_trademark' AND t.actual = 0"))
+    edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
+                        inactive_marks=inactive)
     tops = top_owners(edges)
     new_edges = {e.key: e for e in edges}
     changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False
