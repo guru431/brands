@@ -46,6 +46,12 @@ class Ctx:
 
         return self.get("http", lambda: Http(self.settings.cache_dir, self.settings.host_intervals))
 
+    @property
+    def llm(self):
+        from brands.llm import from_env
+
+        return self.get("llm", lambda: from_env(self.http))
+
     def close(self) -> None:
         for value in reversed(list(self._cache.values())):
             close = getattr(value, "close", None)
