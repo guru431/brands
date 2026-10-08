@@ -1,0 +1,81 @@
+"""Шаг 5. Иностранные звенья: материнские компании по GLEIF; без родителя — конец цепочки с причиной."""
+from __future__ import annotations
+
+import sqlite3
+
+from brands import clock, store
+from brands.db import tx
+from brands.http import FetchError
+from brands.sources.gleif import PERSON_REASONS, LeiRecord
+
+
+def _due_ids(con: sqlite3.Connection, max_age_days: int) -> list[str]:
+    rows = con.execute(
+        "SELECT id FROM org WHERE kind = 'foreign' AND (owners_checked_at IS NULL OR owners_checked_at < ?) "
+        "ORDER BY owners_checked_at IS NOT NULL, owners_checked_at", (clock.days_ago_iso(max_age_days),))
+    return [r["id"] for r in rows]
+
+
+def _parent_org(con: sqlite3.Connection, record: LeiRecord) -> str:
+    row = con.execute("SELECT id FROM org WHERE lei = ?", (record.lei,)).fetchone()
+    if row:
+        return row["id"]
+    oid = store.foreign_org_id(country=record.country, reg_no=record.registered_as, lei=record.lei)
+    return store.upsert_org(con, store.Org(id=oid, name=record.name, name_en=record.name, kind="foreign",
+                                           country=record.country, lei=record.lei, reg_no=record.registered_as))
+
+
+def _check(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) -> list[str]:
+    subject = store.ref("org", org["id"])
+    lei, record, content, url = org["lei"], None, b"{}", ""
+    if not lei:
+        if org["reg_no"]:
+            record, content, url = gleif.find(reg_no=org["reg_no"], country=org["country"])
+        else:
+            record, content, url = gleif.find(name=org["name_en"] or org["name"])
+        if record:
+            lei = record.lei
+            counts["found"] += 1
+    discovered: list[str] = []
+    with tx(con):
+        if not lei:
+            source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
+            store.add_claim(con, subject=subject, relation="chain_end", obj="end:foreign_untraced",
+                            source_id=source_id, method="parser")
+        else:
+            con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) WHERE id = ?",
+                        (lei, record.name if record else None, org["id"]))
+            parent, content, url = gleif.parent(lei)
+            source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
+            pid = _parent_org(con, parent.record) if parent.record else None
+            if pid and pid != org["id"]:
+                store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", pid),
+                                source_id=source_id, method="parser")
+                counts["parents"] += 1
+                discovered.append(pid)
+            else:
+                code = "persons" if parent.exception in PERSON_REASONS else "foreign_untraced"
+                store.add_claim(con, subject=subject, relation="chain_end", obj=f"end:{code}", source_id=source_id,
+                                method="parser")
+        con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org["id"]))
+    return discovered
+
+
+def run(con: sqlite3.Connection, gleif, settings, *, max_age_days: int = 7) -> dict[str, int]:
+    counts = {"checked": 0, "found": 0, "parents": 0, "errors": 0}
+    queue = _due_ids(con, max_age_days)
+    seen: set[str] = set()
+    while queue:
+        org_id = queue.pop(0)
+        if org_id in seen:
+            continue
+        seen.add(org_id)
+        org = con.execute("SELECT * FROM org WHERE id = ?", (org_id,)).fetchone()
+        try:
+            discovered = _check(con, gleif, org, counts)
+        except FetchError:
+            counts["errors"] += 1
+            continue
+        counts["checked"] += 1
+        queue += [o for o in discovered if o not in seen]
+    return counts

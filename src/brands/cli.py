@@ -69,6 +69,12 @@ class Ctx:
         return self.get("checko", lambda: Checko(self.http, secret("CHECKO_API_KEY"),
                                                  self.settings.checko_daily_limit))
 
+    @property
+    def gleif(self):
+        from brands.sources.gleif import Gleif
+
+        return self.get("gleif", lambda: Gleif(self.http))
+
     def close(self) -> None:
         for value in reversed(list(self._cache.values())):
             close = getattr(value, "close", None)
@@ -185,3 +191,10 @@ def step_owners(ctx: Ctx) -> dict:
     from brands.steps import owners
 
     return owners.run(ctx.con, ctx.checko, ctx.settings)
+
+
+@step("foreign", "найти материнские компании иностранных звеньев (GLEIF)")
+def step_foreign(ctx: Ctx) -> dict:
+    from brands.steps import foreign
+
+    return foreign.run(ctx.con, ctx.gleif, ctx.settings)
