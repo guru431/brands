@@ -41,5 +41,12 @@ def org_query(s: str) -> str:
     return _SPACES_RE.sub(" ", _RU_FORMS_RE.sub(" ", norm_name(s))).strip()
 
 
+def is_generic(name: str, phrases) -> bool:
+    """Вид товара, а не бренд: каждое слово названия есть среди слов списка (порядок слов не важен)."""
+    words = set(re.findall(r"\w+", norm_name(name)))
+    vocabulary = {w for p in phrases for w in re.findall(r"\w+", norm_name(p))}
+    return bool(words) and words <= vocabulary
+
+
 def slugify(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", translit(norm_name(s))).strip("-") or "brand"

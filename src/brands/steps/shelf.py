@@ -6,7 +6,7 @@ import sqlite3
 from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
-from brands.norm import match_key, norm_name, org_query
+from brands.norm import is_generic, match_key, org_query
 from brands.persons import is_individual
 from brands.sources import magnit
 
@@ -63,7 +63,7 @@ def _product(con, http, settings, shop: str, path: str, category_id: str, counts
         counts["skipped"] += 1
         return
     item = magnit.parse_product(fetched.text()) if fetched.status == 200 else None
-    if item is None or norm_name(item.brand) in settings.generic_brand_names or not match_key(item.brand):
+    if item is None or is_generic(item.brand, settings.generic_brand_names) or not match_key(item.brand):
         counts["skipped"] += 1
         return
     maker = INDIVIDUAL if is_individual(item.manufacturer) else item.manufacturer

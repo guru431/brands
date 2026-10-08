@@ -10,6 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from brands import clock, resolve
+from brands.norm import is_generic
 
 INDEX_LEVELS = {"registry", "company_report"}
 JSON_FILES = ("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
@@ -71,8 +72,8 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     brands = []
     for row in con.execute("SELECT * FROM brand ORDER BY id"):
         ref = f"brand:{row['id']}"
-        if ref not in tops:
-            continue
+        if ref not in tops or is_generic(row["name"], settings.generic_brand_names):
+            continue  # псевдобренд, созданный до того, как его слова попали в конфиг, не публикуется
         start_kind, top_refs = tops[ref]
         own = by_subject.get(ref, [])
         chains = [_chain(by_subject, ref, start_kind, s, settings, used)
