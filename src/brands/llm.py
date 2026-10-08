@@ -73,7 +73,7 @@ class Llm:
 
     def ask_json(self, *, system: str, user: str) -> dict:
         payload = {
-            "model": self.role, "temperature": 0, "max_tokens": 1024, "reasoning_effort": "none",
+            "model": self.role, "temperature": 0, "max_tokens": 1024, "reasoning_effort": "low",
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
         try:
