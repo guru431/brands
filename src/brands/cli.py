@@ -198,3 +198,10 @@ def step_foreign(ctx: Ctx) -> dict:
     from brands.steps import foreign
 
     return foreign.run(ctx.con, ctx.gleif, ctx.settings)
+
+
+@step("trademarks", "найти номера знаков брендов в интернете и сверить с реестром Роспатента")
+def step_trademarks(ctx: Ctx) -> dict:
+    from brands.steps import trademarks
+
+    return trademarks.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings)
