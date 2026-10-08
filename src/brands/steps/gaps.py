@@ -57,7 +57,7 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
     if claim.object_country == "RU":
         try:
             target = resolve_ru(claim.object_name) if resolve_ru else None
-        except CheckoError:
+        except (CheckoError, store.StoreError):  # не нашли или кандидат с испорченным ИНН — связи нет
             target = None
     else:
         target = store.find_org_by_name(con, claim.object_name, claim.object_country)

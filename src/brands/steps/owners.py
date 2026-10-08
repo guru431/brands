@@ -92,11 +92,17 @@ def run(con: sqlite3.Connection, checko, settings, *, max_age_days: int = 7, max
         except CheckoError:
             counts["errors"] += 1
             continue
-        with tx(con):
-            source_id = store.add_source(con, url=EGRUL_URL.format(inn=inn), kind="registry", publisher="egrul",
-                                         content=copy_bytes)
-            store.save_copy(settings.cache_dir, copy_bytes)
-            discovered = apply_card(con, org_id, card, source_id)
+        try:
+            with tx(con):
+                source_id = store.add_source(con, url=EGRUL_URL.format(inn=inn), kind="registry", publisher="egrul",
+                                             content=copy_bytes)
+                store.save_copy(settings.cache_dir, copy_bytes)
+                discovered = apply_card(con, org_id, card, source_id)
+        except (store.StoreError, KeyError, TypeError):
+            # испорченный ответ по одному юрлицу: отложить до следующей перепроверки, очередь не держать
+            con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org_id))
+            counts["errors"] += 1
+            continue
         counts["checked"] += 1
         queue += [o for o in discovered if o not in seen and _is_due(con, o, max_age_days)]
     return counts

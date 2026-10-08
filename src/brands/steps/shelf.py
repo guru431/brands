@@ -63,7 +63,7 @@ def _product(con, http, settings, shop: str, path: str, category_id: str, counts
         counts["skipped"] += 1
         return
     item = magnit.parse_product(fetched.text()) if fetched.status == 200 else None
-    if item is None or norm_name(item.brand) in settings.generic_brand_names:
+    if item is None or norm_name(item.brand) in settings.generic_brand_names or not match_key(item.brand):
         counts["skipped"] += 1
         return
     maker = INDIVIDUAL if is_individual(item.manufacturer) else item.manufacturer
