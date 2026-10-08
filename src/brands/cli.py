@@ -244,3 +244,10 @@ def step_export(ctx: Ctx) -> dict:
     from brands import export
 
     return export.run(ctx.con, ctx.settings)
+
+
+@step("linkcheck", "проверить ссылки на статьи и отчёты, мёртвые заменить копией из Wayback")
+def step_linkcheck(ctx: Ctx) -> dict:
+    from brands import linkcheck
+
+    return linkcheck.run(ctx.con, ctx.http)
