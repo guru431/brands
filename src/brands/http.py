@@ -1,0 +1,164 @@
+"""HTTP с вежливостью: пауза между запросами к хосту, robots.txt, повторы, дисковый кеш."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import time
+import urllib.robotparser
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+from brands import clock
+
+USER_AGENT = "ktovladeet-bot/0.1 (+https://ktovladeet.ru/about/)"
+ROBOTS_AGENT = "ktovladeet-bot"
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+BACKOFF = (0.0, 5.0, 20.0)
+
+
+class FetchError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Fetched:
+    url: str
+    status: int
+    content: bytes
+    content_type: str
+    fetched_at: str
+    from_cache: bool
+
+    def text(self, encoding: str | None = None) -> str:
+        return self.content.decode(encoding or _charset(self.content_type) or "utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self.content)
+
+
+def _charset(content_type: str) -> str | None:
+    for part in content_type.split(";"):
+        part = part.strip().lower()
+        if part.startswith("charset="):
+            return part.split("=", 1)[1].strip()
+    return None
+
+
+class Http:
+    def __init__(self, cache_dir: Path, intervals: dict[str, float], *, transport: httpx.BaseTransport | None = None,
+                 sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic):
+        self.cache_dir = cache_dir
+        self.intervals = intervals
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._last: dict[str, float] = {}
+        self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        self._client = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
+                                    transport=transport)
+
+    def close(self) -> None:
+        self._client.close()
+
+    def get(self, url: str, *, params: dict | None = None, max_age_days: float | None = None, robots: bool = True,
+            headers: dict | None = None) -> Fetched:
+        full = str(httpx.URL(url, params=params)) if params else url
+        if max_age_days is not None:
+            cached = self._cache_read(full, max_age_days)
+            if cached:
+                return cached
+        if robots and not self._allowed(full):
+            raise FetchError(f"robots.txt запрещает {full}")
+        resp = self._request("GET", full, headers=headers)
+        fetched = Fetched(full, resp.status_code, resp.content, resp.headers.get("content-type", ""),
+                          clock.now_iso(), False)
+        if max_age_days is not None and resp.status_code == 200:
+            self._cache_write(fetched)
+        return fetched
+
+    def post_json(self, url: str, payload: dict, *, headers: dict | None = None) -> Fetched:
+        resp = self._request("POST", url, json=payload, headers=headers)
+        return Fetched(url, resp.status_code, resp.content, resp.headers.get("content-type", ""), clock.now_iso(),
+                       False)
+
+    def download(self, url: str, dest: Path) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        self._wait(urlsplit(url).hostname or "")
+        with self._client.stream("GET", url, timeout=600) as resp:
+            if resp.status_code != 200:
+                raise FetchError(f"{url}: HTTP {resp.status_code}")
+            with tmp.open("wb") as fh:
+                for chunk in resp.iter_bytes(1 << 20):
+                    fh.write(chunk)
+        tmp.replace(dest)
+        return dest
+
+    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
+        host = urlsplit(url).hostname or ""
+        resp = None
+        for attempt, pause in enumerate(BACKOFF):
+            if pause:
+                self._sleep(pause)
+            self._wait(host)
+            try:
+                resp = self._client.request(method, url, **kwargs)
+            except httpx.TransportError as exc:
+                if attempt == len(BACKOFF) - 1:
+                    raise FetchError(f"{url}: {exc}") from exc
+                continue
+            if resp.status_code not in RETRY_STATUSES:
+                return resp
+        raise FetchError(f"{url}: HTTP {resp.status_code if resp is not None else '?'}")
+
+    def _wait(self, host: str) -> None:
+        interval = self.intervals.get(host, self.intervals.get("default", 1.0))
+        last = self._last.get(host)
+        if last is not None:
+            delta = self._monotonic() - last
+            if delta < interval:
+                self._sleep(interval - delta)
+        self._last[host] = self._monotonic()
+
+    def _allowed(self, url: str) -> bool:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if host not in self._robots:
+            parser = None
+            try:
+                resp = self._request("GET", f"{parts.scheme}://{parts.netloc}/robots.txt")
+            except FetchError:
+                resp = None
+            if resp is not None and resp.status_code == 200:
+                parser = urllib.robotparser.RobotFileParser()
+                parser.parse(resp.text.splitlines())
+            self._robots[host] = parser
+        parser = self._robots[host]
+        return True if parser is None else parser.can_fetch(ROBOTS_AGENT, url)
+
+    def _cache_paths(self, url: str) -> tuple[Path, Path]:
+        key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        base = self.cache_dir / "http" / key[:2] / key
+        return base.with_suffix(".json"), base.with_suffix(".body")
+
+    def _cache_read(self, url: str, max_age_days: float) -> Fetched | None:
+        meta_path, body_path = self._cache_paths(url)
+        if not meta_path.is_file() or not body_path.is_file():
+            return None
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        age = clock.now() - dt.datetime.fromisoformat(meta["fetched_at"])
+        if age > dt.timedelta(days=max_age_days):
+            return None
+        return Fetched(url, meta["status"], body_path.read_bytes(), meta["content_type"], meta["fetched_at"], True)
+
+    def _cache_write(self, fetched: Fetched) -> None:
+        meta_path, body_path = self._cache_paths(fetched.url)
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        body_path.write_bytes(fetched.content)
+        meta_path.write_text(json.dumps({"url": fetched.url, "status": fetched.status,
+                                         "content_type": fetched.content_type, "fetched_at": fetched.fetched_at}),
+                             encoding="utf-8")

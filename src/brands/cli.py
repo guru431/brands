@@ -40,6 +40,12 @@ class Ctx:
             return connection
         return self.get("con", make)
 
+    @property
+    def http(self):
+        from brands.http import Http
+
+        return self.get("http", lambda: Http(self.settings.cache_dir, self.settings.host_intervals))
+
     def close(self) -> None:
         for value in reversed(list(self._cache.values())):
             close = getattr(value, "close", None)
