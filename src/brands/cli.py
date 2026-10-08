@@ -205,3 +205,11 @@ def step_trademarks(ctx: Ctx) -> dict:
     from brands.steps import trademarks
 
     return trademarks.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings)
+
+
+@step("gaps", "дополнить оборванные цепочки фактами из открытых источников")
+def step_gaps(ctx: Ctx) -> dict:
+    from brands.steps import gaps, manufacturers
+
+    return gaps.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings,
+                    resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.checko, name))
