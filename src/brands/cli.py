@@ -30,6 +30,16 @@ class Ctx:
             self._cache[key] = factory()
         return self._cache[key]
 
+    @property
+    def con(self):
+        from brands import db
+
+        def make():
+            connection = db.connect(self.settings.db_path)
+            db.seed(connection, self.settings)
+            return connection
+        return self.get("con", make)
+
     def close(self) -> None:
         for value in reversed(list(self._cache.values())):
             close = getattr(value, "close", None)
@@ -77,4 +87,44 @@ def cmd_check_config(ctx: Ctx, args) -> int:
     print(f"cache={s.cache_dir}")
     print(f"export={s.export_dir}")
     print(f"categories={len(s.categories)}")
+    return 0
+
+
+def run_step(ctx: Ctx, name: str, fn: Callable[[], dict]) -> int:
+    """Запускает шаг с записью в журнал step_run. Ключ stopped в итогах → статус partial."""
+    import json
+    import sys
+
+    from brands import store
+
+    run_id = store.start_step(ctx.con, name)
+    try:
+        counts = fn() or {}
+    except Exception as exc:  # шаг упал — фиксируем и сообщаем, остальное решает вызывающий
+        store.finish_step(ctx.con, run_id, "failed", f"{type(exc).__name__}: {exc}")
+        print(f"{name}: ошибка: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    status = "partial" if counts.get("stopped") else "ok"
+    message = json.dumps(counts, ensure_ascii=False, sort_keys=True)
+    store.finish_step(ctx.con, run_id, status, message)
+    print(f"{name}: {status} {message}")
+    return 0
+
+
+STEPS: dict[str, Callable[[Ctx], dict]] = {}
+
+
+def step(name: str, help: str):
+    """Шаг конвейера: функция fn(ctx) -> dict попадает в STEPS (для циклов) и в команду `python -m brands <name>`."""
+    def deco(fn):
+        STEPS[name] = fn
+        command(name, help)(lambda ctx, args: run_step(ctx, name, lambda: fn(ctx)))
+        return fn
+    return deco
+
+
+@command("init", "создать базу и заполнить справочники")
+def cmd_init(ctx: Ctx, args) -> int:
+    tables = ctx.con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]
+    print(f"db={ctx.settings.db_path} tables={tables}")
     return 0

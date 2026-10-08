@@ -1,0 +1,162 @@
+-- Схема «Кто владеет». Физлица не хранятся: ИНН в org и tm_registry — только из 10 цифр.
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS source (
+    id INTEGER PRIMARY KEY,
+    url TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('registry', 'company_report', 'press', 'retailer')),
+    publisher TEXT NOT NULL,
+    published_at TEXT,
+    retrieved_at TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    archive_url TEXT,
+    link_status TEXT NOT NULL DEFAULT 'ok' CHECK (link_status IN ('ok', 'dead', 'archived')),
+    UNIQUE (url, content_sha256)
+);
+
+CREATE TABLE IF NOT EXISTS org (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_en TEXT,
+    kind TEXT NOT NULL CHECK (kind IN ('ru', 'foreign')),
+    country TEXT,
+    country_raw TEXT,
+    inn TEXT CHECK (inn IS NULL OR length(inn) = 10),
+    ogrn TEXT,
+    lei TEXT,
+    reg_no TEXT,
+    opf_code TEXT,
+    okved TEXT,
+    website TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'liquidated')),
+    owners_checked_at TEXT,
+    gaps_checked_at TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS org_inn ON org(inn);
+CREATE INDEX IF NOT EXISTS org_lei ON org(lei);
+
+CREATE TABLE IF NOT EXISTS category (id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT);
+
+CREATE TABLE IF NOT EXISTS brand (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'maker' CHECK (kind IN ('maker', 'private_label')),
+    tm_checked_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS brand_alias (
+    alias_norm TEXT PRIMARY KEY,
+    brand_id TEXT NOT NULL REFERENCES brand(id)
+);
+CREATE TABLE IF NOT EXISTS brand_category (
+    brand_id TEXT NOT NULL REFERENCES brand(id),
+    category_id TEXT NOT NULL REFERENCES category(id),
+    PRIMARY KEY (brand_id, category_id)
+);
+
+CREATE TABLE IF NOT EXISTS shelf_item (
+    retailer TEXT NOT NULL,
+    sku TEXT NOT NULL,
+    name TEXT NOT NULL,
+    brand_raw TEXT NOT NULL,
+    manufacturer_raw TEXT,
+    manufacturer_norm TEXT,
+    category_id TEXT NOT NULL REFERENCES category(id),
+    url TEXT NOT NULL,
+    source_id INTEGER NOT NULL REFERENCES source(id),
+    brand_id TEXT NOT NULL REFERENCES brand(id),
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (retailer, sku)
+);
+
+CREATE TABLE IF NOT EXISTS manufacturer_name (
+    name_norm TEXT PRIMARY KEY,
+    raw_name TEXT NOT NULL,
+    org_id TEXT REFERENCES org(id),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'unresolved')),
+    method TEXT CHECK (method IS NULL OR method IN ('parser', 'llm')),
+    confidence REAL,
+    resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tm_registry (
+    reg_no TEXT PRIMARY KEY,
+    reg_date TEXT,
+    expiry_date TEXT,
+    holder_name TEXT,
+    holder_country TEXT,
+    holder_ogrn TEXT,
+    holder_inn TEXT CHECK (holder_inn IS NULL OR length(holder_inn) = 10),
+    holder_is_person INTEGER NOT NULL DEFAULT 0,
+    actual INTEGER NOT NULL,
+    card_url TEXT NOT NULL,
+    dataset_version TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tm_holder_inn ON tm_registry(holder_inn);
+
+CREATE TABLE IF NOT EXISTS claim (
+    id INTEGER PRIMARY KEY,
+    subject TEXT NOT NULL,
+    relation TEXT NOT NULL CHECK (relation IN
+        ('uses_trademark', 'holder', 'manufacturer', 'owner', 'sold_in', 'chain_end')),
+    object TEXT NOT NULL,
+    share_exact REAL,
+    share_min REAL,
+    share_max REAL,
+    valid_from TEXT,
+    valid_to TEXT,
+    source_id INTEGER NOT NULL REFERENCES source(id),
+    method TEXT NOT NULL CHECK (method IN ('parser', 'llm')),
+    quote TEXT,
+    confidence REAL,
+    observed_at TEXT NOT NULL,
+    UNIQUE (subject, relation, object, source_id)
+);
+CREATE INDEX IF NOT EXISTS claim_subject ON claim(subject, relation);
+CREATE INDEX IF NOT EXISTS claim_object ON claim(object, relation);
+
+CREATE TABLE IF NOT EXISTS build (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ok', 'held')),
+    stats TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS published_edge (
+    build_id INTEGER NOT NULL REFERENCES build(id),
+    subject TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    object TEXT NOT NULL,
+    share_exact REAL,
+    share_min REAL,
+    share_max REAL,
+    valid_from TEXT,
+    level TEXT NOT NULL CHECK (level IN ('registry', 'company_report', 'press', 'unconfirmed')),
+    source_ids TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (build_id, subject, relation, object)
+);
+CREATE TABLE IF NOT EXISTS top_owner (
+    build_id INTEGER NOT NULL REFERENCES build(id),
+    brand_id TEXT NOT NULL,
+    start_kind TEXT NOT NULL CHECK (start_kind IN ('trademark', 'manufacturer', 'none')),
+    tops TEXT NOT NULL,
+    PRIMARY KEY (build_id, brand_id)
+);
+CREATE TABLE IF NOT EXISTS change_log (
+    id INTEGER PRIMARY KEY,
+    build_id INTEGER NOT NULL REFERENCES build(id),
+    entity TEXT NOT NULL,
+    change TEXT NOT NULL CHECK (change IN ('added', 'removed', 'changed')),
+    before TEXT,
+    after TEXT
+);
+CREATE TABLE IF NOT EXISTS step_run (
+    id INTEGER PRIMARY KEY,
+    step TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT CHECK (status IS NULL OR status IN ('ok', 'partial', 'failed')),
+    message TEXT
+);
