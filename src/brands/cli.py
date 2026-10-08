@@ -171,3 +171,10 @@ def step_shelf(ctx: Ctx) -> dict:
     from brands.steps import shelf
 
     return shelf.run(ctx.con, ctx.http, ctx.settings)
+
+
+@step("manufacturers", "связать производителей с этикеток с юрлицами (Checko + LLM)")
+def step_manufacturers(ctx: Ctx) -> dict:
+    from brands.steps import manufacturers
+
+    return manufacturers.run(ctx.con, ctx.checko, ctx.llm, ctx.settings)
