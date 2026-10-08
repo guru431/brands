@@ -52,6 +52,15 @@ class Ctx:
 
         return self.get("llm", lambda: from_env(self.http))
 
+    @property
+    def tavily(self):
+        from brands.config import secret
+        from brands.sources.tavily import Tavily
+
+        s = self.settings
+        return self.get("tavily", lambda: Tavily(self.http, secret("TAVILY_KEY"), depth=s.tavily_depth,
+                                                 max_results=s.tavily_max_results))
+
     def close(self) -> None:
         for value in reversed(list(self._cache.values())):
             close = getattr(value, "close", None)
