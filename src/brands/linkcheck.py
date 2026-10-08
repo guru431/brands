@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from brands import store
 from brands.http import FetchError, Http
 
 WAYBACK = "https://archive.org/wayback/available"
@@ -19,10 +20,22 @@ def _snapshot(http: Http, url: str) -> str | None:
     return closest.get("url") if closest.get("available") else None
 
 
+def _batch(con: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
+    """Следующие `limit` источников по кругу: продолжаем после последнего проверенного id."""
+    query = ("SELECT id, url FROM source WHERE kind IN ('press', 'company_report') AND link_status != 'archived' "
+             "AND id {} ? ORDER BY id LIMIT ?")
+    after = int(store.meta_get(con, "linkcheck_after_id") or 0)
+    rows = con.execute(query.format(">"), (after, limit)).fetchall()
+    if len(rows) < limit:
+        rows += con.execute(query.format("<="), (after, limit - len(rows))).fetchall()
+    return rows
+
+
 def run(con: sqlite3.Connection, http: Http, *, limit: int = 200) -> dict[str, int]:
     counts = {"checked": 0, "ok": 0, "archived": 0, "dead": 0}
-    rows = con.execute("SELECT id, url FROM source WHERE kind IN ('press', 'company_report') "
-                       "AND link_status != 'archived' ORDER BY id LIMIT ?", (limit,)).fetchall()
+    rows = _batch(con, limit)
+    if rows:
+        store.meta_set(con, "linkcheck_after_id", str(rows[-1]["id"]))
     for row in rows:
         counts["checked"] += 1
         try:
