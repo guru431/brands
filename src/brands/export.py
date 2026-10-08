@@ -1,0 +1,216 @@
+"""Выгрузка последней принятой сборки: JSON для сайта (план 2) и открытый датасет под CC BY 4.0."""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import json
+import shutil
+import sqlite3
+from collections import defaultdict
+from pathlib import Path
+
+from brands import clock, resolve
+
+INDEX_LEVELS = {"registry", "company_report"}
+JSON_FILES = ("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
+ATTRIBUTION = [
+    "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
+    "Сведения ЕГРЮЛ: ФНС России, получены через Checko API",
+    "Материнские компании иностранных юрлиц: GLEIF (CC0), https://www.gleif.org",
+    "Наличие на полке: открытый каталог «Магнита», https://magnit.ru",
+]
+LICENSE_TEXT = (
+    "Датасет «Кто владеет» (ktovladeet.ru) распространяется по лицензии Creative Commons Attribution 4.0 "
+    "International (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/\n"
+    "При использовании укажите источник: «Кто владеет», ktovladeet.ru.\n\nИсточники данных:\n"
+)
+
+
+def _step(kind: str, e: resolve.Edge, used: set[int], ref: str | None = None) -> dict:
+    used.update(e.source_ids)
+    return {"kind": kind, "ref": ref or e.object, "share": e.share_exact, "level": e.level,
+            "sources": list(e.source_ids), "since": e.valid_from, "checked_at": e.checked_at}
+
+
+def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, used: set[int]) -> dict:
+    steps = []
+    own = by_subject.get(brand_ref, [])
+    if start_kind == "trademark":
+        for tm in (e for e in own if e.relation == "uses_trademark" and e.level != "unconfirmed"):
+            holder = next((h for h in by_subject.get(tm.object, [])
+                           if h.relation == "holder" and h.object == start), None)
+            if holder:
+                steps += [_step("trademark", tm, used), _step("holder", holder, used)]
+                break
+    elif start_kind == "manufacturer":
+        maker = next(e for e in own if e.relation == "manufacturer" and e.object == start)
+        steps.append(_step("manufacturer", maker, used))
+    path = resolve.walk_up(by_subject, start)
+    for a, b in zip(path, path[1:]):
+        edge = next(x for x in by_subject[a] if x.relation == "owner" and x.object == b)
+        steps.append(_step("owner", edge, used))
+    top = path[-1]
+    steps += [_step("end", e, used) for e in by_subject.get(top, []) if e.relation == "chain_end"]
+    owners_of_top = [e for e in by_subject.get(top, []) if e.relation == "owner" and e.level != "unconfirmed"]
+    as_of = min(s["checked_at"] for s in steps)[:10] if steps else None
+    stale = bool(as_of) and (clock.today() - dt.date.fromisoformat(as_of)).days > settings.stale_days
+    return {"start": start_kind, "start_ref": start, "top": top,
+            "joint": resolve.controlling(by_subject, top) is None and len(owners_of_top) >= 2,
+            "steps": steps, "as_of": as_of, "stale": stale}
+
+
+def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
+    edges = resolve.load_build_edges(con, build_id)
+    by_subject = resolve.index(edges)
+    by_object: dict[str, list[resolve.Edge]] = defaultdict(list)
+    for e in edges:
+        by_object[e.object].append(e)
+    tops = resolve.load_build_tops(con, build_id)
+    used: set[int] = {sid for e in edges for sid in e.source_ids}
+
+    brands = []
+    for row in con.execute("SELECT * FROM brand ORDER BY id"):
+        ref = f"brand:{row['id']}"
+        if ref not in tops:
+            continue
+        start_kind, top_refs = tops[ref]
+        own = by_subject.get(ref, [])
+        chains = [_chain(by_subject, ref, start_kind, s, settings, used)
+                  for s in resolve.brand_starts(by_subject, ref)[1]]
+        levels = {s["level"] for c in chains for s in c["steps"]}
+        levels |= {e.level for e in own if e.relation == "manufacturer"}
+        brands.append({
+            "id": row["id"], "name": row["name"], "kind": row["kind"],
+            "aliases": [a[0] for a in con.execute("SELECT alias_norm FROM brand_alias WHERE brand_id = ? ORDER BY 1",
+                                                  (row["id"],))],
+            "categories": [c[0] for c in con.execute(
+                "SELECT category_id FROM brand_category WHERE brand_id = ? ORDER BY 1", (row["id"],))],
+            "retailers": sorted({e.object.split(":", 1)[1] for e in own if e.relation == "sold_in"}),
+            "manufacturers": sorted({e.object for e in own if e.relation == "manufacturer"}),
+            "trademarks": [{"ref": e.object, "level": e.level} for e in own if e.relation == "uses_trademark"],
+            "tops": top_refs, "chains": chains,
+            "as_of": min((c["as_of"] for c in chains if c["as_of"]), default=None),
+            "stale": any(c["stale"] for c in chains),
+            "indexable": bool(levels & INDEX_LEVELS),
+        })
+
+    org_refs = sorted({r for e in edges for r in (e.subject, e.object) if r.startswith("org:")})
+    orgs = []
+    for ref in org_refs:
+        row = con.execute("SELECT * FROM org WHERE id = ?", (ref[4:],)).fetchone()
+        if row is None:
+            continue
+        own = by_subject.get(ref, [])
+        orgs.append({
+            "id": ref, "name": row["name"], "name_en": row["name_en"], "kind": row["kind"],
+            "country": row["country"], "country_raw": row["country_raw"], "inn": row["inn"], "ogrn": row["ogrn"],
+            "lei": row["lei"], "status": row["status"],
+            "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
+                        "since": e.valid_from} for e in own if e.relation == "owner"],
+            "ends": [{"code": e.object[4:], "share": e.share_exact, "level": e.level, "sources": list(e.source_ids)}
+                     for e in own if e.relation == "chain_end"],
+            "children": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"}),
+            "trademarks": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "holder"}),
+            "brands": sorted(b["id"] for b in brands
+                             if ref in b["tops"] or any(ref in (c["start_ref"], s["ref"])
+                                                        for c in b["chains"] for s in c["steps"])),
+        })
+
+    groups: dict[str, dict] = {}
+    for b in brands:
+        for top in b["tops"]:
+            group = groups.setdefault(top, {"org": top, "brands": [], "by_category": defaultdict(list)})
+            group["brands"].append(b["id"])
+            for category in b["categories"]:
+                group["by_category"][category].append(b["id"])
+
+    counts_by_category: dict[str, int] = defaultdict(int)
+    for b in brands:
+        for category in b["categories"]:
+            counts_by_category[category] += 1
+
+    trademarks = []
+    for ref in sorted({e.object for e in edges if e.relation == "uses_trademark"}
+                      | {e.subject for e in edges if e.relation == "holder"}):
+        row = con.execute("SELECT reg_date, expiry_date, card_url FROM tm_registry WHERE reg_no = ?",
+                          (ref[3:],)).fetchone()
+        trademarks.append({"id": ref, "reg_no": ref[3:],
+                           "holder": next((e.object for e in by_subject.get(ref, []) if e.relation == "holder"),
+                                          None),
+                           "reg_date": row["reg_date"] if row else None,
+                           "expiry_date": row["expiry_date"] if row else None,
+                           "card_url": row["card_url"] if row else None})
+
+    ids = sorted(used)
+    sources = [] if not ids else [
+        {"id": r["id"], "url": r["url"], "kind": r["kind"], "publisher": r["publisher"],
+         "published_at": r["published_at"], "retrieved_at": r["retrieved_at"], "archive_url": r["archive_url"],
+         "link_status": r["link_status"]}
+        for r in con.execute(f"SELECT * FROM source WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids)]
+
+    build = con.execute("SELECT created_at FROM build WHERE id = ?", (build_id,)).fetchone()
+    return {
+        "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
+                 "license": "CC BY 4.0", "attribution": ATTRIBUTION, "retailers": settings.retailer_names,
+                 "counts": {"brands": len(brands), "orgs": len(orgs), "edges": len(edges)}},
+        "brands": brands, "orgs": orgs,
+        "groups": [{**g, "by_category": dict(g["by_category"])} for _, g in sorted(groups.items())],
+        "categories": [{"id": c.id, "name": c.name, "parent": c.parent, "brands": counts_by_category.get(c.id, 0)}
+                       for c in settings.categories.values()],
+        "trademarks": trademarks,
+        "edges": [{"subject": e.subject, "relation": e.relation, "object": e.object, "share": e.share_exact,
+                   "level": e.level, "valid_from": e.valid_from, "checked_at": e.checked_at,
+                   "sources": list(e.source_ids)} for e in edges],
+        "sources": sources,
+        "changes": [dict(r) for r in con.execute(
+            "SELECT build_id AS build, entity, change, before, after FROM change_log WHERE build_id <= ? "
+            "ORDER BY id DESC LIMIT 500", (build_id,))],
+    }
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True), encoding="utf-8")
+
+
+def _write_csv(path: Path, header: list[str], rows: list[list]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(header)
+        writer.writerows(rows)
+
+
+def _write_dataset(path: Path, data: dict) -> None:
+    names = {o["id"]: o["name"] for o in data["orgs"]}
+    _write_csv(path / "brands.csv", ["id", "name", "categories", "retailers", "top_owner_ids", "top_owner_names",
+                                     "as_of"],
+               [[b["id"], b["name"], ";".join(b["categories"]), ";".join(b["retailers"]), ";".join(b["tops"]),
+                 ";".join(names.get(t, "") for t in b["tops"]), b["as_of"] or ""] for b in data["brands"]])
+    cols = ["id", "name", "kind", "country", "inn", "ogrn", "lei", "status"]
+    _write_csv(path / "orgs.csv", cols, [[o[c] or "" for c in cols] for o in data["orgs"]])
+    _write_csv(path / "edges.csv", ["subject", "relation", "object", "share", "level", "valid_from", "checked_at",
+                                    "source_ids"],
+               [[e["subject"], e["relation"], e["object"], "" if e["share"] is None else e["share"], e["level"],
+                 e["valid_from"] or "", e["checked_at"], ";".join(map(str, e["sources"]))] for e in data["edges"]])
+    _write_csv(path / "sources.csv", ["id", "url", "kind", "publisher", "retrieved_at"],
+               [[s["id"], s["url"], s["kind"], s["publisher"], s["retrieved_at"]] for s in data["sources"]])
+    (path / "LICENSE.txt").write_text(LICENSE_TEXT + "\n".join(f"- {a}" for a in ATTRIBUTION) + "\n",
+                                      encoding="utf-8")
+
+
+def run(con: sqlite3.Connection, settings, out_dir: Path | None = None) -> dict[str, int]:
+    build_id = resolve.latest_ok_build(con)
+    if build_id is None:
+        raise RuntimeError("нет принятой сборки: сначала python -m brands resolve")
+    data = collect(con, settings, build_id)
+    out = out_dir or settings.export_dir
+    tmp = out.with_name(out.name + ".new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    for name in JSON_FILES:
+        _write_json(tmp / f"{name}.json", data[name])
+    _write_dataset(tmp / "dataset", data)
+    shutil.rmtree(out, ignore_errors=True)
+    tmp.rename(out)
+    return {"build": build_id, "brands": len(data["brands"]), "orgs": len(data["orgs"]),
+            "sources": len(data["sources"])}

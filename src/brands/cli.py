@@ -237,3 +237,10 @@ def step_resolve(ctx: Ctx) -> dict:
 @step("accept-held", "пересобрать, приняв изменения, на которых сработал предохранитель")
 def step_accept_held(ctx: Ctx) -> dict:
     return _resolve(ctx, accept_held=True)
+
+
+@step("export", "выгрузить последнюю принятую сборку: JSON для сайта и датасет")
+def step_export(ctx: Ctx) -> dict:
+    from brands import export
+
+    return export.run(ctx.con, ctx.settings)
