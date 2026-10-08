@@ -251,3 +251,55 @@ def step_linkcheck(ctx: Ctx) -> dict:
     from brands import linkcheck
 
     return linkcheck.run(ctx.con, ctx.http)
+
+
+CYCLES = {
+    "nightly": ("manufacturers", "owners", "foreign", "trademarks", "resolve", "export"),
+    "weekly": ("gaps", "linkcheck"),
+    "monthly": ("rospatent", "shelf"),
+}
+
+
+def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
+    """Все прогоны шага за `days` суток (не меньше `days` штук) получили ошибки источника."""
+    import json
+
+    from brands import clock
+
+    rows = ctx.con.execute("SELECT message FROM step_run WHERE step = ? AND started_at >= ? "
+                           "AND status IN ('ok', 'partial')", (step_name, clock.days_ago_iso(days))).fetchall()
+
+    def errors(message: str | None) -> int:
+        try:
+            return int(json.loads(message or "{}").get("errors", 0))
+        except (ValueError, TypeError, AttributeError):
+            return 0
+
+    return len(rows) >= days and all(errors(r[0]) > 0 for r in rows)
+
+
+def run_cycle(ctx: Ctx, name: str) -> int:
+    from brands import notify
+
+    failed = [step_name for step_name in CYCLES[name]
+              if run_step(ctx, step_name, lambda step_name=step_name: STEPS[step_name](ctx)) != 0]
+    if failed:
+        notify.send(f"brands {name}: упали шаги {', '.join(failed)}. Подробности — таблица step_run и "
+                    f"journalctl -u brands-{name}.service")
+    noisy = [s for s in CYCLES[name] if s not in failed and _week_of_errors(ctx, s)]
+    if noisy:
+        notify.send(f"brands {name}: шаги {', '.join(noisy)} неделю подряд получают ошибки источника — "
+                    f"проверьте доступность API и ключи")
+    return 1 if failed else 0
+
+
+for _cycle in CYCLES:
+    command(_cycle, f"цикл: {', '.join(CYCLES[_cycle])}")(lambda ctx, args, _cycle=_cycle: run_cycle(ctx, _cycle))
+
+
+@command("notify-failure", "алерт о падении юнита systemd", configure=lambda p: p.add_argument("unit"))
+def cmd_notify_failure(ctx: Ctx, args) -> int:
+    from brands import notify
+
+    notify.send(f"brands: юнит {args.unit} завершился с ошибкой. Смотреть: journalctl -u {args.unit} -n 100")
+    return 0
