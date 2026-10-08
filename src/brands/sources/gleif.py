@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from brands.http import Http
 
 API = "https://api.gleif.org/api/v1"
-PERSON_REASONS = {"NATURAL_PERSONS", "NO_KNOWN_PERSON"}
+PERSON_REASONS = {"NATURAL_PERSONS"}  # NO_KNOWN_PERSON — контролирующего лица нет, это не «физлица»
 
 
 @dataclass(frozen=True)
