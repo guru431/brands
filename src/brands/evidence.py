@@ -13,6 +13,11 @@ _PUNCT = str.maketrans({"«": '"', "»": '"', "“": '"', "”": '"', "„": '"'
                         "–": "-", " ": " "})
 _GENERIC = {"холдинг", "холдингс", "holding", "holdings", "group", "группа", "компания", "company", "limited"}
 _SECOND_LEVEL = {"co", "com", "org", "net", "msk", "spb", "gov", "edu"}
+# Площадки, где сайт компании — лишь страница среди чужих: такой домен не делает страницы «отчётом компании».
+PLATFORMS = {"vk.com", "vk.ru", "ok.ru", "t.me", "telegram.me", "google.com", "yandex.ru", "ya.ru", "tilda.ws",
+             "tilda.ru", "wix.com", "wixsite.com", "facebook.com", "instagram.com", "youtube.com", "rutube.ru",
+             "dzen.ru", "taplink.cc", "2gis.ru", "narod.ru", "ucoz.ru", "blogspot.com", "wordpress.com",
+             "livejournal.com", "avito.ru", "ozon.ru", "wildberries.ru"}
 
 
 def normalize_text(s: str) -> str:
@@ -59,4 +64,4 @@ def org_websites(con: sqlite3.Connection) -> set[str]:
     out = set()
     for (site,) in con.execute("SELECT website FROM org WHERE website IS NOT NULL AND website != ''"):
         out.add(registrable_domain(site if "://" in site else f"https://{site}"))
-    return out
+    return out - PLATFORMS
