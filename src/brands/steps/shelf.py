@@ -7,6 +7,7 @@ from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
 from brands.norm import match_key, norm_name, org_query
+from brands.persons import is_individual
 from brands.sources import magnit
 
 _UPSERT_ITEM = (
@@ -19,7 +20,23 @@ _UPSERT_ITEM = (
 )
 
 
+INDIVIDUAL = "индивидуальный предприниматель"
+
+
+def _forget_individuals(con: sqlite3.Connection) -> None:
+    """ФИО предпринимателей, записанные до появления фильтра, заменяются обезличенной подписью."""
+    with tx(con):
+        for (raw,) in con.execute("SELECT DISTINCT manufacturer_raw FROM shelf_item").fetchall():
+            if raw != INDIVIDUAL and is_individual(raw):
+                con.execute("UPDATE shelf_item SET manufacturer_raw = ?, manufacturer_norm = NULL "
+                            "WHERE manufacturer_raw = ?", (INDIVIDUAL, raw))
+        for (raw,) in con.execute("SELECT raw_name FROM manufacturer_name").fetchall():
+            if is_individual(raw):
+                con.execute("DELETE FROM manufacturer_name WHERE raw_name = ?", (raw,))
+
+
 def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
+    _forget_individuals(con)
     counts = {"pages": 0, "products": 0, "skipped": 0, "brands_new": 0}
     for shop in settings.magnit_shops:
         for cat_path, category_id in settings.magnit_categories.items():
@@ -49,18 +66,19 @@ def _product(con, http, settings, shop: str, path: str, category_id: str, counts
     if item is None or norm_name(item.brand) in settings.generic_brand_names:
         counts["skipped"] += 1
         return
+    maker = INDIVIDUAL if is_individual(item.manufacturer) else item.manufacturer
     with tx(con):
         known = con.execute("SELECT 1 FROM brand_alias WHERE alias_norm = ?", (match_key(item.brand),)).fetchone()
         brand_id = store.upsert_brand(con, item.brand, category_id)
         counts["brands_new"] += 0 if known else 1
         source_id = store.add_source(con, url=item.url or magnit.BASE + path, kind="retailer", publisher="magnit.ru",
                                      content=fetched.content)
-        maker_norm = org_query(item.manufacturer) if item.manufacturer else None
-        con.execute(_UPSERT_ITEM, (item.sku, item.name, item.brand, item.manufacturer, maker_norm, category_id,
+        maker_norm = org_query(maker) if maker and maker != INDIVIDUAL else None  # ИП в Checko не ищем
+        con.execute(_UPSERT_ITEM, (item.sku, item.name, item.brand, maker, maker_norm, category_id,
                                    item.url or magnit.BASE + path, source_id, brand_id, clock.now_iso()))
         store.add_claim(con, subject=store.ref("brand", brand_id), relation="sold_in", obj="retailer:magnit",
                         source_id=source_id, method="parser")
         if maker_norm:
             con.execute("INSERT OR IGNORE INTO manufacturer_name(name_norm, raw_name) VALUES (?, ?)",
-                        (maker_norm, item.manufacturer))
+                        (maker_norm, maker))
     counts["products"] += 1

@@ -19,6 +19,17 @@ _FOREIGN_ORG_MARKERS = re.compile(
 )
 
 
+# Индивидуальный предприниматель или глава КФХ — это человек: его ФИО не сохраняется (спецификация, 3.6).
+_INDIVIDUAL_RE = re.compile(
+    r"(?<!\w)(ип|и\.\s?п\.|индивидуальный предприниматель|глава\s+к\.?\s?\(?ф\.?\)?\s?х\.?|кфх)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def is_individual(name: str | None) -> bool:
+    return bool(_INDIVIDUAL_RE.search(name or ""))
+
+
 def is_person_inn(inn: str | None) -> bool:
     value = (inn or "").strip()
     return len(value) == 12 and value.isdigit()
