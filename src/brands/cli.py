@@ -178,3 +178,10 @@ def step_manufacturers(ctx: Ctx) -> dict:
     from brands.steps import manufacturers
 
     return manufacturers.run(ctx.con, ctx.checko, ctx.llm, ctx.settings)
+
+
+@step("owners", "пройти вверх по учредителям российских юрлиц (Checko)")
+def step_owners(ctx: Ctx) -> dict:
+    from brands.steps import owners
+
+    return owners.run(ctx.con, ctx.checko, ctx.settings)
