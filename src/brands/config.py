@@ -37,6 +37,7 @@ class Settings:
     company_domains: frozenset[str]
     tavily_depth: str
     tavily_max_results: int
+    tm_domains: tuple[str, ...]
     host_intervals: dict[str, float]
     breaker_ratio: float
     breaker_min_brands: int
@@ -78,6 +79,7 @@ def load(path: Path | None = None) -> Settings:
         company_domains=frozenset(data.get("company_domains", {}).get("domains", [])),
         tavily_depth=data["tavily"]["depth"],
         tavily_max_results=int(data["tavily"]["max_results"]),
+        tm_domains=tuple(data["tavily"].get("tm_domains", [])),
         host_intervals={k: float(v) for k, v in data["intervals"].items()},
         breaker_ratio=float(rules["breaker_ratio"]),
         breaker_min_brands=int(rules["breaker_min_brands"]),
