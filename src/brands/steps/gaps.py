@@ -8,6 +8,7 @@ from brands.db import tx
 from brands.evidence import org_websites, page_kind, quote_ref, registrable_domain, verify_quote
 from brands.http import FetchError
 from brands.llm import ExtractedClaim, LlmError, extract_ownership
+from brands.persons import foreign_holder_is_org
 from brands.sources.checko import CheckoError
 from brands.sources.tavily import TavilyError
 
@@ -39,6 +40,8 @@ def _accept(claim: ExtractedClaim, text: str, subject_names: list[str]) -> bool:
     if not any(verify_quote(claim.quote, text, mentions=[n]) for n in subject_names):
         return False
     if claim.relation == "owner" and claim.object_type == "company":
+        if claim.object_country != "RU" and not foreign_holder_is_org(claim.object_name):
+            return False  # нет признака юрлица — возможно, человек (спецификация, 3.6)
         return bool(claim.object_name) and verify_quote(claim.quote, text, mentions=[claim.object_name])
     return True
 
