@@ -61,6 +61,14 @@ class Ctx:
         return self.get("tavily", lambda: Tavily(self.http, secret("TAVILY_KEY"), depth=s.tavily_depth,
                                                  max_results=s.tavily_max_results))
 
+    @property
+    def checko(self):
+        from brands.config import secret
+        from brands.sources.checko import Checko
+
+        return self.get("checko", lambda: Checko(self.http, secret("CHECKO_API_KEY"),
+                                                 self.settings.checko_daily_limit))
+
     def close(self) -> None:
         for value in reversed(list(self._cache.values())):
             close = getattr(value, "close", None)
