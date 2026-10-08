@@ -1,0 +1,10 @@
+[Unit]
+Description=brands: ежемесячный цикл
+
+[Timer]
+OnCalendar=*-*-03 04:20:00 Europe/Moscow
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
