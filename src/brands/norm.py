@@ -1,0 +1,45 @@
+"""Нормализация названий: ключи сравнения брендов и юрлиц, slug."""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+_MARKS_RE = re.compile(r"[®™©]")
+_QUOTES_RE = re.compile(r"[«»\"“”„'`’‘]")
+_SPACES_RE = re.compile(r"\s+")
+_RU_FORMS_RE = re.compile(
+    r"\b(общество с ограниченной ответственностью|"
+    r"(?:публичное |непубличное |закрытое |открытое )?акционерное общество|"
+    r"ооо|оао|зао|пао|нао|ао)\b"
+)
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ж": "zh", "з": "z", "и": "i",
+    "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s",
+    "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def norm_name(s: str) -> str:
+    s = unicodedata.normalize("NFKC", s or "").lower().replace("ё", "е")
+    s = _MARKS_RE.sub("", s)
+    s = _QUOTES_RE.sub(" ", s)
+    return _SPACES_RE.sub(" ", s).strip()
+
+
+def translit(s: str) -> str:
+    return "".join(_TRANSLIT.get(ch, ch) for ch in s.replace("ё", "е"))
+
+
+def match_key(s: str) -> str:
+    """Ключ сравнения: регистр, кавычки, кириллица/латиница и пунктуация не важны."""
+    return re.sub(r"[^a-z0-9]", "", translit(norm_name(s)))
+
+
+def org_query(s: str) -> str:
+    """Название юрлица без российской организационно-правовой формы — для поиска и сравнения."""
+    return _SPACES_RE.sub(" ", _RU_FORMS_RE.sub(" ", norm_name(s))).strip()
+
+
+def slugify(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", translit(norm_name(s))).strip("-") or "brand"
