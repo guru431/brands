@@ -9,7 +9,7 @@ from brands.evidence import org_websites, page_kind, quote_ref, registrable_doma
 from brands.http import FetchError
 from brands.llm import ExtractedClaim, LlmError, extract_ownership
 from brands.persons import foreign_holder_is_org
-from brands.sources.checko import CheckoError
+from brands.sources.checko import CheckoError, CheckoLimit
 from brands.sources.tavily import TavilyError
 
 GAP_ENDS = ("end:foreign_untraced", "end:ao_not_disclosed", "end:not_researched")
@@ -57,6 +57,8 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
     if claim.object_country == "RU":
         try:
             target = resolve_ru(claim.object_name) if resolve_ru else None
+        except CheckoLimit:
+            raise  # лимит — не «не нашли»: шаг останавливается, юрлицо остаётся в очереди
         except (CheckoError, store.StoreError):  # не нашли или кандидат с испорченным ИНН — связи нет
             target = None
     else:
@@ -83,24 +85,28 @@ def run(con: sqlite3.Connection, tavily, llm, settings, *, resolve_ru=None) -> d
             counts["stopped"] = 1
             break
         counts["orgs"] += 1
-        for hit in hits:
-            counts["hits"] += 1
-            try:
-                extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=hit.text)
-            except LlmError:
-                continue
-            accepted = [c for c in extracted if _accept(c, hit.text, names)]
-            counts["rejected"] += len(extracted) - len(accepted)
-            if not accepted:
-                continue
-            with tx(con):
-                content = hit.text.encode("utf-8")
-                source_id = store.add_source(con, url=hit.url,
-                                             kind=page_kind(hit.url, websites, settings.company_domains),
-                                             publisher=registrable_domain(hit.url), content=content)
-                store.save_copy(settings.cache_dir, content)
-                for claim in accepted:
-                    counts["claims"] += int(_write(con, org, claim, source_id, resolve_ru))
+        try:
+            for hit in hits:
+                counts["hits"] += 1
+                try:
+                    extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=hit.text)
+                except LlmError:
+                    continue
+                accepted = [c for c in extracted if _accept(c, hit.text, names)]
+                counts["rejected"] += len(extracted) - len(accepted)
+                if not accepted:
+                    continue
+                with tx(con):
+                    content = hit.text.encode("utf-8")
+                    source_id = store.add_source(con, url=hit.url,
+                                                 kind=page_kind(hit.url, websites, settings.company_domains),
+                                                 publisher=registrable_domain(hit.url), content=content)
+                    store.save_copy(settings.cache_dir, content)
+                    for claim in accepted:
+                        counts["claims"] += int(_write(con, org, claim, source_id, resolve_ru))
+        except CheckoLimit:
+            counts["stopped"] = 1  # юрлицо не отмечается проверенным — следующий запуск начнёт с него
+            break
         with tx(con):
             con.execute("UPDATE org SET gaps_checked_at = ? WHERE id = ?", (clock.now_iso(), org["id"]))
     return counts
