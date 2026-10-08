@@ -1,0 +1,265 @@
+"""Шаг 7. Сборка: утверждения → опубликованные связи, верхние владельцы, журнал изменений, предохранитель."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import defaultdict
+from dataclasses import dataclass, replace
+
+from brands import clock
+from brands.db import tx
+
+LEVEL_RANK = {"registry": 3, "company_report": 2, "press": 1, "unconfirmed": 0}
+KIND_LEVEL = {"registry": "registry", "company_report": "company_report", "retailer": "company_report",
+              "press": "press"}
+OWNERSHIP = ("owner", "chain_end")
+FILLABLE = {"end:ao_not_disclosed", "end:foreign_untraced", "end:not_researched"}
+MAX_DEPTH = 20
+
+
+@dataclass(frozen=True)
+class Edge:
+    subject: str
+    relation: str
+    object: str
+    share_exact: float | None
+    share_min: float | None
+    share_max: float | None
+    valid_from: str | None
+    level: str
+    source_ids: tuple[int, ...]
+    checked_at: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.subject}|{self.relation}|{self.object}"
+
+
+@dataclass
+class BuildResult:
+    build_id: int
+    status: str
+    stats: dict
+    changes: list[dict]
+
+
+def load_claims(con: sqlite3.Connection) -> list[dict]:
+    rows = con.execute("SELECT c.*, s.kind AS source_kind, s.publisher, s.retrieved_at "
+                       "FROM claim c JOIN source s ON s.id = c.source_id")
+    return [dict(r) for r in rows]
+
+
+def current_claims(claims: list[dict]) -> list[dict]:
+    """По реестрам — только последний снимок пары (субъект, издатель); прежние снимки остаются историей."""
+    def registry_ownership(c):
+        return c["source_kind"] == "registry" and c["relation"] in OWNERSHIP
+
+    latest: dict[tuple[str, str], str] = {}
+    for c in claims:
+        if registry_ownership(c):
+            key = (c["subject"], c["publisher"])
+            latest[key] = max(latest.get(key, ""), c["retrieved_at"])
+    return [c for c in claims
+            if not registry_ownership(c) or c["retrieved_at"] == latest[(c["subject"], c["publisher"])]]
+
+
+def _level(evidence: list[dict]) -> str:
+    levels = {KIND_LEVEL[e["source_kind"]] for e in evidence}
+    for level in ("registry", "company_report"):
+        if level in levels:
+            return level
+    return "press" if len({e["publisher"] for e in evidence}) >= 2 else "unconfirmed"
+
+
+def _top_rank(edges: list[Edge]) -> list[Edge]:
+    if not edges:
+        return []
+    top = max(LEVEL_RANK[e.level] for e in edges)
+    return [e for e in edges if LEVEL_RANK[e.level] == top]
+
+
+def _apply_precedence(edges: list[Edge]) -> list[Edge]:
+    out: list[Edge] = []
+    ownership: dict[str, list[Edge]] = defaultdict(list)
+    for e in edges:
+        (ownership[e.subject] if e.relation in OWNERSHIP else out).append(e)
+    for own in ownership.values():
+        registry = [e for e in own if e.level == "registry"]
+        others = [e for e in own if e.level != "registry"]
+        if not registry:
+            out += _top_rank(others)
+        elif all(e.relation == "chain_end" and e.object in FILLABLE for e in registry):
+            fill = _top_rank(others)
+            filled = any(e.level != "unconfirmed" for e in fill)
+            out += fill + ([] if filled else registry)
+        else:
+            out += registry
+    return out
+
+
+def index(edges: list[Edge]) -> dict[str, list[Edge]]:
+    by_subject: dict[str, list[Edge]] = defaultdict(list)
+    for e in edges:
+        by_subject[e.subject].append(e)
+    return by_subject
+
+
+def ancestors(by_subject: dict[str, list[Edge]], ref: str) -> set[str]:
+    seen, queue = {ref}, [ref]
+    while queue:
+        current = queue.pop()
+        for e in by_subject.get(current, []):
+            if e.relation == "owner" and e.level != "unconfirmed" and e.object not in seen:
+                seen.add(e.object)
+                queue.append(e.object)
+    return seen
+
+
+def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], enabled: bool) -> list[Edge]:
+    by_subject = index(edges)
+    out = []
+    for e in edges:
+        if e.relation == "uses_trademark":
+            if not enabled:
+                e = replace(e, level="unconfirmed")
+            elif e.level == "unconfirmed":
+                holders = {h.object for h in by_subject.get(e.object, []) if h.relation == "holder"}
+                makers = {m.object for m in by_subject.get(e.subject, []) if m.relation == "manufacturer"}
+                maker_group: set[str] = set()
+                for maker in makers:
+                    maker_group |= ancestors(by_subject, maker)
+                if any(ancestors(by_subject, h) & (maker_group | retailer_refs) for h in holders):
+                    e = replace(e, level="press")
+        out.append(e)
+    return out
+
+
+def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset(),
+                confirm_tm: bool = True) -> list[Edge]:
+    groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    for c in current_claims(claims):
+        groups[(c["subject"], c["relation"], c["object"])].append(c)
+    edges = []
+    for (subject, relation, obj), evidence in groups.items():
+        best = max(evidence, key=lambda e: (LEVEL_RANK[KIND_LEVEL[e["source_kind"]]], e["retrieved_at"]))
+        edges.append(Edge(subject, relation, obj, best["share_exact"], best["share_min"], best["share_max"],
+                          best["valid_from"], _level(evidence), tuple(sorted({e["source_id"] for e in evidence})),
+                          max(e["retrieved_at"] for e in evidence)))
+    return _confirm_trademark_links(_apply_precedence(edges), retailer_refs, confirm_tm)
+
+
+def controlling(by_subject: dict[str, list[Edge]], ref: str) -> str | None:
+    own = by_subject.get(ref, [])
+    owners = [e for e in own if e.relation == "owner" and e.level != "unconfirmed"]
+    for e in owners:
+        if e.share_exact is not None and e.share_exact > 50:
+            return e.object
+    if len(owners) == 1 and owners[0].share_exact is None:
+        if not any(e.relation == "chain_end" and e.share_exact for e in own):
+            return owners[0].object
+    return None
+
+
+def walk_up(by_subject: dict[str, list[Edge]], start: str) -> list[str]:
+    path, seen = [start], {start}
+    while len(path) <= MAX_DEPTH:
+        nxt = controlling(by_subject, path[-1])
+        if nxt is None or nxt in seen:
+            break
+        path.append(nxt)
+        seen.add(nxt)
+    return path
+
+
+def brand_starts(by_subject: dict[str, list[Edge]], brand_ref: str) -> tuple[str, list[str]]:
+    own = by_subject.get(brand_ref, [])
+    marks = [e.object for e in own if e.relation == "uses_trademark" and e.level != "unconfirmed"]
+    holders = sorted({h.object for tm in marks for h in by_subject.get(tm, []) if h.relation == "holder"})
+    if holders:
+        return "trademark", holders
+    makers = sorted({e.object for e in own if e.relation == "manufacturer" and e.level != "unconfirmed"})
+    if makers:
+        return "manufacturer", makers
+    return "none", []
+
+
+def top_owners(edges: list[Edge]) -> dict[str, tuple[str, list[str]]]:
+    by_subject = index(edges)
+    result = {}
+    for brand in sorted({e.subject for e in edges if e.subject.startswith("brand:")}):
+        kind, starts = brand_starts(by_subject, brand)
+        result[brand] = (kind, sorted({walk_up(by_subject, s)[-1] for s in starts}))
+    return result
+
+
+def latest_ok_build(con: sqlite3.Connection) -> int | None:
+    row = con.execute("SELECT id FROM build WHERE status = 'ok' ORDER BY id DESC LIMIT 1").fetchone()
+    return int(row[0]) if row else None
+
+
+def load_build_edges(con: sqlite3.Connection, build_id: int) -> list[Edge]:
+    rows = con.execute("SELECT * FROM published_edge WHERE build_id = ?", (build_id,))
+    return [Edge(r["subject"], r["relation"], r["object"], r["share_exact"], r["share_min"], r["share_max"],
+                 r["valid_from"], r["level"], tuple(json.loads(r["source_ids"])), r["checked_at"]) for r in rows]
+
+
+def load_build_tops(con: sqlite3.Connection, build_id: int) -> dict[str, tuple[str, list[str]]]:
+    rows = con.execute("SELECT brand_id, start_kind, tops FROM top_owner WHERE build_id = ?", (build_id,))
+    return {f"brand:{r['brand_id']}": (r["start_kind"], json.loads(r["tops"])) for r in rows}
+
+
+def diff(prev_edges: dict[str, Edge], new_edges: dict[str, Edge], prev_tops: dict, new_tops: dict) -> list[dict]:
+    changes = []
+    for key in sorted(new_edges.keys() - prev_edges.keys()):
+        changes.append({"entity": f"edge:{key}", "change": "added", "before": None, "after": new_edges[key].level})
+    for key in sorted(prev_edges.keys() - new_edges.keys()):
+        changes.append({"entity": f"edge:{key}", "change": "removed", "before": prev_edges[key].level, "after": None})
+    for key in sorted(prev_edges.keys() & new_edges.keys()):
+        a, b = prev_edges[key], new_edges[key]
+        if (a.level, a.share_exact) != (b.level, b.share_exact):
+            changes.append({"entity": f"edge:{key}", "change": "changed",
+                            "before": json.dumps([a.level, a.share_exact]), "after": json.dumps([b.level, b.share_exact])})
+    for brand in sorted(set(prev_tops) | set(new_tops)):
+        before, after = prev_tops.get(brand, ("none", []))[1], new_tops.get(brand, ("none", []))[1]
+        if before != after:
+            change = "changed" if before and after else ("added" if after else "removed")
+            changes.append({"entity": f"top:{brand}", "change": change, "before": json.dumps(before),
+                            "after": json.dumps(after)})
+    return changes
+
+
+def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> BuildResult:
+    retailer_refs = frozenset(f"org:ru:{inn}" for inns in settings.retailer_inns.values() for inn in inns)
+    edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm)
+    tops = top_owners(edges)
+    new_edges = {e.key: e for e in edges}
+    changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False
+    prev_id = latest_ok_build(con)
+    if prev_id is not None:
+        prev_edges = {e.key: e for e in load_build_edges(con, prev_id)}
+        prev_tops = load_build_tops(con, prev_id)
+        changes = diff(prev_edges, new_edges, prev_tops, tops)
+        common = [b for b, (_, t) in prev_tops.items() if t and b in tops]
+        changed = [b for b in common if prev_tops[b][1] != tops[b][1]]
+        ratio_top = len(changed) / len(common) if common else 0.0
+        removed = prev_edges.keys() - new_edges.keys()
+        ratio_removed = len(removed) / len(prev_edges) if prev_edges else 0.0
+        big_enough = len(prev_tops) >= settings.breaker_min_brands
+        held = (big_enough and not accept_held
+                and (ratio_top > settings.breaker_ratio or ratio_removed > settings.breaker_ratio))
+    status = "held" if held else "ok"
+    stats = {"brands": len(tops), "with_owner": sum(1 for _, t in tops.values() if t), "edges": len(edges),
+             "ratio_top": round(ratio_top, 4), "ratio_removed": round(ratio_removed, 4), "changes": len(changes)}
+    with tx(con):
+        build_id = con.execute("INSERT INTO build(created_at, status, stats) VALUES (?, ?, ?)",
+                               (clock.now_iso(), status, json.dumps(stats))).lastrowid
+        con.executemany(
+            "INSERT INTO published_edge(build_id, subject, relation, object, share_exact, share_min, share_max, "
+            "valid_from, level, source_ids, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(build_id, e.subject, e.relation, e.object, e.share_exact, e.share_min, e.share_max, e.valid_from,
+              e.level, json.dumps(list(e.source_ids)), e.checked_at) for e in edges])
+        con.executemany("INSERT INTO top_owner(build_id, brand_id, start_kind, tops) VALUES (?, ?, ?, ?)",
+                        [(build_id, b.split(":", 1)[1], kind, json.dumps(t)) for b, (kind, t) in tops.items()])
+        con.executemany("INSERT INTO change_log(build_id, entity, change, before, after) VALUES (?, ?, ?, ?, ?)",
+                        [(build_id, c["entity"], c["change"], c["before"], c["after"]) for c in changes])
+    return BuildResult(int(build_id), status, stats, changes)

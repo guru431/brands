@@ -213,3 +213,27 @@ def step_gaps(ctx: Ctx) -> dict:
 
     return gaps.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings,
                     resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.checko, name))
+
+
+def _resolve(ctx: Ctx, *, accept_held: bool) -> dict:
+    from brands import notify, resolve
+
+    result = resolve.run(ctx.con, ctx.settings, accept_held=accept_held)
+    if result.status == "held":
+        lines = [f"{c['change']} {c['entity']}" for c in result.changes[:30]]
+        notify.send(
+            f"brands: сборка {result.build_id} остановлена предохранителем — верхний владелец сменился у "
+            f"{result.stats['ratio_top']:.0%} брендов, снято {result.stats['ratio_removed']:.0%} связей "
+            f"(порог {ctx.settings.breaker_ratio:.0%}).\n" + "\n".join(lines)
+            + "\nЕсли изменения верны: python -m brands accept-held")
+    return {"build": result.build_id, "status": result.status, **result.stats}
+
+
+@step("resolve", "собрать опубликованные связи и верхних владельцев (с предохранителем)")
+def step_resolve(ctx: Ctx) -> dict:
+    return _resolve(ctx, accept_held=False)
+
+
+@step("accept-held", "пересобрать, приняв изменения, на которых сработал предохранитель")
+def step_accept_held(ctx: Ctx) -> dict:
+    return _resolve(ctx, accept_held=True)
