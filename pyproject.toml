@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brands"
+version = "0.1.0"
+description = "«Кто владеет»: конвейер данных о владельцах брендов"
+requires-python = ">=3.13"
+dependencies = ["httpx>=0.27,<1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "pytest-timeout>=2.3"]
+
+[project.scripts]
+brands = "brands.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+brands = ["schema.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not integration and not manual'"
+# Зависший тест снимается через 30 с; полному уровню своё значение даёт команда (--timeout=300).
+timeout = 30
+markers = [
+    "integration: ходит в сеть, к живым API или к шлюзу LLM — исключён из быстрого набора",
+    "manual: запускается руками",
+]

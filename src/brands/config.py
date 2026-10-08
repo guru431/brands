@@ -1,0 +1,97 @@
+"""Настройки: config/brands.toml + переменные окружения для путей и секретов."""
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG = ROOT / "config" / "brands.toml"
+
+
+class MissingSecret(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Category:
+    id: str
+    name: str
+    parent: str | None
+
+
+@dataclass(frozen=True)
+class Settings:
+    db_path: Path
+    cache_dir: Path
+    export_dir: Path
+    magnit_shops: tuple[str, ...]
+    magnit_shop_type: str
+    magnit_max_pages: int
+    magnit_categories: dict[str, str]
+    generic_brand_names: frozenset[str]
+    categories: dict[str, Category]
+    retailer_inns: dict[str, tuple[str, ...]]
+    retailer_names: dict[str, str]
+    company_domains: frozenset[str]
+    tavily_depth: str
+    tavily_max_results: int
+    host_intervals: dict[str, float]
+    breaker_ratio: float
+    breaker_min_brands: int
+    checko_daily_limit: int
+    llm_min_confidence: float
+    stale_days: int
+    gaps_max_orgs: int
+    trademarks_max_brands: int
+    trademark_web_confirm: bool
+
+
+def _path(env: str, value: str) -> Path:
+    path = Path(os.environ.get(env, value))
+    return path if path.is_absolute() else ROOT / path
+
+
+def load(path: Path | None = None) -> Settings:
+    cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
+    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    paths, magnit, rules = data["paths"], data["magnit"], data["rules"]
+    categories = {
+        cid: Category(cid, c["name"], c.get("parent")) for cid, c in data["categories"].items()
+    }
+    unknown = sorted(set(magnit["categories"].values()) - set(categories))
+    if unknown:
+        raise ValueError(f"magnit.categories ссылается на неизвестные категории: {unknown}")
+    return Settings(
+        db_path=_path("BRANDS_DB", paths["db"]),
+        cache_dir=_path("BRANDS_CACHE", paths["cache"]),
+        export_dir=_path("BRANDS_EXPORT", paths["export"]),
+        magnit_shops=tuple(magnit["shops"]),
+        magnit_shop_type=magnit["shop_type"],
+        magnit_max_pages=int(magnit["max_pages"]),
+        magnit_categories=dict(magnit["categories"]),
+        generic_brand_names=frozenset(magnit["generic_brand_names"]),
+        categories=categories,
+        retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
+        retailer_names={k: v["name"] for k, v in data["retailers"].items()},
+        company_domains=frozenset(data.get("company_domains", {}).get("domains", [])),
+        tavily_depth=data["tavily"]["depth"],
+        tavily_max_results=int(data["tavily"]["max_results"]),
+        host_intervals={k: float(v) for k, v in data["intervals"].items()},
+        breaker_ratio=float(rules["breaker_ratio"]),
+        breaker_min_brands=int(rules["breaker_min_brands"]),
+        checko_daily_limit=int(rules["checko_daily_limit"]),
+        llm_min_confidence=float(rules["llm_min_confidence"]),
+        stale_days=int(rules["stale_days"]),
+        gaps_max_orgs=int(rules["gaps_max_orgs"]),
+        trademarks_max_brands=int(rules["trademarks_max_brands"]),
+        trademark_web_confirm=bool(rules["trademark_web_confirm"]),
+    )
+
+
+def secret(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise MissingSecret(f"не задана переменная окружения {name}")
+    return value
