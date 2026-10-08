@@ -75,14 +75,14 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
 
 
 def run(con: sqlite3.Connection, tavily, llm, settings, *, resolve_ru=None) -> dict[str, int]:
-    counts = {"orgs": 0, "hits": 0, "claims": 0, "rejected": 0, "stopped": 0}
+    counts = {"orgs": 0, "hits": 0, "claims": 0, "rejected": 0, "stopped": 0, "errors": 0}
     websites = org_websites(con)
     for org in gap_orgs(con, settings.gaps_max_orgs):
         names = [n for n in (org["name"], org["name_en"]) if n]
         try:
             hits = [hit for query in queries(org) for hit in tavily.search(query)]
         except (TavilyError, FetchError):
-            counts["stopped"] = 1
+            counts["stopped"] = counts["errors"] = 1
             break
         counts["orgs"] += 1
         try:

@@ -37,7 +37,7 @@ def _forget_individuals(con: sqlite3.Connection) -> None:
 
 def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
     _forget_individuals(con)
-    counts = {"pages": 0, "products": 0, "skipped": 0, "brands_new": 0}
+    counts = {"pages": 0, "products": 0, "skipped": 0, "brands_new": 0, "errors": 0}
     for shop in settings.magnit_shops:
         for cat_path, category_id in settings.magnit_categories.items():
             seen: set[str] = set()
@@ -46,6 +46,7 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                 fetched = http.get(url, max_age_days=1)
                 counts["pages"] += 1
                 if fetched.status != 200:
+                    counts["errors"] += page == 1  # первая страница категории недоступна — ошибка источника
                     break
                 fresh = [p for p in magnit.parse_category(fetched.text()) if p not in seen]
                 if not fresh:

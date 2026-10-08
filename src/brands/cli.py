@@ -261,13 +261,13 @@ CYCLES = {
 
 
 def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
-    """Все прогоны шага за `days` суток (не меньше `days` штук) получили ошибки источника."""
+    """Источник недоступен неделю: последние прогоны шага подряд получали ошибки источника, и эта серия из 2+
+    прогонов тянется не меньше `days - 1` суток (ночному шагу — 7 ночей, недельному — два воскресенья)."""
+    import datetime as dt
     import json
 
-    from brands import clock
-
-    rows = ctx.con.execute("SELECT message FROM step_run WHERE step = ? AND started_at >= ? "
-                           "AND status IN ('ok', 'partial')", (step_name, clock.days_ago_iso(days))).fetchall()
+    rows = ctx.con.execute("SELECT started_at, message FROM step_run WHERE step = ? AND status IN ('ok', 'partial') "
+                           "ORDER BY id DESC LIMIT 60", (step_name,)).fetchall()
 
     def errors(message: str | None) -> int:
         try:
@@ -275,7 +275,12 @@ def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
         except (ValueError, TypeError, AttributeError):
             return 0
 
-    return len(rows) >= days and all(errors(r[0]) > 0 for r in rows)
+    streak = []
+    for started_at, message in rows:
+        if errors(message) <= 0:
+            break
+        streak.append(dt.datetime.fromisoformat(started_at))
+    return len(streak) >= 2 and streak[0] - streak[-1] >= dt.timedelta(days=days - 1)
 
 
 def run_cycle(ctx: Ctx, name: str) -> int:
