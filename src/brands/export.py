@@ -163,8 +163,9 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                    "sources": list(e.source_ids)} for e in edges],
         "sources": sources,
         "changes": [dict(r) for r in con.execute(
-            "SELECT build_id AS build, entity, change, before, after FROM change_log WHERE build_id <= ? "
-            "ORDER BY id DESC LIMIT 500", (build_id,))],
+            "SELECT c.build_id AS build, c.entity, c.change, c.before, c.after FROM change_log c "
+            "JOIN build b ON b.id = c.build_id AND b.status = 'ok' WHERE c.build_id <= ? "
+            "ORDER BY c.id DESC LIMIT 500", (build_id,))],
     }
 
 
