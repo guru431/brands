@@ -77,10 +77,12 @@ def parse_row(raw: dict) -> TmRow | None:
     else:
         person = not foreign_holder_is_org(name)
     url = (d.get("publication URL") or card_url(reg_no)).replace("http://", "https://", 1)
+    ogrn = d.get("right holder ogrn", "")
+    ogrn = ogrn if len(ogrn) == 13 and ogrn.isdigit() else None  # опечатки в CSV бывают похожи на ИНН физлица
     return TmRow(
         reg_no=reg_no, reg_date=_date(d.get("registration date")), expiry_date=_date(d.get("expiration date")),
         holder_name=None if person else name, holder_country=country,
-        holder_ogrn=None if person else (d.get("right holder ogrn") or None),
+        holder_ogrn=None if person else ogrn,
         holder_inn=None if person else inn, holder_is_person=person,
         actual=d.get("actual", "").lower() == "true", card_url=url,
     )
