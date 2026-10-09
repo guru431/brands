@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import json
+import re
 import shutil
 import sqlite3
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 from brands import clock, resolve
-from brands.norm import is_generic
+from brands.norm import is_generic, norm_name, translit
 
 INDEX_LEVELS = {"registry", "company_report"}
 JSON_FILES = ("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
@@ -59,6 +62,37 @@ def _change(row) -> dict:
     return out
 
 
+def _slug_part(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", translit(norm_name(s))).strip("-")
+
+
+def org_slug(ref: str) -> str:
+    """Адрес страницы юрлица: org:ru:<ИНН> → ИНН; иностранное — <страна>-<рег. номер или название>; LEI — lei-<код>."""
+    kind, _, rest = ref.removeprefix("org:").partition(":")
+    if kind == "ru":
+        return rest
+    if kind == "lei":
+        return f"lei-{_slug_part(rest)}"
+    country, _, ident = rest.partition(":")
+    return f"{country.lower()}-{_slug_part(ident)}".strip("-")
+
+
+def org_slugs(refs: Iterable[str]) -> dict[str, str]:
+    """Slug для каждого юрлица; совпавшие slug получают суффикс из хеша id — так адрес не зависит от порядка."""
+    by_slug: dict[str, list[str]] = defaultdict(list)
+    for ref in refs:
+        by_slug[org_slug(ref)].append(ref)
+    return {ref: slug if len(same) == 1 else f"{slug}-{hashlib.sha1(ref.encode()).hexdigest()[:6]}"
+            for slug, same in by_slug.items() for ref in same}
+
+
+def _tm_status(row) -> str | None:
+    if row is None:
+        return None
+    expired = row["expiry_date"] is not None and row["expiry_date"] < clock.today().isoformat()
+    return "active" if row["actual"] and not expired else "expired"
+
+
 def _step(kind: str, e: resolve.Edge, used: set[int], ref: str | None = None) -> dict:
     used.update(e.source_ids)
     return {"kind": kind, "ref": ref or e.object, "share": e.share_exact, "level": e.level,
@@ -104,6 +138,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     for r in con.execute(CHANGES_SQL + "AND c.entity LIKE 'top:brand:%' ORDER BY c.id", (build_id,)):
         c = _change(r)
         history[c["brand"]].append({"date": c["date"], "before": c["before"], "after": c["after"]})
+    retailer_of = {f"org:ru:{inn}": key for key, inns in settings.retailer_inns.items() for inn in inns}
 
     brands = []
     for row in con.execute("SELECT * FROM brand ORDER BY id"):
@@ -116,8 +151,13 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                   for s in resolve.brand_starts(by_subject, ref)[1]]
         levels = {s["level"] for c in chains for s in c["steps"]}
         levels |= {e.level for e in own if e.relation == "manufacturer"}
+        holders = {h.object for tm in own if tm.relation == "uses_trademark" and tm.level != "unconfirmed"
+                   for h in by_subject.get(tm.object, []) if h.relation == "holder"}
+        makers = {e.object for e in own if e.relation == "manufacturer"}
+        private_label_of = sorted({retailer_of[r] for r in holders | makers if r in retailer_of})
         brands.append({
-            "id": row["id"], "name": row["name"], "kind": row["kind"],
+            "id": row["id"], "name": row["name"], "kind": "private_label" if private_label_of else "maker",
+            "private_label_of": private_label_of,
             "aliases": [a[0] for a in con.execute("SELECT alias_norm FROM brand_alias WHERE brand_id = ? ORDER BY 1",
                                                   (row["id"],))],
             "categories": [c[0] for c in con.execute(
@@ -133,6 +173,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         })
 
     org_refs = sorted({r for e in edges for r in (e.subject, e.object) if r.startswith("org:")})
+    slugs = org_slugs(org_refs)
     orgs = []
     for ref in org_refs:
         row = con.execute("SELECT * FROM org WHERE id = ?", (ref[4:],)).fetchone()
@@ -140,7 +181,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             continue
         own = by_subject.get(ref, [])
         orgs.append({
-            "id": ref, "name": row["name"], "name_en": row["name_en"], "kind": row["kind"],
+            "id": ref, "slug": slugs[ref], "name": row["name"], "name_en": row["name_en"], "kind": row["kind"],
             "country": row["country"], "country_raw": row["country_raw"], "inn": row["inn"], "ogrn": row["ogrn"],
             "lei": row["lei"], "status": row["status"],
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
@@ -170,14 +211,15 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     trademarks = []
     for ref in sorted({e.object for e in edges if e.relation == "uses_trademark"}
                       | {e.subject for e in edges if e.relation == "holder"}):
-        row = con.execute("SELECT reg_date, expiry_date, card_url FROM tm_registry WHERE reg_no = ?",
+        row = con.execute("SELECT reg_date, expiry_date, card_url, actual FROM tm_registry WHERE reg_no = ?",
                           (ref[3:],)).fetchone()
         trademarks.append({"id": ref, "reg_no": ref[3:],
                            "holder": next((e.object for e in by_subject.get(ref, []) if e.relation == "holder"),
                                           None),
                            "reg_date": row["reg_date"] if row else None,
                            "expiry_date": row["expiry_date"] if row else None,
-                           "card_url": row["card_url"] if row else None})
+                           "card_url": row["card_url"] if row else None,
+                           "status": _tm_status(row)})
 
     ids = sorted(used)
     sources = [] if not ids else [
@@ -219,10 +261,11 @@ def _write_csv(path: Path, header: list[str], rows: list[list]) -> None:
 
 def _write_dataset(path: Path, data: dict) -> None:
     names = {o["id"]: o["name"] for o in data["orgs"]}
-    _write_csv(path / "brands.csv", ["id", "name", "categories", "retailers", "top_owner_ids", "top_owner_names",
-                                     "as_of"],
-               [[b["id"], b["name"], ";".join(b["categories"]), ";".join(b["retailers"]), ";".join(b["tops"]),
-                 ";".join(names.get(t, "") for t in b["tops"]), b["as_of"] or ""] for b in data["brands"]])
+    _write_csv(path / "brands.csv", ["id", "name", "kind", "categories", "retailers", "top_owner_ids",
+                                     "top_owner_names", "as_of"],
+               [[b["id"], b["name"], b["kind"], ";".join(b["categories"]), ";".join(b["retailers"]),
+                 ";".join(b["tops"]), ";".join(names.get(t, "") for t in b["tops"]), b["as_of"] or ""]
+                for b in data["brands"]])
     cols = ["id", "name", "kind", "country", "inn", "ogrn", "lei", "status"]
     _write_csv(path / "orgs.csv", cols, [[o[c] or "" for c in cols] for o in data["orgs"]])
     _write_csv(path / "edges.csv", ["subject", "relation", "object", "share", "level", "valid_from", "checked_at",
