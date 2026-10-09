@@ -37,13 +37,18 @@
   function searchEngine() {
     if (!loading) {
       loading = Promise.all([window.MiniSearch ? null : script("/static/vendor/minisearch-7.1.2.js"),
-                             fetch("/search.json", { credentials: "same-origin" }).then(function (r) { return r.json(); })])
+                             fetch("/search.json", { credentials: "same-origin" }).then(function (r) {
+                               if (!r.ok) throw new Error("search.json: HTTP " + r.status);
+                               return r.json();
+                             })])
         .then(function (res) {
           engine = new window.MiniSearch({ fields: ["n", "a"], storeFields: ["t", "n", "u", "s"], processTerm: norm,
                                            searchOptions: { processTerm: norm, boost: { n: 2 }, prefix: true, fuzzy: 0.2 } });
           engine.addAll(res[1].filter(function (d) { return d.t === "b"; }));
           return engine;
         });
+      // сбой (сеть, 5xx) не запоминается: следующий ввод загрузит индекс заново
+      loading.catch(function () { loading = null; });
     }
     return loading;
   }
@@ -63,7 +68,7 @@
     label.htmlFor = input.id;
     list.setAttribute("role", "listbox");
     list.hidden = true;
-    input.addEventListener("focus", searchEngine);
+    input.addEventListener("focus", function () { searchEngine().catch(function () {}); });
     input.addEventListener("input", function () {
       var q = input.value.trim();
       list.textContent = "";
@@ -82,7 +87,7 @@
           list.appendChild(li);
         });
         list.hidden = !list.childNodes.length;
-      });
+      }).catch(function () { list.hidden = true; });
     });
     input.addEventListener("blur", function () { setTimeout(function () { list.hidden = true; }, 150); });
     box.append(label, input, list);

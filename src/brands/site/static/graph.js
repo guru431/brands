@@ -21,6 +21,8 @@ window.KvGraph = (function () {
     if (!loading) {
       loading = (window.cytoscape ? Promise.resolve() : script(VENDOR[0]).then(function () { return script(VENDOR[1]); }))
         .then(function () { return window.ExploreCore ? null : script(CORE); });
+      // сбой загрузки скриптов не запоминается: следующее открытие графа попробует снова
+      loading.catch(function () { loading = null; });
     }
     return loading;
   }
@@ -31,7 +33,10 @@ window.KvGraph = (function () {
     });
   }
   function exploreIndex() {
-    if (!indexLoading) indexLoading = json("/explore/data.json").then(function (d) { return window.ExploreCore.index(d); });
+    if (!indexLoading) {
+      indexLoading = json("/explore/data.json").then(function (d) { return window.ExploreCore.index(d); });
+      indexLoading.catch(function () { indexLoading = null; });
+    }
     return indexLoading;
   }
   function el(tag, cls, text) {
