@@ -99,8 +99,13 @@ def _send_outbox(outbox: Path, send: Callable[[str], bool]) -> int:
     return len(pending) - done
 
 
+def _send_private(text: str) -> bool:
+    """В тексте пояснения посетителей: при сбое (а outbox повторяет каждую ночь) они не идут в журнал systemd."""
+    return notify.send(text, echo=False)
+
+
 def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
-        send: Callable[[str], bool] = notify.send) -> dict[str, int]:
+        send: Callable[[str], bool] = _send_private) -> dict[str, int]:
     counts = {"reports": 0, "stale": 0, "errors": 0, "unsent": 0}
     if not settings.site.reports_source:
         print("reports: [site] reports_source пуст — забор жалоб пропущен", file=sys.stderr)

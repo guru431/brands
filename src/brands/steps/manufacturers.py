@@ -75,7 +75,9 @@ def resolve_name(egrul, llm, raw: str, min_conf: float,
         found = exact[0]
         if found.inn in retailer_inns:
             return found, 1.0, "parser"
-        found = _with_okved(egrul, found)
+        # сбой выписки (EgrulError) не принимает юрлицо вслепую: run пометит название и повторит через RETRY_DAYS
+        card, _ = egrul.company(found.inn)
+        found = dataclasses.replace(found, okved=card.okved)
         checked.add(found.inn)
         if found.okved is None or found.okved.startswith(PLAUSIBLE_OKVED):
             return found, 1.0, "parser"

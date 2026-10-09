@@ -7,10 +7,12 @@ import sys
 import urllib.request
 
 
-def send(text: str) -> bool:
+def send(text: str, *, echo: bool = True) -> bool:
+    """echo=False — при сбое в stderr (журнал systemd) только длина: в тексте слова посетителей сайта."""
     token, chat = os.environ.get("TG_BOT_TOKEN", ""), os.environ.get("TG_CHAT_ID", "")
+    shown = text if echo else f"{len(text)} знаков, текст не выводится"
     if not token or not chat:
-        print(f"[notify] {text}", file=sys.stderr)
+        print(f"[notify] не отправлено (нет TG_BOT_TOKEN или TG_CHAT_ID): {shown}", file=sys.stderr)
         return False
     body = json.dumps({"chat_id": chat, "text": text[:4000], "disable_web_page_preview": True}).encode("utf-8")
     request = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body,
@@ -18,6 +20,6 @@ def send(text: str) -> bool:
     try:
         urllib.request.urlopen(request, timeout=20).read()
     except OSError as exc:
-        print(f"[notify] не отправлено ({exc}): {text}", file=sys.stderr)
+        print(f"[notify] не отправлено ({exc}): {shown}", file=sys.stderr)
         return False
     return True

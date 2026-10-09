@@ -70,7 +70,10 @@ def publisher_name(publisher: str) -> str:
 def web_url(url: str | None) -> str | None:
     """Внешний адрес для ссылки — только http(s) с хостом; иное (javascript:, data:, пусто) ссылкой не выводится."""
     url = (url or "").strip()
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # «http://[bad/x» из чужих данных не должен ронять сборку сайта
+        return None
     return url if parts.scheme.lower() in ("http", "https") and parts.netloc else None
 
 

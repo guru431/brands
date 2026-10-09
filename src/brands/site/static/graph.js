@@ -19,7 +19,10 @@ window.KvGraph = (function () {
   }
   function load() {
     if (!loading) {
-      loading = (window.cytoscape ? Promise.resolve() : script(VENDOR[0]).then(function () { return script(VENDOR[1]); }))
+      // каждый скрипт проверяется отдельно: после сбоя одного dagre догружается и при уже загруженном cytoscape
+      // (cytoscape-dagre регистрируется сам, если window.cytoscape уже есть)
+      loading = (window.cytoscape ? Promise.resolve() : script(VENDOR[0]))
+        .then(function () { return window.cytoscapeDagre ? null : script(VENDOR[1]); })
         .then(function () { return window.ExploreCore ? null : script(CORE); });
       // сбой загрузки скриптов не запоминается: следующее открытие графа попробует снова
       loading.catch(function () { loading = null; });
