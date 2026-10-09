@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, badge, sources %}
+{% from "_macros.html" import link, links, badge, report, sources %}
 {% block main %}
 <article class="card">
   <h1>{{ title }}</h1>
@@ -20,10 +20,10 @@
       {% for o in owners %}
       <li class="{% if o.dashed %}dashed{% endif %}">{{ link(o) }}{% if o.share %} <span class="share">{{ o.share }}</span>{% endif %}
         {{ badge(o.level, o.level_label) }}{% if o.since %} <span class="since">с {{ o.since }}</span>{% endif %}
-        {{ sources(o.sources) }}</li>
+        {{ sources(o.sources) }} {{ report(o) }}</li>
       {% endfor %}
       {% for e in ends %}
-      <li>{{ e.label }} {{ badge(e.level, e.level_label) }} {{ sources(e.sources) }}</li>
+      <li>{{ e.label }} {{ badge(e.level, e.level_label) }} {{ sources(e.sources) }} {{ report(e) }}</li>
       {% endfor %}
     </ul>
     {% else %}

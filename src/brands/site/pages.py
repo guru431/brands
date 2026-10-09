@@ -9,9 +9,11 @@ from brands.site.data import Data
 RELATIONS = {"owner": "владелец", "holder": "правообладатель", "manufacturer": "производитель",
              "uses_trademark": "товарный знак", "sold_in": "продаётся в сети"}
 ACTIONS = {"added": "Добавлено", "removed": "Снято", "changed": "Изменено"}
-NOT_RESEARCHED = {"kind": "end", "label": text.STEP_KINDS["end"], "name": text.END_LABELS["not_researched"],
-                  "url": None, "level": None, "level_label": "", "share": "", "since": "", "note": "",
-                  "sources": [], "dashed": False}
+NOT_RESEARCHED = {"kind": "end", "ref": None, "label": text.STEP_KINDS["end"],
+                  "name": text.END_LABELS["not_researched"], "url": None, "level": None, "level_label": "", "share": "",
+                  "since": "", "note": "", "sources": [], "dashed": False, "edge": None, "rechecked": ""}
+STEP_RELATION = {"trademark": "uses_trademark", "holder": "holder", "manufacturer": "manufacturer",
+                 "owner": "owner", "end": "chain_end"}
 JOINT_END = {**NOT_RESEARCHED, "name": "Контролирующего участника нет — совместное владение"}
 
 
@@ -56,9 +58,14 @@ def step_view(d: Data, step: dict, top_country: str | None) -> dict:
     return view
 
 
-def chain_view(d: Data, chain: dict) -> dict:
+def chain_view(d: Data, chain: dict, brand_ref: str) -> dict:
+    """Шаги цепочки; у каждого — звено «предыдущий шаг → этот» (первый шаг — от бренда) для формы и перепроверки."""
     top = d.orgs.get(chain["top"], {})
-    steps = [step_view(d, s, top.get("country")) for s in chain["steps"]]
+    steps, subject = [], brand_ref
+    for s in chain["steps"]:
+        steps.append({**step_view(d, s, top.get("country")), **d.edge(subject, STEP_RELATION[s["kind"]], s["ref"])})
+        if s["kind"] != "end":
+            subject = s["ref"]
     if not steps or steps[-1]["kind"] != "end":
         steps.append(dict(JOINT_END if chain["joint"] else NOT_RESEARCHED))
     joint = [{**org_link(d, o["ref"]), "share": text.pct(o["share"])}
@@ -75,13 +82,15 @@ def unconfirmed_view(d: Data, brand: dict) -> list[dict]:
             holder = mark.get("holder")
             items.append({"what": f"Товарный знак № {tm['ref'][3:]}", "what_url": mark.get("card_url"),
                           "relation": "правообладатель",
-                          "who": d.name(holder) if holder else "неизвестен", "who_url": d.org_url(holder)})
+                          "who": d.name(holder) if holder else "неизвестен", "who_url": d.org_url(holder),
+                          **d.edge(f"brand:{brand['id']}", "uses_trademark", tm["ref"])})
     refs = sorted({s["ref"] for c in brand["chains"] for s in c["steps"] if s["ref"].startswith("org:")})
     for ref in refs:
         for owner in d.orgs.get(ref, {}).get("owners", []):
             if owner["level"] == "unconfirmed":
                 items.append({"what": d.name(ref), "what_url": d.org_url(ref), "relation": "возможный владелец",
-                              "who": d.name(owner["ref"]), "who_url": d.org_url(owner["ref"])})
+                              "who": d.name(owner["ref"]), "who_url": d.org_url(owner["ref"]),
+                              **d.edge(ref, "owner", owner["ref"])})
     return items
 
 
@@ -139,7 +148,7 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
                    "by_maker": any(c["start"] == "manufacturer" for c in brand["chains"]),
                    "joint": any(c["joint"] for c in brand["chains"])},
         "private_label": [d.meta["retailers"].get(r, r) for r in brand["private_label_of"]],
-        "chains": [chain_view(d, c) for c in brand["chains"]],
+        "chains": [chain_view(d, c, f"brand:{brand['id']}") for c in brand["chains"]],
         "unconfirmed": unconfirmed_view(d, brand),
         "makers": [org_link(d, m) for m in brand["manufacturers"]],
         "same_owner": _same_owner(d, brand),
@@ -157,7 +166,8 @@ def company_page(d: Data, org: dict, base: str) -> dict:
                ("LEI", org["lei"]), ("Статус", "ликвидировано" if org["status"] == "liquidated" else "действует")]
     owners = [{**org_link(d, o["ref"]), "share": text.pct(o["share"]), "level": o["level"],
                "level_label": text.LEVELS[o["level"]], "since": text.ru_date(o["since"]),
-               "sources": _sources(d, o["sources"]), "dashed": o["level"] == "unconfirmed"} for o in org["owners"]]
+               "sources": _sources(d, o["sources"]), "dashed": o["level"] == "unconfirmed",
+               **d.edge(ref, "owner", o["ref"])} for o in org["owners"]]
     jsonld = {"@context": "https://schema.org", "@type": "Organization", "name": org["name"], "url": base + path}
     if org["inn"]:
         jsonld["taxID"] = org["inn"]
@@ -174,7 +184,8 @@ def company_page(d: Data, org: dict, base: str) -> dict:
         "group": {"name": org["name"], "url": d.group_url(ref)} if ref in d.groups else None,
         "owners": owners,
         "ends": [{"label": text.end_label(e["code"], e["share"], org["country"]), "level": e["level"],
-                  "level_label": text.LEVELS[e["level"]], "sources": _sources(d, e["sources"])} for e in org["ends"]],
+                  "level_label": text.LEVELS[e["level"]], "sources": _sources(d, e["sources"]),
+                  **d.edge(ref, "chain_end", f"end:{e['code']}")} for e in org["ends"]],
         "children": [{**org_link(d, c), "share": text.pct(share)} for c, share in _children(d, ref)],
         "trademarks": [{"reg_no": t[3:], "url": d.trademarks.get(t, {}).get("card_url"),
                         "status": text.TM_STATUS.get(d.trademarks.get(t, {}).get("status"), ""),

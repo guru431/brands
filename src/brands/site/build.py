@@ -98,6 +98,10 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
                           "files": sorted(p.name for p in (export_dir / "dataset").iterdir())})
     w.text("404.html", "/404.html", title="Страница не найдена", robots="noindex, nofollow",
            canonical=site.base_url + "/404.html")
+    w.page("report-thanks.html", {"path": "/report/thanks/", "title": "Спасибо за сообщение", "jsonld": [],
+                                  "indexable": False, "lastmod": d.built})
+    w.file("/report/ids.txt", "".join(f"{i}\n" for i in d.edge_ids()))
+    shutil.copy(HERE / "php" / "report.php", tmp / "report.php")
 
     w.text("robots.txt", "/robots.txt")
     w.text("htaccess", "/.htaccess")

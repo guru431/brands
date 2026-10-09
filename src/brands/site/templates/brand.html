@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, step %}
+{% from "_macros.html" import link, links, report, step %}
 {% block main %}
 <article class="card" data-graph="/brand/{{ brand.id }}/graph.json" data-slug="{{ brand.id }}">
   {% if categories %}
@@ -40,7 +40,8 @@
     <ul>
       {% for u in unconfirmed %}
       <li class="dashed">{% if u.what_url %}<a href="{{ u.what_url }}"{% if not u.what_url.startswith('/') %} rel="nofollow noopener"{% endif %}>{{ u.what }}</a>{% else %}{{ u.what }}{% endif %} — {{ u.relation }}:
-        {% if u.who_url %}<a href="{{ u.who_url }}">{{ u.who }}</a>{% else %}{{ u.who }}{% endif %}</li>
+        {% if u.who_url %}<a href="{{ u.who_url }}">{{ u.who }}</a>{% else %}{{ u.who }}{% endif %}
+        {{ report(u) }}</li>
       {% endfor %}
     </ul>
   </section>

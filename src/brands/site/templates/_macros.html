@@ -14,11 +14,36 @@
 {% endif %}
 {% endmacro %}
 
+{% macro report(item) %}
+{% if item.rechecked %}<span class="since">перепроверено {{ item.rechecked }}</span>{% endif %}
+{% if item.edge %}
+<details class="report-form"><summary>Ошибка в этом звене?</summary>
+<form method="post" action="/report.php">
+  <input type="hidden" name="e" value="{{ item.edge }}">
+  <label>Что не так
+    <select name="what">
+      <option value="owner">Владелец указан неверно</option>
+      <option value="share">Неверная доля</option>
+      <option value="ended">Связь прекращена</option>
+      <option value="renamed">Компания ликвидирована или переименована</option>
+      <option value="other">Другое</option>
+    </select></label>
+  <label>Пояснение
+    <textarea name="note" maxlength="1000" rows="3" placeholder="Что не так и где это видно. Не указывайте личные данные."></textarea></label>
+  <label class="trap" aria-hidden="true">Сайт <input name="website" tabindex="-1" autocomplete="off"></label>
+  <button class="btn" type="submit">Отправить</button>
+  <span class="muted">Звено перепроверим по источникам; само сообщение его не снимает.</span>
+</form>
+</details>
+{% endif %}
+{% endmacro %}
+
 {% macro step(s) %}
 <li class="step step-{{ s.kind }}{% if s.dashed %} dashed{% endif %}">
   <span class="kind">{{ s.label }}</span>
   <span class="who">{% if s.url and s.kind == 'trademark' %}<a href="{{ s.url }}" rel="nofollow noopener">{{ s.name }}</a>{% else %}{{ link(s) }}{% endif %}{% if s.share %} <span class="share">{{ s.share }}</span>{% endif %}{% if s.note %} <span class="note">{{ s.note }}</span>{% endif %}</span>
   {{ badge(s.level, s.level_label) }}{% if s.since %} <span class="since">с {{ s.since }}</span>{% endif %}
   {{ sources(s.sources) }}
+  {{ report(s) }}
 </li>
 {% endmacro %}

@@ -1,0 +1,118 @@
+<?php
+// «Кто владеет»: приём сообщений «Ошибка в этом звене?» (спецификация 2б, раздел 7.2).
+// Без персональных данных: в файл жалобы не пишутся ни IP, ни User-Agent, ни Referer; IP — только хеш с секретной
+// солью и только для лимита частоты (сутки). Файлы забирает конвейер на debian (шаг reports, rsync).
+declare(strict_types=1);
+
+const KV_WHAT = ['owner', 'share', 'ended', 'renamed', 'other'];
+const KV_PER_IP = 5;
+const KV_PER_DAY = 200;
+const KV_MAX_NOTE = 1000;
+
+function kv_known(string $ids, string $edge): bool
+{
+    $list = @file($ids, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    return $list !== false && in_array($edge, $list, true);
+}
+
+function kv_count(string $file): int
+{
+    return is_file($file) ? (int)file_get_contents($file) : 0;
+}
+
+function kv_bump(string $file): void
+{
+    $fh = fopen($file, 'c+');
+    if ($fh === false) {
+        return;
+    }
+    flock($fh, LOCK_EX);
+    $n = (int)stream_get_contents($fh) + 1;
+    ftruncate($fh, 0);
+    rewind($fh);
+    fwrite($fh, (string)$n);
+    flock($fh, LOCK_UN);
+    fclose($fh);
+}
+
+function kv_salt(string $reports): string
+{
+    $file = $reports . '/.salt';
+    if (!is_file($file)) {
+        file_put_contents($file, bin2hex(random_bytes(32)), LOCK_EX);
+        @chmod($file, 0640);
+    }
+    return trim((string)file_get_contents($file));
+}
+
+/** @return array{0:int,1:string} код ответа и текст (или адрес перехода при 303) */
+function kv_handle(array $server, array $post, string $reports, string $ids, int $now): array
+{
+    if (($server['REQUEST_METHOD'] ?? '') !== 'POST') {
+        return [405, 'Принимается только отправка формы.'];
+    }
+    if ((string)($post['website'] ?? '') !== '') {
+        return [400, 'Сообщение не принято.'];
+    }
+    $edge = (string)($post['e'] ?? '');
+    if (!preg_match('/^[0-9a-f]{16}$/', $edge) || !kv_known($ids, $edge)) {
+        return [400, 'Звено не найдено — обновите страницу и попробуйте ещё раз.'];
+    }
+    $what = (string)($post['what'] ?? '');
+    if (!in_array($what, KV_WHAT, true)) {
+        return [400, 'Выберите, что не так.'];
+    }
+    $note = str_replace("\r\n", "\n", (string)($post['note'] ?? ''));
+    $note = (string)preg_replace('/[\x00-\x09\x0B-\x1F\x7F]/u', '', $note);
+    $length = preg_match_all('/./su', $note);
+    if ($length === false || $length > KV_MAX_NOTE) {
+        return [400, 'Пояснение длиннее ' . KV_MAX_NOTE . ' знаков.'];
+    }
+    if (!is_dir($reports) || !is_writable($reports)) {
+        return [503, 'Приём сообщений временно недоступен.'];
+    }
+    $rate = $reports . '/.rate';
+    if (!is_dir($rate)) {
+        @mkdir($rate, 0770);
+    }
+    foreach (glob($rate . '/*') ?: [] as $old) {
+        if (filemtime($old) < $now - 2 * 86400) {
+            @unlink($old);
+        }
+    }
+    $day = gmdate('Ymd', $now);
+    $ipFile = $rate . '/' . $day . '-' . hash('sha256', kv_salt($reports) . ($server['REMOTE_ADDR'] ?? ''));
+    $allFile = $rate . '/' . $day . '-all';
+    if (kv_count($ipFile) >= KV_PER_IP || kv_count($allFile) >= KV_PER_DAY) {
+        return [429, 'Слишком много сообщений за сутки — попробуйте завтра.'];
+    }
+    $name = gmdate('Ymd\THis', $now) . '-' . bin2hex(random_bytes(4)) . '.json';
+    $body = json_encode(['edge' => $edge, 'what' => $what, 'note' => $note,
+                         'received_at' => gmdate('Y-m-d\TH:i:s\Z', $now)],
+                        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $tmp = $reports . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
+    if (file_put_contents($tmp, $body, LOCK_EX) === false || !rename($tmp, $reports . '/' . $name)) {
+        return [503, 'Приём сообщений временно недоступен.'];
+    }
+    @chmod($reports . '/' . $name, 0660);
+    kv_bump($ipFile);
+    kv_bump($allFile);
+    return [303, '/report/thanks/'];
+}
+
+if (!defined('KV_TEST')) {
+    $reports = getenv('KTOVLADEET_REPORTS_DIR') ?: dirname(__DIR__) . '/reports';
+    $ids = getenv('KTOVLADEET_IDS_FILE') ?: __DIR__ . '/report/ids.txt';
+    [$code, $text] = kv_handle($_SERVER, $_POST, $reports, $ids, time());
+    header('Cache-Control: no-store');
+    header('X-Robots-Tag: noindex, nofollow');
+    if ($code === 303) {
+        header('Location: ' . $text, true, 303);
+        exit;
+    }
+    http_response_code($code);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="robots" content="noindex">',
+         '<title>Сообщение об ошибке — Кто владеет</title></head><body><p>',
+         htmlspecialchars($text, ENT_QUOTES, 'UTF-8'), '</p><p><a href="/">На главную</a></p></body></html>';
+}

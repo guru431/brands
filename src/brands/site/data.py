@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from brands.export import CONTRACT
-from brands.site.text import END_LABELS
+from brands.resolve import edge_id
+from brands.site.text import END_LABELS, ru_date
 
 STRONG_LEVELS = {"registry", "company_report"}
 
@@ -64,6 +65,17 @@ class Data:
     @property
     def built(self) -> str:
         return self.meta["built_at"][:10]
+
+    def edge(self, subject: str, relation: str, obj: str) -> dict:
+        """Звено для формы «Ошибка в этом звене?» и отметки «перепроверено»; неопубликованное — без формы."""
+        key = edge_key(subject, relation, obj)
+        if key not in self.rechecked:
+            return {"edge": None, "rechecked": ""}
+        return {"edge": edge_id(key), "rechecked": ru_date(self.rechecked[key])}
+
+    def edge_ids(self) -> list[str]:
+        """id всех опубликованных звеньев — список, по которому report.php принимает сообщения."""
+        return sorted(edge_id(key) for key in self.rechecked)
 
     def org_url(self, ref: str | None) -> str | None:
         org = self.orgs.get(ref or "")

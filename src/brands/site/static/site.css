@@ -108,6 +108,17 @@ li.dashed { border: 1px dashed var(--unconfirmed); border-radius: 6px; padding: 
 .foot { margin: 3rem 0 0; padding: 16px; border-top: 1px solid var(--line); font-size: 0.85rem; }
 .foot p { max-width: 1040px; margin: 0 auto 6px; }
 
+/* «Ошибка в этом звене?» — форма у звена, работает без JS */
+.report-form { margin: 4px 0 0; font-size: 0.9rem; }
+.report-form summary { cursor: pointer; color: var(--muted); }
+.report-form form { display: grid; gap: 8px; max-width: 520px; margin: 8px 0; padding: 10px; border: 1px solid var(--line);
+  border-radius: 8px; }
+.report-form label { display: grid; gap: 4px; min-width: 0; }
+.report-form select, .report-form textarea { width: 100%; font: inherit; padding: 6px 8px; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.report-form .btn { justify-self: start; }
+.trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+
 /* Граф связей (graph.js, card.js) */
 .btn { font: inherit; font-size: 0.9rem; padding: 4px 10px; color: var(--fg); background: var(--chip);
   border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }

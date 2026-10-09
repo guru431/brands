@@ -87,7 +87,7 @@ def brand_graph(d: Data, brand: dict) -> dict:
     ids = sorted({ref} | {x for link in links for x in (link["s"], link["o"])})
     return {"brand": brand["id"], "nodes": [_node(d, i) for i in ids], "edges": links,
             "chains": [[{k: s.get(k) for k in ("ref", "kind", "label", "name", "url", "share", "level", "level_label",
-                                               "dashed")} for s in pages.chain_view(d, c)["steps"]]
+                                               "dashed")} for s in pages.chain_view(d, c, ref)["steps"]]
                        for c in brand["chains"]]}
 
 
