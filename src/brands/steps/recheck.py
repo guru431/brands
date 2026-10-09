@@ -159,7 +159,14 @@ def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
     subject, relation, obj = key.split("|", 2)
     claims = [c for c in resolve.current_claims(resolve.load_claims(con, subject=subject))
               if (c["relation"], c["object"]) == (relation, obj) and c["check_result"] != REFUTED]
-    results = [(c, *check_claim(con, c, ctx)) for c in claims]
+    results = []
+    for c in claims:
+        try:
+            results.append((c, *check_claim(con, c, ctx)))
+        except EgrulLimit:
+            raise
+        except Exception as exc:  # сбой источника или данных не должен держать очередь каждую ночь
+            results.append((c, UNAVAILABLE, f"ошибка перепроверки: {type(exc).__name__}: {exc}"))
     with tx(con):
         con.executemany("INSERT INTO claim_check(claim_id, checked_at, result, detail) VALUES (?, ?, ?, ?)",
                         [(c["id"], clock.now_iso(), result, detail) for c, result, detail in results])
