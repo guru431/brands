@@ -12,6 +12,7 @@ ACTIONS = {"added": "Добавлено", "removed": "Снято", "changed": "�
 NOT_RESEARCHED = {"kind": "end", "label": text.STEP_KINDS["end"], "name": text.END_LABELS["not_researched"],
                   "url": None, "level": None, "level_label": "", "share": "", "since": "", "note": "",
                   "sources": [], "dashed": False}
+JOINT_END = {**NOT_RESEARCHED, "name": "Контролирующего участника нет — совместное владение"}
 
 
 def org_link(d: Data, ref: str) -> dict:
@@ -59,7 +60,7 @@ def chain_view(d: Data, chain: dict) -> dict:
     top = d.orgs.get(chain["top"], {})
     steps = [step_view(d, s, top.get("country")) for s in chain["steps"]]
     if not steps or steps[-1]["kind"] != "end":
-        steps.append(dict(NOT_RESEARCHED))
+        steps.append(dict(JOINT_END if chain["joint"] else NOT_RESEARCHED))
     joint = [{**org_link(d, o["ref"]), "share": text.pct(o["share"])}
              for o in top.get("owners", []) if o["level"] != "unconfirmed"] if chain["joint"] else []
     return {"by_maker": chain["start"] == "manufacturer", "steps": steps, "joint": joint}
