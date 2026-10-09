@@ -81,6 +81,10 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
     if not settings.site.reports_source:
         print("reports: [site] reports_source пуст — забор жалоб пропущен", file=sys.stderr)
         return counts
+    if not settings.site.reports_source.partition(":")[2].strip("/.~ "):
+        raise ValueError(f"[site] reports_source должен указывать подкаталог (deploy:new/), а не корень: "
+                         f"{settings.site.reports_source!r} — иначе --remove-source-files при ключе без rrsync "
+                         "заберёт и удалит домашний каталог")
     inbox, bad = settings.reports_dir / "inbox", settings.reports_dir / "bad"
     inbox.mkdir(parents=True, exist_ok=True)
     runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)

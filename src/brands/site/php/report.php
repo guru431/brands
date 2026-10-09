@@ -68,7 +68,9 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
     if ($length === false || $length > KV_MAX_NOTE) {
         return [400, 'Пояснение длиннее ' . KV_MAX_NOTE . ' знаков.'];
     }
-    if (!is_dir($reports) || !is_writable($reports)) {
+    // Жалобы — в подкаталоге new/: шаг reports забирает их оттуда (из корня rrsync — отказ, см. steps/reports.py)
+    $inbox = $reports . '/new';
+    if (!is_dir($reports) || !is_writable($reports) || !is_dir($inbox) || !is_writable($inbox)) {
         return [503, 'Приём сообщений временно недоступен.'];
     }
     $rate = $reports . '/.rate';
@@ -90,11 +92,11 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
     $body = json_encode(['edge' => $edge, 'what' => $what, 'note' => $note,
                          'received_at' => gmdate('Y-m-d\TH:i:s\Z', $now)],
                         JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    $tmp = $reports . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
-    if (file_put_contents($tmp, $body, LOCK_EX) === false || !rename($tmp, $reports . '/' . $name)) {
+    $tmp = $inbox . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
+    if (file_put_contents($tmp, $body, LOCK_EX) === false || !rename($tmp, $inbox . '/' . $name)) {
         return [503, 'Приём сообщений временно недоступен.'];
     }
-    @chmod($reports . '/' . $name, 0660);
+    @chmod($inbox . '/' . $name, 0660);
     kv_bump($ipFile);
     kv_bump($allFile);
     return [303, '/report/thanks/'];
