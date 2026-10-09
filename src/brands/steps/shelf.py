@@ -74,7 +74,7 @@ def _product(con, http, settings, shop: str, path: str, category_id: str, counts
         counts["brands_new"] += 0 if known else 1
         source_id = store.add_source(con, url=item.url or magnit.BASE + path, kind="retailer", publisher="magnit.ru",
                                      content=fetched.content)
-        maker_norm = org_query(maker) if maker and maker != INDIVIDUAL else None  # ИП в Checko не ищем
+        maker_norm = org_query(maker) if maker and maker != INDIVIDUAL else None  # ИП в ЕГРЮЛ не ищем
         con.execute(_UPSERT_ITEM, (item.sku, item.name, item.brand, maker, maker_norm, category_id,
                                    item.url or magnit.BASE + path, source_id, brand_id, clock.now_iso()))
         store.add_claim(con, subject=store.ref("brand", brand_id), relation="sold_in", obj="retailer:magnit",

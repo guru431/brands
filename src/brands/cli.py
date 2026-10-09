@@ -62,14 +62,6 @@ class Ctx:
                                                  max_results=s.tavily_max_results))
 
     @property
-    def checko(self):
-        from brands.config import secret
-        from brands.sources.checko import Checko
-
-        return self.get("checko", lambda: Checko(self.http, secret("CHECKO_API_KEY"),
-                                                 self.settings.checko_daily_limit))
-
-    @property
     def egrul(self):
         from brands.sources.egrul import Egrul
 
@@ -216,18 +208,18 @@ def step_shelf(ctx: Ctx) -> dict:
     return shelf.run(ctx.con, ctx.http, ctx.settings)
 
 
-@step("manufacturers", "связать производителей с этикеток с юрлицами (Checko + LLM)")
+@step("manufacturers", "связать производителей с этикеток с юрлицами (ЕГРЮЛ + LLM)")
 def step_manufacturers(ctx: Ctx) -> dict:
     from brands.steps import manufacturers
 
-    return manufacturers.run(ctx.con, ctx.checko, ctx.llm, ctx.settings)
+    return manufacturers.run(ctx.con, ctx.egrul, ctx.llm, ctx.settings)
 
 
-@step("owners", "пройти вверх по учредителям российских юрлиц (Checko)")
+@step("owners", "пройти вверх по учредителям российских юрлиц (выписки ЕГРЮЛ)")
 def step_owners(ctx: Ctx) -> dict:
     from brands.steps import owners
 
-    return owners.run(ctx.con, ctx.checko, ctx.settings)
+    return owners.run(ctx.con, ctx.egrul, ctx.settings)
 
 
 @step("foreign", "найти материнские компании иностранных звеньев (GLEIF)")
@@ -249,7 +241,7 @@ def step_gaps(ctx: Ctx) -> dict:
     from brands.steps import gaps, manufacturers
 
     return gaps.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings,
-                    resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.checko, name))
+                    resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.egrul, name))
 
 
 def _resolve(ctx: Ctx, *, accept_held: bool) -> dict:

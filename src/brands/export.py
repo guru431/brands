@@ -19,7 +19,7 @@ INDEX_LEVELS = {"registry", "company_report"}
 JSON_FILES = ("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
 ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
-    "Сведения ЕГРЮЛ: ФНС России, получены через Checko API",
+    "Сведения ЕГРЮЛ: ФНС России, выписки https://egrul.nalog.ru",
     "Материнские компании иностранных юрлиц: GLEIF (CC0), https://www.gleif.org",
     "Наличие на полке: открытый каталог «Магнита», https://magnit.ru",
 ]

@@ -1,11 +1,11 @@
-"""Шаг 4. Учредители: вверх по цепочке российских юрлиц через Checko, с причинами конца цепочки."""
+"""Шаг 4. Учредители: вверх по цепочке российских юрлиц по выпискам ЕГРЮЛ, с причинами конца цепочки."""
 from __future__ import annotations
 
 import sqlite3
 
 from brands import clock, countries, store
 from brands.db import tx
-from brands.sources.checko import CheckoError, CheckoLimit, CompanyCard
+from brands.sources.egrul import CompanyCard, EgrulError, EgrulLimit
 
 AO_PREFIX = "122"
 PAO_CODE = "12247"
@@ -74,7 +74,7 @@ def _is_due(con: sqlite3.Connection, org_id: str, max_age_days: int) -> bool:
     return row is not None and (row[0] is None or row[0] < clock.days_ago_iso(max_age_days))
 
 
-def run(con: sqlite3.Connection, checko, settings, *, max_age_days: int = 7, max_orgs: int = 1000) -> dict[str, int]:
+def run(con: sqlite3.Connection, egrul, settings, *, max_age_days: int = 7, max_orgs: int = 1000) -> dict[str, int]:
     counts = {"checked": 0, "errors": 0, "stopped": 0}
     queue = _due_ids(con, max_age_days)
     seen: set[str] = set()
@@ -85,11 +85,11 @@ def run(con: sqlite3.Connection, checko, settings, *, max_age_days: int = 7, max
         seen.add(org_id)
         inn = org_id.split(":", 1)[1]
         try:
-            card, copy_bytes = checko.company(inn)
-        except CheckoLimit:
+            card, copy_bytes = egrul.company(inn)
+        except EgrulLimit:
             counts["stopped"] = 1
             break
-        except CheckoError:
+        except EgrulError:
             # ошибка по этому ИНН — следующая попытка при плановой перепроверке, не каждую ночь
             con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org_id))
             counts["errors"] += 1
