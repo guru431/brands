@@ -48,7 +48,6 @@ class Settings:
     categories: dict[str, Category]
     retailer_inns: dict[str, tuple[str, ...]]
     retailer_names: dict[str, str]
-    company_domains: frozenset[str]
     host_intervals: dict[str, float]
     breaker_ratio: float
     breaker_min_brands: int
@@ -90,7 +89,6 @@ def load(path: Path | None = None) -> Settings:
         categories=categories,
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
-        company_domains=frozenset(data.get("company_domains", {}).get("domains", [])),
         host_intervals={k: float(v) for k, v in data["intervals"].items()},
         breaker_ratio=float(rules["breaker_ratio"]),
         breaker_min_brands=int(rules["breaker_min_brands"]),
