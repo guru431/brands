@@ -1,7 +1,10 @@
 """Шаг 2. Производитель с этикетки → юрлицо с ИНН: поиск в ЕГРЮЛ, точное совпадение или выбор LLM из кандидатов."""
 from __future__ import annotations
 
+import dataclasses
+import re
 import sqlite3
+from collections.abc import Collection
 
 from brands import clock, store
 from brands.db import tx
@@ -9,8 +12,45 @@ from brands.llm import LlmError, choose_candidate
 from brands.norm import org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
 
-CONTEXT = "Производитель безалкогольных напитков или пива; название взято с этикетки товара в «Магните»."
+CONTEXT = ("Производитель безалкогольных напитков или пива; название взято с этикетки товара в «Магните». "
+           "ОКВЭД 11.07 — производство безалкогольных напитков и минеральных вод, 11.05 — пива, 10.32 — соков.")
 RETRY_DAYS = 30
+MAX_CANDIDATES = 10
+# Поиск ЕГРЮЛ ОКВЭД не отдаёт: его берём из выписки, но только у лучших кандидатов — каждая выписка ~6 запросов.
+OKVED_CANDIDATES = 3
+_ZMV = re.compile(r"\bзавод минеральных вод\b")
+_LAT2CYR = (("shch", "щ"), ("sh", "ш"), ("ch", "ч"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ya", "я"), ("yu", "ю"),
+            *zip("abcdefghijklmnopqrstuvwxyz", "а б к д е ф г х и ж к л м н о п к р с т у в в кс и з".split()))
+
+
+def search_query(raw: str) -> str:
+    """Запрос к поиску ЕГРЮЛ. Латинское название — транслитом кириллицей: в ЕГРЮЛ наименования на русском
+    («IDS Borjomi» → «идс боржоми» находит ООО «ИДС БОРЖОМИ»)."""
+    query = org_query(raw)
+    if re.search(r"[a-z]", query) and not re.search(r"[а-я]", query):
+        for lat, cyr in _LAT2CYR:
+            query = query.replace(lat, cyr)
+    return query
+
+
+def _words(name: str) -> frozenset[str]:
+    """Слова названия без ОПФ; «завод минеральных вод» и «ЗМВ» — одно и то же."""
+    return frozenset(re.findall(r"\w+", _ZMV.sub("змв", org_query(name))))
+
+
+def _similarity(query: frozenset[str], c: OrgCandidate) -> float:
+    """Доля общих слов (Жаккар) с кратким или полным наименованием — что ближе."""
+    return max((len(query & w) / len(query | w) for w in (_words(c.name_short), _words(c.name_full)) if w), default=0.0)
+
+
+def _with_okved(egrul, c: OrgCandidate) -> OrgCandidate:
+    try:
+        card, _ = egrul.company(c.inn)
+    except EgrulLimit:
+        raise
+    except EgrulError:  # выписка одного юрлица не получилась — кандидат остаётся, только без ОКВЭД
+        return c
+    return dataclasses.replace(c, okved=card.okved)
 
 
 def _describe(c: OrgCandidate) -> str:
@@ -18,15 +58,21 @@ def _describe(c: OrgCandidate) -> str:
     return f"{c.name_full or c.name_short} | ИНН {c.inn} | ОКВЭД {c.okved or '-'} | регион {c.region or '-'} | {state}"
 
 
-def resolve_name(egrul, llm, raw: str, min_conf: float) -> tuple[OrgCandidate | None, float, str]:
-    query = org_query(raw)
+def resolve_name(egrul, llm, raw: str, min_conf: float,
+                 retailer_inns: Collection[str] = ()) -> tuple[OrgCandidate | None, float, str]:
+    query = search_query(raw)
+    words = _words(query)
     candidates, _ = egrul.search(query)
-    active = [c for c in candidates if c.active][:10]
-    exact = [c for c in active if query in (org_query(c.name_short), org_query(c.name_full))]
+    # лучшие — действующие с наибольшей долей общих слов; при равенстве — порядок выдачи ЕГРЮЛ
+    active = sorted((c for c in candidates if c.active), key=lambda c: -_similarity(words, c))[:MAX_CANDIDATES]
+    exact = [c for c in active if words in (_words(c.name_short), _words(c.name_full))]
+    # изготовитель собственной марки — сама сеть («Тандер»): из одноимённых берём её, ОКВЭД торговли тут не довод
+    exact = [c for c in exact if c.inn in retailer_inns] or exact
     if len(exact) == 1:
         return exact[0], 1.0, "parser"
     if not active or llm is None:
         return None, 0.0, "parser"
+    active[:OKVED_CANDIDATES] = [_with_okved(egrul, c) for c in active[:OKVED_CANDIDATES]]
     index, confidence = choose_candidate(llm, query=raw, context=CONTEXT, candidates=[_describe(c) for c in active])
     if index is None or confidence < min_conf:
         return None, confidence, "llm"
@@ -39,8 +85,11 @@ def _save_org(con: sqlite3.Connection, c: OrgCandidate) -> str:
 
 
 def exact_org(con: sqlite3.Connection, egrul, name: str) -> str | None:
-    candidate, _, _ = resolve_name(egrul, None, name, 1.0)
-    return _save_org(con, candidate) if candidate else None
+    """Владелец со страницы (шаг gaps): только дословное совпадение названия без ОПФ — так его сверяет recheck."""
+    query = org_query(name)
+    candidates, _ = egrul.search(query)
+    exact = [c for c in candidates if c.active and query in (org_query(c.name_short), org_query(c.name_full))]
+    return _save_org(con, exact[0]) if len(exact) == 1 else None
 
 
 def _mark(con, name_norm: str, org_id: str | None, status: str, confidence: float | None, method: str | None) -> None:
@@ -64,6 +113,7 @@ def link_brands(con: sqlite3.Connection) -> int:
 
 def run(con: sqlite3.Connection, egrul, llm, settings) -> dict[str, int]:
     counts = {"resolved": 0, "unresolved": 0, "errors": 0, "claims": 0, "stopped": 0}
+    retailer_inns = {inn for inns in settings.retailer_inns.values() for inn in inns}
     pending = con.execute(
         "SELECT name_norm, raw_name FROM manufacturer_name WHERE status = 'pending' "
         "OR (status = 'unresolved' AND resolved_at < ?) ORDER BY name_norm", (clock.days_ago_iso(RETRY_DAYS),),
@@ -75,7 +125,8 @@ def run(con: sqlite3.Connection, egrul, llm, settings) -> dict[str, int]:
             counts["unresolved"] += 1
             continue
         try:
-            candidate, confidence, method = resolve_name(egrul, llm, row["raw_name"], settings.llm_min_confidence)
+            candidate, confidence, method = resolve_name(egrul, llm, row["raw_name"], settings.llm_min_confidence,
+                                                         retailer_inns)
         except EgrulLimit:
             counts["stopped"] = 1
             break
