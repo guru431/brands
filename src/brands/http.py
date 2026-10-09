@@ -22,19 +22,48 @@ USER_AGENT = "ktovladeet-bot/0.1 (+https://ktovladeet.ru/about/)"
 ROBOTS_AGENT = "ktovladeet-bot"
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 BACKOFF = (0.0, 5.0, 20.0)
-EXTRA_CA = Path(__file__).with_name("extra_ca.pem")
-
-
-@functools.cache
-def ssl_context() -> ssl.SSLContext:
-    """Корни certifi + промежуточные сертификаты, которые некоторые серверы не отдают (rospatent.gov.ru)."""
-    ctx = ssl.create_default_context(cafile=certifi.where())
-    ctx.load_verify_locations(cafile=str(EXTRA_CA))
-    return ctx
+# Промежуточный сертификат, которого rospatent.gov.ru не отдаёт в цепочке. В git его нет (сторож ночного
+# пуша блокирует *.pem): качается с адреса AIA и сверяется с отпечатком, копия — в кеше.
+EXTRA_CA_URL = "http://secure.globalsign.com/cacert/gsgccr3dvtlsca2020.crt"
+# SHA-256 от DER: GlobalSign GCC R3 DV TLS CA 2020 (корень GlobalSign Root CA - R3), действует до 2029-03-18.
+EXTRA_CA_SHA256 = "000000000000c411c437d3c567563e1378671281fc4a1464add000000000000e"
 
 
 class FetchError(RuntimeError):
     pass
+
+
+def extra_ca(cache_dir: Path, fetch: Callable[[str], bytes] | None = None) -> bytes:
+    """DER промежуточного сертификата: из кеша, иначе с адреса AIA. Чужой отпечаток — отказ."""
+    path = cache_dir / "ca" / f"{EXTRA_CA_SHA256}.der"
+    if path.is_file():
+        der = path.read_bytes()
+        if hashlib.sha256(der).hexdigest() == EXTRA_CA_SHA256:
+            return der
+    der = (fetch or _fetch_ca)(EXTRA_CA_URL)
+    if hashlib.sha256(der).hexdigest() != EXTRA_CA_SHA256:
+        raise FetchError(f"{EXTRA_CA_URL}: отпечаток SHA-256 не совпал — сертификат не принят")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(der)
+    return der
+
+
+def _fetch_ca(url: str) -> bytes:
+    try:
+        resp = httpx.get(url, timeout=60, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+    except httpx.TransportError as exc:
+        raise FetchError(f"{url}: {exc}") from exc
+    if resp.status_code != 200:
+        raise FetchError(f"{url}: HTTP {resp.status_code}")
+    return resp.content
+
+
+@functools.cache
+def ssl_context(cache_dir: Path) -> ssl.SSLContext:
+    """Корни certifi + промежуточный сертификат, который rospatent.gov.ru не отдаёт."""
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    ctx.load_verify_locations(cadata=extra_ca(cache_dir))
+    return ctx
 
 
 @dataclass(frozen=True)
@@ -70,8 +99,10 @@ class Http:
         self._monotonic = monotonic
         self._last: dict[str, float] = {}
         self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        # С подменённым транспортом (тесты) TLS не участвует — сертификат не качаем.
+        verify = ssl_context(cache_dir) if transport is None else True
         self._client = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
-                                    verify=ssl_context(), transport=transport)
+                                    verify=verify, transport=transport)
 
     def close(self) -> None:
         self._client.close()

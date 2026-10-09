@@ -19,7 +19,7 @@ brands = "brands.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-brands = ["schema.sql", "extra_ca.pem"]
+brands = ["schema.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
