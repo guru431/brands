@@ -1,0 +1,113 @@
+"""Жалобы с сайта (спецификация 2б, 7.3–7.4): забор файлов с example.invalid (rsync), строки report, очередь recheck,
+сообщение владельцу. Пояснение в базу не пишется — только звено, категория и даты: в нём могут быть личные данные."""
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from brands import clock, notify, resolve
+from brands.config import SiteSettings, secret
+from brands.db import tx
+from brands.site.text import END_LABELS
+
+WHAT = {"owner": "владелец указан неверно", "share": "неверная доля", "ended": "связь прекращена",
+        "renamed": "компания ликвидирована или переименована", "other": "другое"}
+RELATIONS = {"owner": "владелец", "holder": "правообладатель", "manufacturer": "производитель",
+             "uses_trademark": "товарный знак", "chain_end": "дальше"}
+CHUNK = 3500  # notify.send обрезает на 4000 — длинный список уходит несколькими сообщениями
+
+
+def pull_command(site: SiteSettings, key_path: str, inbox: Path) -> list[str]:
+    """--remove-source-files: забранное удаляется на example.invalid; --exclude='.*' — соль, счётчики и недописанные файлы."""
+    ssh = (f"ssh -i {key_path} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 "
+           f"-o StrictHostKeyChecking=accept-new")
+    return ["rsync", "-rt", "--remove-source-files", "--exclude=.*", "-e", ssh, site.reports_source,
+            f"{inbox.as_posix()}/"]
+
+
+def edge_keys(con: sqlite3.Connection) -> dict[str, str]:
+    """id звена (как на сайте) → «субъект|отношение|объект» по последней принятой сборке."""
+    build_id = resolve.latest_ok_build(con)
+    if build_id is None:
+        return {}
+    rows = con.execute("SELECT subject, relation, object FROM published_edge WHERE build_id = ?", (build_id,))
+    return {resolve.edge_id(f"{s}|{r}|{o}"): f"{s}|{r}|{o}" for s, r, o in rows}
+
+
+def _name(con: sqlite3.Connection, ref: str) -> str:
+    kind, _, rest = ref.partition(":")
+    table = {"brand": "brand", "org": "org"}.get(kind)
+    if table:
+        row = con.execute(f"SELECT name FROM {table} WHERE id = ?", (rest,)).fetchone()
+        return (f"«{row[0]}»" if kind == "brand" else row[0]) if row else rest
+    if kind == "tm":
+        return f"знак № {rest}"
+    if kind == "end":
+        return END_LABELS.get(rest, rest)
+    return ref
+
+
+def describe(con: sqlite3.Connection, key: str) -> str:
+    subject, relation, obj = key.split("|", 2)
+    return f"{_name(con, subject)}: {RELATIONS.get(relation, relation)} — {_name(con, obj)}"
+
+
+def _parse(path: Path) -> dict:
+    item = json.loads(path.read_text(encoding="utf-8"))
+    if not (isinstance(item, dict) and isinstance(item.get("edge"), str) and item.get("what") in WHAT
+            and isinstance(item.get("note", ""), str) and isinstance(item.get("received_at"), str)):
+        raise ValueError(f"{path.name}: не жалоба")
+    return item
+
+
+def messages(head: str, lines: list[str]) -> list[str]:
+    out, current = [], head
+    for line in lines:
+        if len(current) + 1 + len(line) > CHUNK:
+            out.append(current)
+            current = head + " (продолжение)"
+        current += "\n" + line[:CHUNK - len(head) - 20]
+    return out + [current]
+
+
+def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
+        send: Callable[[str], bool] = notify.send) -> dict[str, int]:
+    counts = {"reports": 0, "stale": 0, "errors": 0}
+    if not settings.site.reports_source:
+        print("reports: [site] reports_source пуст — забор жалоб пропущен", file=sys.stderr)
+        return counts
+    inbox, bad = settings.reports_dir / "inbox", settings.reports_dir / "bad"
+    inbox.mkdir(parents=True, exist_ok=True)
+    runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)
+    keys, lines = edge_keys(con), []
+    for path in sorted(inbox.glob("*.json")):
+        try:
+            item = _parse(path)
+        except (ValueError, UnicodeDecodeError):
+            bad.mkdir(parents=True, exist_ok=True)
+            shutil.move(path, bad / path.name)
+            counts["errors"] += 1
+            continue
+        key, now = keys.get(item["edge"]), clock.now_iso()
+        with tx(con):
+            con.execute("INSERT INTO report(edge_id, edge_key, what, received_at, pulled_at, status) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (item["edge"], key, item["what"], item["received_at"], now, "queued" if key else "stale"))
+            if key:
+                con.execute("INSERT INTO recheck(edge_key, requested_at) VALUES (?, ?) ON CONFLICT(edge_key) DO "
+                            "UPDATE SET requested_at = excluded.requested_at, done_at = NULL, result = NULL",
+                            (key, now))
+        counts["reports" if key else "stale"] += 1
+        what = describe(con, key) if key else f"звено {item['edge']} (в выкладке его уже нет)"
+        note = item.get("note", "").strip()
+        lines.append(f"• {what} — {WHAT[item['what']]}" + (f": {note}" if note else ""))
+        path.unlink()
+    if lines:
+        for text in messages(f"brands: сообщения об ошибках на сайте — {len(lines)}", lines):
+            send(text)
+    return counts

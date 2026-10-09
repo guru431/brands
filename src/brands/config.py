@@ -30,6 +30,7 @@ class SiteSettings:
     publish_target: str
     publish_port: int
     htpasswd_path: str
+    reports_source: str
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ class Settings:
     db_path: Path
     cache_dir: Path
     export_dir: Path
+    reports_dir: Path
     magnit_shops: tuple[str, ...]
     magnit_shop_type: str
     magnit_max_pages: int
@@ -80,6 +82,7 @@ def load(path: Path | None = None) -> Settings:
         db_path=_path("BRANDS_DB", paths["db"]),
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
         export_dir=_path("BRANDS_EXPORT", paths["export"]),
+        reports_dir=_path("BRANDS_REPORTS", paths["reports"]),
         magnit_shops=tuple(magnit["shops"]),
         magnit_shop_type=magnit["shop_type"],
         magnit_max_pages=int(magnit["max_pages"]),
@@ -109,6 +112,7 @@ def load(path: Path | None = None) -> Settings:
             publish_target=site.get("publish_target", ""),
             publish_port=int(site.get("publish_port", 22)),
             htpasswd_path=site.get("htpasswd_path", ""),
+            reports_source=site.get("reports_source", ""),
         ),
     )
 

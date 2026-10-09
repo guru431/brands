@@ -162,6 +162,23 @@ CREATE TABLE IF NOT EXISTS claim_check (
     detail TEXT
 );
 CREATE INDEX IF NOT EXISTS claim_check_claim ON claim_check(claim_id, id);
+-- Жалобы с сайта (шаг reports): только звено, категория и даты — пояснение уходит владельцу в Telegram, не сюда.
+CREATE TABLE IF NOT EXISTS report (
+    id INTEGER PRIMARY KEY,
+    edge_id TEXT NOT NULL,
+    edge_key TEXT,
+    what TEXT NOT NULL CHECK (what IN ('owner', 'share', 'ended', 'renamed', 'other')),
+    received_at TEXT NOT NULL,
+    pulled_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'stale'))
+);
+-- Очередь срочной перепроверки звеньев (шаг recheck); новая жалоба на проверенное звено ставит его снова.
+CREATE TABLE IF NOT EXISTS recheck (
+    edge_key TEXT PRIMARY KEY,
+    requested_at TEXT NOT NULL,
+    done_at TEXT,
+    result TEXT CHECK (result IS NULL OR result IN ('confirmed', 'refuted', 'unavailable'))
+);
 CREATE TABLE IF NOT EXISTS step_run (
     id INTEGER PRIMARY KEY,
     step TEXT NOT NULL,

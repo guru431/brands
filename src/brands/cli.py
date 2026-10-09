@@ -296,8 +296,16 @@ def step_linkcheck(ctx: Ctx) -> dict:
     return linkcheck.run(ctx.con, ctx.http)
 
 
+@step("reports", "забрать сообщения об ошибках с сайта и поставить звенья на перепроверку")
+def step_reports(ctx: Ctx) -> dict:
+    from brands.steps import reports
+
+    return reports.run(ctx.con, ctx.settings)
+
+
 CYCLES = {
-    "nightly": ("manufacturers", "owners", "foreign", "trademarks", "resolve", "export", "site", "publish"),
+    "nightly": ("reports", "manufacturers", "owners", "foreign", "trademarks", "resolve", "export", "site",
+                "publish"),
     "weekly": ("gaps", "linkcheck"),
     "monthly": ("rospatent", "shelf"),
 }
