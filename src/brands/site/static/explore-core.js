@@ -131,13 +131,15 @@
   function names(ix, refs) {
     return refs.map(function (r) { return ix.orgs[r] ? ix.orgs[r].n : r; });
   }
+  function countryName(ix, code) { return (ix.data.countries || {})[code] || code || ""; }
 
   function brandRows(ix, brands) {
     return brands.map(function (b) {
       return {
         id: b.id, name: b.n, url: b.u, cat: b.cat.map(function (c) { return ix.catName[c] || c; }).join(", "),
         maker: names(ix, b.makers).join(", "), owner: names(ix, b.tops).join(", "),
-        country: values(ix, b).country.join(", "), asof: b.asof || "", lvl: b.lvl, stale: b.stale,
+        country: values(ix, b).country.map(function (c) { return countryName(ix, c); }).join(", "),
+        asof: b.asof || "", lvl: b.lvl, stale: b.stale,
         pl: b.pl.length > 0
       };
     });
@@ -165,7 +167,7 @@
     brands.forEach(function (b) { chainOrgs(ix, b).forEach(function (r) { count[r] = (count[r] || 0) + 1; }); });
     return Object.keys(count).sort().map(function (r) {
       var o = ix.orgs[r] || { n: r, c: "", u: null, g: null, i: "" };
-      return { id: r, name: o.n, url: o.u, country: o.c, inn: o.i,
+      return { id: r, name: o.n, url: o.u, country: countryName(ix, o.c), inn: o.i,
                group: o.g && ix.orgs[o.g] ? ix.orgs[o.g].n : "", count: count[r] };
     });
   }
@@ -175,7 +177,7 @@
     brands.forEach(function (b) { b.tops.forEach(function (t) { count[t] = (count[t] || 0) + 1; }); });
     return Object.keys(count).sort().map(function (r) {
       var o = ix.orgs[r] || { n: r, c: "", s: "" };
-      return { id: r, name: o.n, url: o.s ? "/group/" + o.s + "/" : null, country: o.c, count: count[r] };
+      return { id: r, name: o.n, url: o.s ? "/group/" + o.s + "/" : null, country: countryName(ix, o.c), count: count[r] };
     });
   }
 

@@ -44,8 +44,10 @@ def explore_data(d: Data) -> dict:
               for b in sorted(d.brands.values(), key=lambda b: b["id"])]
     edges = sorted([e["subject"], e["relation"], _object(e), e["share"], e["level"]]
                    for e in d.edges if e["relation"] != "sold_in")
+    codes = sorted({o["country"] for o in d.orgs.values() if o["country"]})
     return {"built": d.built, "categories": [d.categories[c] for c in sorted(d.categories)],
             "retailers": d.meta["retailers"], "ends": text.END_LABELS,
+            "countries": {c: text.country_name(c) for c in codes},
             "orgs": {ref: _org(d, ref) for ref in sorted(d.orgs)}, "brands": brands, "edges": edges}
 
 
