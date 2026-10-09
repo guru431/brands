@@ -3,7 +3,8 @@
 {% block main %}
 <article class="wide">
   <h1>{{ title }}</h1>
-  <p>Верхнее юрлицо группы: {{ link(company) }}. В группе {{ total }}.</p>
+  <p>Верхнее юрлицо группы: {{ link(company) }}. В группе {{ total }}.
+    <a href="/explore/#owner={{ org.slug }}">Бренды группы в режиме изучения</a></p>
   {% for block in by_category %}
   <section>
     <h2>{{ link(block.category) }}</h2>

@@ -10,7 +10,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from brands.config import SiteSettings
-from brands.site import pages
+from brands.site import explore, pages
 from brands.site.data import Data
 from brands.site.search import search_index
 from brands.site.text import ru_date
@@ -24,6 +24,10 @@ RSS_ITEMS = 100
 def _env() -> Environment:
     return Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, trim_blocks=True,
                        lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
+
+
+def _json(data) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _rfc822(iso_date: str) -> str:
@@ -73,6 +77,11 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     w.page("home.html", pages.home_page(d, site.base_url))
     for brand in d.brands.values():
         w.page("brand.html", pages.brand_page(d, brand, site.base_url))
+        w.file(f"/brand/{brand['id']}/graph.json", _json(explore.brand_graph(d, brand)))
+    w.page("explore.html", explore.explore_page(d))
+    w.page("compare.html", explore.compare_page(d))
+    explore_json = _json(explore.explore_data(d))
+    w.file("/explore/data.json", explore_json)
     for org in d.orgs.values():
         w.page("company.html", pages.company_page(d, org, site.base_url))
     for ref in d.groups:
@@ -93,8 +102,9 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     w.text("robots.txt", "/robots.txt")
     w.text("htaccess", "/.htaccess")
     w.text("sitemap.xml", "/sitemap.xml", urls=sorted(w.sitemap))
-    w.file("/search.json", json.dumps(search_index(d), ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+    w.file("/search.json", _json(search_index(d)))
 
     shutil.rmtree(out, ignore_errors=True)
     tmp.rename(out)
-    return {"pages": w.pages, "brands": len(d.brands), "indexable": len(w.sitemap), "public": int(site.public)}
+    return {"pages": w.pages, "brands": len(d.brands), "indexable": len(w.sitemap), "public": int(site.public),
+            "explore_kb": round(len(explore_json.encode("utf-8")) / 1024)}

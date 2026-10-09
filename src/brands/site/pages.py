@@ -41,7 +41,7 @@ def _sources(d: Data, ids) -> list[dict]:
 
 def step_view(d: Data, step: dict, top_country: str | None) -> dict:
     kind, ref, level = step["kind"], step["ref"], step["level"]
-    view = {"kind": kind, "label": text.STEP_KINDS[kind], "level": level, "level_label": text.LEVELS[level],
+    view = {"kind": kind, "ref": ref, "label": text.STEP_KINDS[kind], "level": level, "level_label": text.LEVELS[level],
             "share": text.pct(step["share"]), "since": text.ru_date(step["since"]), "note": "",
             "sources": _sources(d, step["sources"]), "dashed": level == "unconfirmed"}
     if kind == "trademark":

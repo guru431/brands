@@ -33,12 +33,14 @@
 </main>
 <footer class="foot">
   <p>Данные на {{ data_date }} ·
+    <a href="/explore/">Все бренды</a> ·
     <a href="/methodology/">Методология</a> ·
     <a href="/data/">Открытые данные (CC BY 4.0)</a> ·
     <a href="/changes/">Изменения</a> ·
     <a href="/about/">О проекте</a></p>
   <p class="muted">Источники: {% for a in attribution %}{{ a }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
 </footer>
+{% block scripts %}{% endblock %}
 <script src="/static/search.js" defer></script>
 </body>
 </html>

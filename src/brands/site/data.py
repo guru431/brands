@@ -33,6 +33,7 @@ class Data:
     strong: set[str] = field(default_factory=set)          # юрлица со связью уровня «реестр» или «отчёт компании»
     checked: dict[str, str] = field(default_factory=dict)  # юрлицо → дата последней проверки его связей
     rechecked: dict[str, str | None] = field(default_factory=dict)  # «субъект|отношение|объект» → дата перепроверки
+    by_subject: dict[str, list[dict]] = field(default_factory=dict)  # субъект → его опубликованные связи
 
     @classmethod
     def load(cls, export_dir: Path) -> Data:
@@ -52,6 +53,7 @@ class Data:
                 edges=_read(export_dir, "edges"), changes=_read(export_dir, "changes"))
         for e in d.edges:
             d.rechecked[edge_key(e["subject"], e["relation"], e["object"])] = e["rechecked_at"]
+            d.by_subject.setdefault(e["subject"], []).append(e)
             for ref in (e["subject"], e["object"]):
                 if ref in d.orgs:
                     if e["level"] in STRONG_LEVELS:
