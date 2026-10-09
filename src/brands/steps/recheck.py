@@ -10,7 +10,7 @@ from brands.db import tx
 from brands.http import FetchError
 from brands.llm import LlmError, extract_ownership, extract_trademarks
 from brands.marks import validate
-from brands.norm import match_key
+from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.tavily import TavilyError
 from brands.steps import foreign, gaps, owners, reports, shelf
@@ -109,7 +109,8 @@ def _press(con, claim, ctx):
     except LlmError as exc:
         return UNAVAILABLE, f"LLM: {exc}"
     target = con.execute("SELECT name, name_en FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
-    keys = {match_key(n) for n in (target or ()) if n}
+    # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
+    keys = {match_key(org_query(n)) for n in (target or ()) if n}
     for x in extracted:
         if not gaps.accept(x, text, names):
             continue
@@ -117,7 +118,7 @@ def _press(con, claim, ctx):
             return CONFIRMED, "страница по-прежнему это подтверждает"
         if claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}":
             return CONFIRMED, "страница по-прежнему это подтверждает"
-        if claim["relation"] == "owner" and x.relation == "owner" and match_key(x.object_name) in keys:
+        if claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys:
             return CONFIRMED, "страница по-прежнему это подтверждает"
     return REFUTED, "страница больше этого не подтверждает"
 
