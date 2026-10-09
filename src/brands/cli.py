@@ -303,8 +303,15 @@ def step_reports(ctx: Ctx) -> dict:
     return reports.run(ctx.con, ctx.settings)
 
 
+@step("recheck", "срочно перепроверить звенья по сообщениям об ошибках")
+def step_recheck(ctx: Ctx) -> dict:
+    from brands.steps import recheck
+
+    return recheck.run(ctx.con, ctx)
+
+
 CYCLES = {
-    "nightly": ("reports", "manufacturers", "owners", "foreign", "trademarks", "resolve", "export", "site",
+    "nightly": ("reports", "recheck", "manufacturers", "owners", "foreign", "trademarks", "resolve", "export", "site",
                 "publish"),
     "weekly": ("gaps", "linkcheck"),
     "monthly": ("rospatent", "shelf"),

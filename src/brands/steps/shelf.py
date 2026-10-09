@@ -53,13 +53,16 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                     break
                 seen.update(fresh)
                 for path in fresh:
-                    _product(con, http, settings, shop, path, category_id, counts)
+                    read_product(con, http, settings, shop, path, category_id, counts)
     return counts
 
 
-def _product(con, http, settings, shop: str, path: str, category_id: str, counts: dict) -> None:
+def read_product(con, http, settings, shop: str, path: str, category_id: str, counts: dict, *,
+                 max_age_days: float = 25) -> None:
+    """Карточка товара → бренд, производитель, строка shelf_item; max_age_days=0 — без кеша (перепроверка)."""
     try:
-        fetched = http.get(magnit.product_url(path, shop=shop, shop_type=settings.magnit_shop_type), max_age_days=25)
+        fetched = http.get(magnit.product_url(path, shop=shop, shop_type=settings.magnit_shop_type),
+                           max_age_days=max_age_days)
     except FetchError:
         counts["skipped"] += 1
         return

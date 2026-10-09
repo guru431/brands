@@ -25,7 +25,8 @@ def _parent_org(con: sqlite3.Connection, record: LeiRecord) -> str:
                                            country=record.country, lei=record.lei, reg_no=record.registered_as))
 
 
-def _check(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) -> list[str]:
+def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) -> tuple[list[str], int]:
+    """Один запрос GLEIF по юрлицу: найденные родители и id источника (снимок, по которому пишутся утверждения)."""
     subject = store.ref("org", org["id"])
     lei, record, content, url = org["lei"], None, b"{}", ""
     if not lei:
@@ -58,7 +59,7 @@ def _check(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) -> li
                 store.add_claim(con, subject=subject, relation="chain_end", obj=f"end:{code}", source_id=source_id,
                                 method="parser")
         con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org["id"]))
-    return discovered
+    return discovered, source_id
 
 
 def run(con: sqlite3.Connection, gleif, settings, *, max_age_days: int = 7) -> dict[str, int]:
@@ -72,7 +73,7 @@ def run(con: sqlite3.Connection, gleif, settings, *, max_age_days: int = 7) -> d
         seen.add(org_id)
         org = con.execute("SELECT * FROM org WHERE id = ?", (org_id,)).fetchone()
         try:
-            discovered = _check(con, gleif, org, counts)
+            discovered, _ = check_org(con, gleif, org, counts)
         except FetchError:
             counts["errors"] += 1
             continue

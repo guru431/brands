@@ -34,7 +34,8 @@ def queries(org: sqlite3.Row) -> list[str]:
     return [f'"{org["name"]}" акционеры владелец']
 
 
-def _accept(claim: ExtractedClaim, text: str, subject_names: list[str]) -> bool:
+def accept(claim: ExtractedClaim, text: str, subject_names: list[str]) -> bool:
+    """Правила приёма утверждения LLM (цитата, физлица, признак юрлица); те же — при перепроверке (recheck)."""
     if claim.object_type == "person":
         return False
     if not any(verify_quote(claim.quote, text, mentions=[n]) for n in subject_names):
@@ -92,7 +93,7 @@ def run(con: sqlite3.Connection, tavily, llm, settings, *, resolve_ru=None) -> d
                     extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=hit.text)
                 except LlmError:
                     continue
-                accepted = [c for c in extracted if _accept(c, hit.text, names)]
+                accepted = [c for c in extracted if accept(c, hit.text, names)]
                 counts["rejected"] += len(extracted) - len(accepted)
                 if not accepted:
                     continue
