@@ -199,8 +199,9 @@
       if (/^[=+\-@]/.test(v)) v = "'" + v;
       return /[",\r\n;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
     }
-    var lines = [columns.map(function (c) { return esc(c.title); }).join(",")];
-    rows.forEach(function (r) { lines.push(columns.map(function (c) { return esc(r[c.key]); }).join(",")); });
+    // «;» — разделитель списков в русской локали: Excel по двойному щелчку делит по нему столбцы, по запятой — нет
+    var lines = [columns.map(function (c) { return esc(c.title); }).join(";")];
+    rows.forEach(function (r) { lines.push(columns.map(function (c) { return esc(r[c.key]); }).join(";")); });
     return "﻿" + lines.join("\r\n") + "\r\n";
   }
 
