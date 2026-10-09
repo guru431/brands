@@ -121,6 +121,7 @@ def cmd_check_config(ctx: Ctx, args) -> int:
     print(f"db={s.db_path}")
     print(f"cache={s.cache_dir}")
     print(f"export={s.export_dir}")
+    print(f"site={s.site.out_dir} public={s.site.public}")
     print(f"categories={len(s.categories)}")
     return 0
 
@@ -246,6 +247,20 @@ def step_export(ctx: Ctx) -> dict:
     return export.run(ctx.con, ctx.settings)
 
 
+@step("site", "собрать статический сайт из выгрузки")
+def step_site(ctx: Ctx) -> dict:
+    from brands.site import build
+
+    return build.build(ctx.settings.export_dir, ctx.settings.site)
+
+
+@step("publish", "выложить собранный сайт на example.invalid (rsync)")
+def step_publish(ctx: Ctx) -> dict:
+    from brands.site import publish
+
+    return publish.run(ctx.settings.site)
+
+
 @step("linkcheck", "проверить ссылки на статьи и отчёты, мёртвые заменить копией из Wayback")
 def step_linkcheck(ctx: Ctx) -> dict:
     from brands import linkcheck
@@ -254,7 +269,7 @@ def step_linkcheck(ctx: Ctx) -> dict:
 
 
 CYCLES = {
-    "nightly": ("manufacturers", "owners", "foreign", "trademarks", "resolve", "export"),
+    "nightly": ("manufacturers", "owners", "foreign", "trademarks", "resolve", "export", "site", "publish"),
     "weekly": ("gaps", "linkcheck"),
     "monthly": ("rospatent", "shelf"),
 }
