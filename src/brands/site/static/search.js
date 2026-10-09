@@ -24,8 +24,11 @@
   function load() {
     if (loading) return loading;
     loading = Promise.all([
-      loadScript("/static/vendor/minisearch-7.1.2.js"),
-      fetch("/search.json", { credentials: "same-origin" }).then(function (r) { return r.json(); })
+      window.MiniSearch ? null : loadScript("/static/vendor/minisearch-7.1.2.js"),
+      fetch("/search.json", { credentials: "same-origin" }).then(function (r) {
+        if (!r.ok) throw new Error("search.json: HTTP " + r.status);
+        return r.json();
+      })
     ]).then(function (res) {
       engine = new MiniSearch({
         fields: ["n", "a", "i"], storeFields: ["t", "n", "u", "s"], processTerm: norm,
@@ -38,8 +41,11 @@
       engine.addAll(res[1]);
       return engine;
     });
+    // сбой (сеть, 5xx) не запоминается: следующий фокус или ввод загрузит индекс заново
+    loading.catch(function () { loading = null; });
     return loading;
   }
+  function preload() { load().catch(function () {}); }
 
   function select(i) {
     active = i;
@@ -81,10 +87,10 @@
       var found = engine.search(q).slice(0, 10);
       found.sort(function (a, b) { return ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
       render(found);
-    });
+    }).catch(function () { render([]); });
   }
 
-  input.addEventListener("focus", load);
+  input.addEventListener("focus", preload);
   input.addEventListener("input", search);
   input.addEventListener("keydown", function (ev) {
     if (ev.key === "ArrowDown" && items.length) { ev.preventDefault(); select((active + 1) % items.length); }

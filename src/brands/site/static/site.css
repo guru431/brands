@@ -125,7 +125,11 @@ li.dashed { border: 1px dashed var(--unconfirmed); border-radius: 6px; padding: 
 .btn[aria-pressed="true"], .btn:hover { border-color: var(--accent); }
 .chain-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
 .graph-inline { margin: 1rem 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.graph-inline .graph-box, .explore-graph .graph-box, .compare-graph .graph-box { height: 60vh; min-height: 320px; }
+.explore-graph .graph-box, .compare-graph .graph-box { height: 60vh; min-height: 320px; }
+/* Карточка: вертикальная цепочка из 6 уровней в натуральную величину — около 510 px холста (+80 px на кнопку
+   «Вписать» и легенду). При 60vh на ноутбуке 1366×768 масштаб был 0,62 (шрифт ~7 px), поэтому на невысоких экранах
+   панель — до 600 px, но не выше окна за вычетом её шапки. */
+.graph-inline .graph-box { height: max(60vh, min(600px, calc(100vh - 56px))); min-height: 320px; }
 .graph-layer { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: var(--bg);
   padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .graph-layer .graph-box { flex: 1; min-height: 0; }
@@ -133,6 +137,7 @@ body.graph-open { overflow: hidden; }
 .graph-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px;
   border-bottom: 1px solid var(--line); }
 .graph-box { position: relative; display: flex; flex-direction: column; }
+.graph-box > .empty { margin: 12px; }
 .graph-bar { display: flex; gap: 8px; padding: 6px 8px; }
 .graph-canvas { flex: 1; min-height: 200px; }
 .graph-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 10px; font-size: 0.85rem;

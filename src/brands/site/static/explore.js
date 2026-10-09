@@ -94,7 +94,21 @@
     ui.results.append(ui.count, ui.view);
     ui.body.append(ui.facets, ui.results);
     app.append(ui.top, ui.body);
-    document.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && pending) closeDrawer(false); });
+    document.addEventListener("keydown", function (ev) {
+      if (!pending) return;
+      if (ev.key === "Escape") closeDrawer(false);
+      else if (ev.key === "Tab") trapFocus(ev);
+    });
+  }
+
+  /* Шторка на весь экран — модальная: Tab и Shift+Tab ходят по кругу внутри неё. */
+  function trapFocus(ev) {
+    var f = ui.facets.querySelectorAll("button, input");
+    if (!f.length) return;
+    var first = f[0], last = f[f.length - 1], at = document.activeElement;
+    if (!ui.facets.contains(at)) { ev.preventDefault(); (ev.shiftKey ? last : first).focus(); }
+    else if (ev.shiftKey && at === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && at === last) { ev.preventDefault(); first.focus(); }
   }
 
   function renderTop() {
@@ -135,13 +149,16 @@
 
   function renderFacets() {
     var s = pending || state, counts = Core.counts(ix, s);
+    // фасеты перестраиваются целиком: фокус переносится на тот же флажок или кнопку в новой разметке
+    var was = document.activeElement, focusKey = was && ui.facets.contains(was) ? was.kvKey : null, keyed = {};
+    function key(e, k) { e.kvKey = k; keyed[k] = e; return e; }
     ui.facets.textContent = "";
     if (pending) {
       var head = el("div", "facets-head");
-      head.append(el("strong", "", "Фильтры"), btn("Сбросить", function () {
+      head.append(el("strong", "", "Фильтры"), key(btn("Сбросить", function () {
         Core.FACETS.forEach(function (f) { pending[f] = []; });
         renderFacets();
-      }), btn("Применить", function () { closeDrawer(true); }));
+      }), "reset"), key(btn("Применить", function () { closeDrawer(true); }), "apply"));
       ui.facets.appendChild(head);
     }
     Core.FACETS.forEach(function (f) {
@@ -150,18 +167,18 @@
       var box = el("fieldset"), legend = el("legend", "", FACET_LABELS[f]);
       box.appendChild(legend);
       if (f === "owner" && ownersAll) {
-        var q = el("input", "facet-q");
+        var q = key(el("input", "facet-q"), "q");
         q.type = "search";
         q.placeholder = "Найти владельца";
         q.value = ownersQuery;
         q.setAttribute("aria-label", "Найти владельца");
-        q.addEventListener("input", function () { ownersQuery = q.value; renderFacets(); ui.facets.querySelector(".facet-q").focus(); });
+        q.addEventListener("input", function () { ownersQuery = q.value; renderFacets(); });
         box.appendChild(q);
         values = values.filter(function (x) { return x.label.toLowerCase().indexOf(ownersQuery.toLowerCase()) >= 0; });
       }
       var shown = f === "owner" && !ownersAll ? values.slice(0, OWNERS_SHOWN) : values;
       shown.forEach(function (x) {
-        var label = el("label", x.depth ? "sub" : ""), input = el("input");
+        var label = el("label", x.depth ? "sub" : ""), input = key(el("input"), f + "=" + x.v);
         input.type = "checkbox";
         input.checked = s[f].indexOf(x.v) >= 0;
         input.addEventListener("change", function () { toggle(f, x.v, input.checked); });
@@ -169,10 +186,11 @@
         box.appendChild(label);
       });
       if (f === "owner" && values.length > OWNERS_SHOWN && !ownersAll) {
-        box.appendChild(btn("Все " + values.length, function () { ownersAll = true; renderFacets(); }, "link"));
+        box.appendChild(key(btn("Все " + values.length, function () { ownersAll = true; renderFacets(); }, "link"), "q"));
       }
       ui.facets.appendChild(box);
     });
+    if (focusKey && keyed[focusKey]) keyed[focusKey].focus();
   }
 
   function toggle(f, v, on) {
@@ -238,6 +256,7 @@
                                            : "Владелец не установлен"));
         var tags = el("div", "tags");
         if (r.stale) tags.appendChild(el("span", "tag stale", "устарело"));
+        if (r.bymaker) tags.appendChild(el("span", "tag", "по производителю"));
         if (r.pl) tags.appendChild(el("span", "tag", "СТМ"));
         if (tags.childNodes.length) li.appendChild(tags);
       } else {
@@ -325,10 +344,11 @@
       ix = Core.index(data);
       state = Core.cleanState(ix, Core.parseState(location.hash));
       skeleton();
+      render();
+      // серверная таблица прячется только после удачной отрисовки: упавший render() не оставит пустую страницу
       document.getElementById("explore-static").hidden = true;
       document.getElementById("explore-hint").hidden = true;
       app.hidden = false;
-      render();
     })
-    .catch(function () { /* данные не загрузились — серверная таблица остаётся */ });
+    .catch(function () { /* данные не загрузились или не отрисовались — серверная таблица остаётся */ });
 })();

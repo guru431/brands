@@ -63,12 +63,29 @@
     document.addEventListener("keydown", keys);
     opener.setAttribute("aria-expanded", "true");
     shut.focus();
+    var mine = layer;  // «открыть — закрыть — открыть»: ответ для закрытой панели не монтируется в новую
     (window.KvGraph ? Promise.resolve() : script("/static/graph.js"))
       .then(function () { return window.KvGraph.load(); })
       .then(function () { return window.KvGraph.json(card.dataset.graph); })
       // панель шириной 720 px на ноутбуке (высота 60vh) шире 1,6 × высоты — автовыбор дал бы нечитаемую полосу
-      .then(function (g) { if (layer) graph = window.KvGraph.mount(box, g, { label: "Граф связей бренда", rankDir: "BT" }); })
-      .catch(function () { box.textContent = "Граф недоступен — цепочка владения показана выше."; });
+      .then(function (g) { if (layer === mine) graph = window.KvGraph.mount(box, g, { label: "Граф связей бренда", rankDir: "BT" }); })
+      .catch(function () { if (layer === mine) unavailable(box); });
+  }
+  /* «Граф недоступен» со ссылкой на текстовую цепочку той же карточки; на телефоне ссылка заодно закрывает слой. */
+  function unavailable(box) {
+    var chain = card.querySelector("ol.chain, p.empty"), p = el("p", "empty", "Граф недоступен — ");
+    var a = el("a", "", "смотрите цепочку владения");
+    if (!chain.id) chain.id = "chain";
+    a.href = "#" + chain.id;
+    a.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      close();
+      chain.setAttribute("tabindex", "-1");
+      chain.focus();
+    });
+    p.append(a, document.createTextNode("."));
+    box.textContent = "";
+    box.appendChild(p);
   }
 
   opener = el("button", "btn", "Граф связей");

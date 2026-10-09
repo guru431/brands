@@ -43,13 +43,25 @@
     return s;
   }
 
-  function parseState(hash) {
-    var s = emptyState();
+  /* «#a=1&b=2» → {a: "1", b: "2"}; часть с битым %-кодом (decodeURIComponent бросает URIError) пропускается. */
+  function parseHash(hash) {
+    var out = {};
     String(hash || "").replace(/^#/, "").split("&").forEach(function (part) {
       if (!part) return;
-      var i = part.indexOf("=");
-      var key = decodeURIComponent(i < 0 ? part : part.slice(0, i));
-      var value = i < 0 ? "" : decodeURIComponent(part.slice(i + 1));
+      var i = part.indexOf("="), key, value;
+      try {
+        key = decodeURIComponent(i < 0 ? part : part.slice(0, i));
+        value = i < 0 ? "" : decodeURIComponent(part.slice(i + 1));
+      } catch (e) { return; }
+      out[key] = value;
+    });
+    return out;
+  }
+
+  function parseState(hash) {
+    var s = emptyState(), parts = parseHash(hash);
+    Object.keys(parts).forEach(function (key) {
+      var value = parts[key];
       if (key === "type" && TYPES.indexOf(value) >= 0) s.type = value;
       else if (key === "view" && VIEWS.indexOf(value) >= 0) s.view = value;
       else if (key === "sort" && /^-?[a-z]+$/.test(value)) s.sort = value;
@@ -133,6 +145,17 @@
   }
   function countryName(ix, code) { return (ix.data.countries || {})[code] || code || ""; }
 
+  /* Цепочка начинается с производителя, а не со знака — бейдж «по производителю», как на карточке.
+     Правило то же, что resolve.brand_starts: нет правообладателя подтверждённого знака, есть подтверждённый производитель. */
+  function byMaker(ix, b) {
+    var own = ix.bySubject["brand:" + b.id] || [];
+    var holder = own.some(function (e) {
+      return e[1] === "uses_trademark" && e[4] !== "unconfirmed" &&
+        (ix.bySubject[e[2]] || []).some(function (h) { return h[1] === "holder"; });
+    });
+    return !holder && own.some(function (e) { return e[1] === "manufacturer" && e[4] !== "unconfirmed"; });
+  }
+
   function brandRows(ix, brands) {
     return brands.map(function (b) {
       return {
@@ -140,7 +163,7 @@
         maker: names(ix, b.makers).join(", "), owner: names(ix, b.tops).join(", "),
         country: values(ix, b).country.map(function (c) { return countryName(ix, c); }).join(", "),
         asof: b.asof || "", lvl: b.lvl, stale: b.stale,
-        pl: b.pl.length > 0
+        pl: b.pl.length > 0, bymaker: byMaker(ix, b)
       };
     });
   }
@@ -192,11 +215,12 @@
     });
   }
 
-  /* CSV для Excel: UTF-8 с BOM, CRLF; значение с =, +, -, @ в начале экранируется апострофом (не формула). */
+  /* CSV для Excel: UTF-8 с BOM, CRLF. Значение, которое Excel может принять за формулу, экранируется апострофом
+     (OWASP «CSV Injection»): начало с =, +, -, @, табуляции или \r, а также =, +, -, @ после пробелов. */
   function csv(columns, rows) {
     function esc(v) {
       v = v === null || v === undefined ? "" : String(v);
-      if (/^[=+\-@]/.test(v)) v = "'" + v;
+      if (/^(\s*[=+\-@]|[\t\r])/.test(v)) v = "'" + v;
       return /[",\r\n;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
     }
     // «;» — разделитель списков в русской локали: Excel по двойному щелчку делит по нему столбцы, по запятой — нет
@@ -285,9 +309,9 @@
   }
 
   return {
-    FACETS: FACETS, LEVELS: LEVELS, index: index, emptyState: emptyState, parseState: parseState,
+    FACETS: FACETS, LEVELS: LEVELS, index: index, emptyState: emptyState, parseHash: parseHash, parseState: parseState,
     formatState: formatState, cleanState: cleanState, values: values, select: select, counts: counts,
-    brandRows: brandRows, companyRows: companyRows, groupRows: groupRows, sortRows: sortRows, csv: csv,
+    byMaker: byMaker, brandRows: brandRows, companyRows: companyRows, groupRows: groupRows, sortRows: sortRows, csv: csv,
     nodeFor: nodeFor, selectionGraph: selectionGraph, neighbors: neighbors, merge: merge, commonOwner: commonOwner
   };
 });

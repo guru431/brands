@@ -49,14 +49,6 @@
   }
   function slugOf(url) { return url.split("/")[2]; }
 
-  function parse() {
-    var out = {};
-    location.hash.replace(/^#/, "").split("&").forEach(function (part) {
-      var i = part.indexOf("=");
-      if (i > 0) out[part.slice(0, i)] = decodeURIComponent(part.slice(i + 1));
-    });
-    return out;
-  }
   function save() {
     var parts = SIDES.filter(function (s) { return picks[s[0]]; })
       .map(function (s) { return s[0] + "=" + encodeURIComponent(picks[s[0]]); });
@@ -100,13 +92,15 @@
 
   function choose(side, slug) {
     picks[side] = slug;
+    delete graphs[side];  // цепочка прежнего бренда не показывается под новым названием
     save();
     window.KvGraph.json("/brand/" + encodeURIComponent(slug) + "/graph.json").then(function (g) {
+      if (picks[side] !== slug) return;  // пока шёл запрос, выбрали другой бренд — поздний ответ не нужен
       graphs[side] = g;
       var brand = g.nodes.filter(function (n) { return n.id === "brand:" + slug; })[0];
       ui.inputs[side].value = brand ? brand.n : slug;
       render();
-    }).catch(function () { ui.summary.textContent = "Бренд не найден: " + slug; });
+    }).catch(function () { if (picks[side] === slug) ui.summary.textContent = "Бренд не найден: " + slug; });
   }
 
   function brandName(side) {
@@ -172,6 +166,7 @@
       ui.graph.textContent = "";
       ui.graph.appendChild(box);
       window.KvGraph.load().then(function () {
+        if (!box.isConnected) return;  // пока грузились библиотеки, выбор сменился и колонки перерисованы
         graph = window.KvGraph.mount(box, Core.merge(a, b), { label: "Граф двух брендов", highlight: common });
       }).catch(function () { box.textContent = "Граф недоступен."; });
     });
@@ -186,7 +181,7 @@
   });
   app.append(ui.pickers, ui.summary, ui.cols, ui.graph);
   app.hidden = false;
-  var start = parse();
+  var start = Core.parseHash(location.hash);
   SIDES.forEach(function (s) { if (start[s[0]]) choose(s[0], start[s[0]]); });
   render();
 })();
