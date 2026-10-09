@@ -207,12 +207,14 @@ def _tree(d: Data, ref: str, seen: set[str]) -> list[dict]:
 
 def group_page(d: Data, ref: str, base: str) -> dict:
     group, org = d.groups[ref], d.orgs[ref]
-    categories = sorted(group["by_category"], key=lambda c: (d.categories.get(c, {}).get("name", c), c))
+    # категория, которой больше нет в конфиге, пропускается: её страница не собирается
+    categories = sorted((c for c in group["by_category"] if c in d.categories),
+                        key=lambda c: (d.categories[c]["name"], c))
     return {
         "path": d.group_url(ref), "title": f"{org['name']}: бренды и компании группы", "org": org,
         "description": f"Бренды и компании группы {org['name']}.",
         "company": org_link(d, ref), "total": text.plural(len(group["brands"]), ("бренд", "бренда", "брендов")),
-        "by_category": [{"category": {"name": d.categories.get(c, {}).get("name", c), "url": d.category_url(c)},
+        "by_category": [{"category": {"name": d.categories[c]["name"], "url": d.category_url(c)},
                          "brands": [brand_link(d, b) for b in _by_name(d, group["by_category"][c])]}
                         for c in categories],
         "tree": _tree(d, ref, {ref}),
