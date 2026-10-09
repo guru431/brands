@@ -20,21 +20,6 @@ function kv_count(string $file): int
     return is_file($file) ? (int)file_get_contents($file) : 0;
 }
 
-function kv_bump(string $file): void
-{
-    $fh = fopen($file, 'c+');
-    if ($fh === false) {
-        return;
-    }
-    flock($fh, LOCK_EX);
-    $n = (int)stream_get_contents($fh) + 1;
-    ftruncate($fh, 0);
-    rewind($fh);
-    fwrite($fh, (string)$n);
-    flock($fh, LOCK_UN);
-    fclose($fh);
-}
-
 function kv_salt(string $reports): string
 {
     $file = $reports . '/.salt';
@@ -63,7 +48,10 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         return [400, 'Выберите, что не так.'];
     }
     $note = str_replace("\r\n", "\n", (string)($post['note'] ?? ''));
-    $note = (string)preg_replace('/[\x00-\x09\x0B-\x1F\x7F]/u', '', $note);
+    $note = preg_replace('/[\x00-\x09\x0B-\x1F\x7F]/u', '', $note);
+    if ($note === null) {  // с /u на не-UTF-8 preg_replace отдаёт null — иначе ушла бы жалоба с пустым пояснением
+        return [400, 'Пояснение не в UTF-8 — отправьте форму со страницы сайта.'];
+    }
     $length = preg_match_all('/./su', $note);
     if ($length === false || $length > KV_MAX_NOTE) {
         return [400, 'Пояснение длиннее ' . KV_MAX_NOTE . ' знаков.'];
@@ -84,22 +72,41 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
     }
     $day = gmdate('Ymd', $now);
     $ipFile = $rate . '/' . $day . '-' . hash('sha256', kv_salt($reports) . ($server['REMOTE_ADDR'] ?? ''));
-    $allFile = $rate . '/' . $day . '-all';
-    if (kv_count($ipFile) >= KV_PER_IP || kv_count($allFile) >= KV_PER_DAY) {
-        return [429, 'Слишком много сообщений за сутки — попробуйте завтра.'];
-    }
-    $name = gmdate('Ymd\THis', $now) . '-' . bin2hex(random_bytes(4)) . '.json';
-    $body = json_encode(['edge' => $edge, 'what' => $what, 'note' => $note,
-                         'received_at' => gmdate('Y-m-d\TH:i:s\Z', $now)],
-                        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    $tmp = $inbox . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
-    if (file_put_contents($tmp, $body, LOCK_EX) === false || !rename($tmp, $inbox . '/' . $name)) {
+    // Проверка лимитов, запись жалобы и увеличение счётчиков — под одной блокировкой суточного счётчика (общей для
+    // всех запросов): одновременные запросы не проходят сверх лимита. Засчитывается после записи — отказ записи
+    // (503) лимит человека не тратит. Счётчик адреса пишется только под этой же блокировкой.
+    $all = fopen($rate . '/' . $day . '-all', 'c+');
+    if ($all === false) {
         return [503, 'Приём сообщений временно недоступен.'];
     }
-    @chmod($inbox . '/' . $name, 0660);
-    kv_bump($ipFile);
-    kv_bump($allFile);
-    return [303, '/report/thanks/'];
+    try {
+        if (!flock($all, LOCK_EX)) {
+            return [503, 'Приём сообщений временно недоступен.'];
+        }
+        $total = (int)stream_get_contents($all);
+        $perIp = kv_count($ipFile);
+        if ($perIp >= KV_PER_IP || $total >= KV_PER_DAY) {
+            return [429, 'Слишком много сообщений за сутки — попробуйте завтра.'];
+        }
+        $name = gmdate('Ymd\THis', $now) . '-' . bin2hex(random_bytes(4)) . '.json';
+        $body = json_encode(['edge' => $edge, 'what' => $what, 'note' => $note,
+                             'received_at' => gmdate('Y-m-d\TH:i:s\Z', $now)],
+                            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $tmp = $inbox . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
+        if (file_put_contents($tmp, $body) === false || !rename($tmp, $inbox . '/' . $name)) {
+            return [503, 'Приём сообщений временно недоступен.'];
+        }
+        @chmod($inbox . '/' . $name, 0660);
+        file_put_contents($ipFile, (string)($perIp + 1));
+        ftruncate($all, 0);
+        rewind($all);
+        fwrite($all, (string)($total + 1));
+        fflush($all);
+        return [303, '/report/thanks/'];
+    } finally {
+        flock($all, LOCK_UN);
+        fclose($all);
+    }
 }
 
 if (!defined('KV_TEST')) {
