@@ -7,7 +7,7 @@ import sqlite3
 import unicodedata
 from urllib.parse import urlsplit
 
-from brands.norm import org_query
+from brands.norm import match_key, org_query
 
 _PUNCT = str.maketrans({"«": '"', "»": '"', "“": '"', "”": '"', "„": '"', "’": "'", "‘": "'", "—": "-",
                         "–": "-", " ": " "})
@@ -40,6 +40,23 @@ def verify_quote(quote: str, page_text: str, *, mentions=()) -> bool:
         if tokens and not any(t in q for t in tokens):
             return False
     return True
+
+
+def mentions_any(text: str, names) -> bool:
+    """В тексте есть слово хотя бы одного из названий — иначе verify_quote не примет ни одной цитаты о юрлице.
+    Название без таких слов (короче 4 букв) не проверяется — как в verify_quote."""
+    t = normalize_text(text)
+    for name in names:
+        tokens = mention_tokens(name)
+        if not tokens or any(tok in t for tok in tokens):
+            return True
+    return False
+
+
+def names_in_full(quote: str, names) -> bool:
+    """Цитата называет юрлицо полностью (без ОПФ): одно общее слово с материнской компанией не в счёт."""
+    q = match_key(quote)
+    return any(key and key in q for key in (match_key(org_query(n)) for n in names))
 
 
 def quote_ref(quote: str) -> str:

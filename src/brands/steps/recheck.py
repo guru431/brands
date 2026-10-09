@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from brands import clock, notify, owner_pages, resolve, store
 from brands.db import tx
+from brands.evidence import mentions_any
 from brands.http import FetchError, RobotsDenied
 from brands.llm import LlmError, extract_ownership
 from brands.norm import match_key, org_query
@@ -105,10 +106,12 @@ def _press(con, claim, ctx):
     if text is None or org is None:
         return UNAVAILABLE, "страница не получена"
     names = [n for n in (org["name"], org["name_en"]) if n]
+    if not mentions_any(text, names):  # заглушка с кодом 200 (проверка браузера, стена cookie) не опровергает звено
+        return UNAVAILABLE, "на странице нет названия юрлица"
     try:
         extracted = extract_ownership(ctx.llm, subject=org["name_en"] or org["name"], text=text)
-    except LlmError as exc:
-        return UNAVAILABLE, f"LLM: {exc}"
+    except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей со страницы
+        return UNAVAILABLE, f"LLM: {type(exc).__name__}"
     target = con.execute("SELECT name, name_en FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
     # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
     keys = {match_key(org_query(n)) for n in (target or ()) if n}

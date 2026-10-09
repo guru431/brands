@@ -164,6 +164,8 @@ class Http:
                 if attempt == len(BACKOFF) - 1:
                     raise FetchError(f"{url}: {exc}") from exc
                 continue
+            except httpx.RequestError as exc:  # редирект по кругу, битое сжатие — повтор не поможет
+                raise FetchError(f"{url}: {exc}") from exc
             if resp.status_code not in RETRY_STATUSES:
                 return resp
         raise FetchError(f"{url}: HTTP {resp.status_code if resp is not None else '?'}")

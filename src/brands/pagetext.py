@@ -6,7 +6,8 @@ import io
 import re
 
 DEFAULT_PDF_PAGES = "1-10"
-_SKIP = {"script", "style", "noscript", "svg", "template", "head"}
+# не head: в HTML5 </head> необязателен, и без него пропало бы всё тело страницы
+_SKIP = {"script", "style", "noscript", "svg", "template", "title"}
 _BLOCK = {"p", "div", "br", "li", "ul", "ol", "tr", "td", "th", "table", "section", "article", "header", "footer",
           "nav", "aside", "main", "h1", "h2", "h3", "h4", "h5", "h6", "dd", "dt", "dl", "blockquote", "pre", "hr",
           "figcaption", "address"}

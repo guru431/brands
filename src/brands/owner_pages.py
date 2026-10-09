@@ -9,7 +9,8 @@ from pathlib import Path
 from brands.pagetext import PageTextError, page_range
 
 KINDS = ("company_report", "press")
-_ORG = re.compile(r"^(ru:\d{10}|xx:[A-Z]{2}:\S+)$")
+# nm: и lei: — зарубежные юрлица без рег. номера (store.foreign_org_id): их создают gaps и GLEIF
+_ORG = re.compile(r"^(ru:\d{10}|(xx|nm):[A-Z]{2}:\S+|lei:[A-Z0-9]{20})$")
 _KEYS = {"org", "url", "kind", "pdf_pages", "note"}
 
 
@@ -19,7 +20,7 @@ class OwnerPagesError(ValueError):
 
 @dataclass(frozen=True)
 class OwnerPage:
-    org: str        # id юрлица в базе: ru:<ИНН> или xx:<страна>:<рег. номер>
+    org: str        # id юрлица в базе: ru:<ИНН>, xx:<страна>:<рег. номер>, nm:<страна>:<ключ>, lei:<LEI>
     url: str
     kind: str       # company_report — сайт самой компании или её группы; press — остальное
     pdf_pages: str | None
@@ -36,7 +37,8 @@ def parse(data: dict) -> list[OwnerPage]:
         org, url, kind = str(item.get("org", "")), str(item.get("url", "")), str(item.get("kind", ""))
         pdf_pages = item.get("pdf_pages")
         if not _ORG.match(org):
-            raise OwnerPagesError(f"{where}: org {org!r} — нужен ru:<ИНН> или xx:<страна>:<номер>")
+            raise OwnerPagesError(f"{where}: org {org!r} — нужен id юрлица из базы: ru:<ИНН>, xx:<страна>:<номер>, "
+                                  "nm:<страна>:<ключ> или lei:<LEI>")
         if not url.startswith("https://"):
             raise OwnerPagesError(f"{where}: url должен начинаться с https://")
         if kind not in KINDS:

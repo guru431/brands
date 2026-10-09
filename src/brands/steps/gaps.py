@@ -6,9 +6,9 @@ import sqlite3
 
 from brands import clock, pagetext, store
 from brands.db import tx
-from brands.evidence import quote_ref, registrable_domain, verify_quote
+from brands.evidence import mentions_any, names_in_full, quote_ref, registrable_domain, verify_quote
 from brands.http import FetchError, RobotsDenied
-from brands.llm import ExtractedClaim, LlmError, extract_ownership
+from brands.llm import ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
 from brands.owner_pages import OwnerPage, by_org
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
@@ -56,6 +56,8 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str]) -> bool:
         return False
     if not any(verify_quote(claim.quote, text, mentions=[n]) for n in subject_names):
         return False
+    if claim.relation == "listed":  # биржа материнской компании не переходит к дочке с общим словом в названии
+        return names_in_full(claim.quote, subject_names)
     if claim.relation == "owner" and claim.object_type == "company":
         if claim.object_country != "RU" and not foreign_holder_is_org(claim.object_name):
             return False  # нет признака юрлица — возможно, человек (спецификация, 3.6)
@@ -102,10 +104,16 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
         counts["errors"] += 1
         return False
     counts["pages"] += 1
+    if not mentions_any(text, names):  # заглушка с кодом 200 (проверка браузера, стена cookie, SPA) или чужая страница
+        counts["unmentioned"] += 1
+        return False
     try:
         extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=text)
-    except LlmError:
+    except LlmBadOutput:
         return True
+    except LlmError:  # шлюз недоступен — не повод откладывать юрлицо на 30 дней
+        counts["errors"] += 1
+        return False
     accepted = [c for c in extracted if accept(c, text, names)]
     counts["rejected"] += len(extracted) - len(accepted)
     if accepted:
@@ -118,8 +126,8 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
 
 
 def run(con: sqlite3.Connection, http, llm, settings, pages: list[OwnerPage], *, resolve_ru=None) -> dict[str, int]:
-    counts = {"orgs": 0, "pages": 0, "claims": 0, "rejected": 0, "blocked": 0, "errors": 0, "no_pages": 0,
-              "stopped": 0}
+    counts = {"orgs": 0, "pages": 0, "claims": 0, "rejected": 0, "blocked": 0, "errors": 0, "unmentioned": 0,
+              "no_pages": 0, "stopped": 0}
     listed = by_org(pages)
     orgs = gap_orgs(con)
     counts["no_pages"] = sum(1 for org in orgs if org["id"] not in listed)
