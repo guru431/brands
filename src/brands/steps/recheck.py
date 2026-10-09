@@ -113,8 +113,10 @@ def _press(con, claim, ctx):
     if text is None or org is None:
         return UNAVAILABLE, "страница не получена"
     names = [n for n in (org["name"], org["name_en"]) if n]
-    # заглушка с кодом 200 (проверка браузера, стена cookie) не опровергает звено; свой сайт юрлица называет адрес
-    if not page.own_site and not mentions_any(text, names):
+    # заглушка с кодом 200 (проверка браузера, стена cookie) не опровергает звено. Свой сайт юрлица называет адрес:
+    # подтвердить звено он может и без названия на странице, а опровергнуть — только страница с названием
+    named = mentions_any(text, names)
+    if not page.own_site and not named:
         return UNAVAILABLE, "на странице нет названия юрлица"
     try:
         extracted = extract_ownership(ctx.llm, subject=org["name_en"] or org["name"], text=text)
@@ -132,6 +134,8 @@ def _press(con, claim, ctx):
             return CONFIRMED, "страница по-прежнему это подтверждает"
         if claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys:
             return CONFIRMED, "страница по-прежнему это подтверждает"
+    if not named:
+        return UNAVAILABLE, "на странице нет названия юрлица"
     return REFUTED, "страница больше этого не подтверждает"
 
 
