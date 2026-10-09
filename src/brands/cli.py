@@ -115,12 +115,15 @@ def main(argv: list[str] | None = None) -> int:
 
 @command("check-config", "проверить конфиг и показать пути")
 def cmd_check_config(ctx: Ctx, args) -> int:
+    from brands import owner_pages
+
     s = ctx.settings
     print(f"db={s.db_path}")
     print(f"cache={s.cache_dir}")
     print(f"export={s.export_dir}")
     print(f"site={s.site.out_dir} public={s.site.public}")
     print(f"categories={len(s.categories)}")
+    print(f"owner_pages={len(owner_pages.load(s.owner_pages_path))}")
     return 0
 
 

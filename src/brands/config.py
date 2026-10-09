@@ -39,6 +39,7 @@ class Settings:
     cache_dir: Path
     export_dir: Path
     reports_dir: Path
+    owner_pages_path: Path
     magnit_shops: tuple[str, ...]
     magnit_shop_type: str
     magnit_max_pages: int
@@ -84,6 +85,7 @@ def load(path: Path | None = None) -> Settings:
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
         export_dir=_path("BRANDS_EXPORT", paths["export"]),
         reports_dir=_path("BRANDS_REPORTS", paths["reports"]),
+        owner_pages_path=_path("BRANDS_OWNER_PAGES", paths.get("owner_pages", "config/owner-pages.toml")),
         magnit_shops=tuple(magnit["shops"]),
         magnit_shop_type=magnit["shop_type"],
         magnit_max_pages=int(magnit["max_pages"]),

@@ -1,0 +1,72 @@
+"""Страницы о владельцах юрлиц (config/owner-pages.toml): адреса подобраны вручную — конвейер поисковиками не пользуется."""
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from brands.pagetext import PageTextError, page_range
+
+KINDS = ("company_report", "press")
+_ORG = re.compile(r"^(ru:\d{10}|xx:[A-Z]{2}:\S+)$")
+_KEYS = {"org", "url", "kind", "pdf_pages", "note"}
+
+
+class OwnerPagesError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class OwnerPage:
+    org: str        # id юрлица в базе: ru:<ИНН> или xx:<страна>:<рег. номер>
+    url: str
+    kind: str       # company_report — сайт самой компании или её группы; press — остальное
+    pdf_pages: str | None
+    note: str
+
+
+def parse(data: dict) -> list[OwnerPage]:
+    pages, seen = [], set()
+    for n, item in enumerate(data.get("page", []), 1):
+        where = f"owner-pages, запись {n}"
+        unknown = sorted(set(item) - _KEYS)
+        if unknown:
+            raise OwnerPagesError(f"{where}: неизвестные ключи {unknown}")
+        org, url, kind = str(item.get("org", "")), str(item.get("url", "")), str(item.get("kind", ""))
+        pdf_pages = item.get("pdf_pages")
+        if not _ORG.match(org):
+            raise OwnerPagesError(f"{where}: org {org!r} — нужен ru:<ИНН> или xx:<страна>:<номер>")
+        if not url.startswith("https://"):
+            raise OwnerPagesError(f"{where}: url должен начинаться с https://")
+        if kind not in KINDS:
+            raise OwnerPagesError(f"{where}: kind {kind!r} — нужен один из {list(KINDS)}")
+        if pdf_pages is not None:
+            try:
+                page_range(str(pdf_pages))
+            except PageTextError as exc:
+                raise OwnerPagesError(f"{where}: {exc}") from exc
+        if (org, url) in seen:
+            raise OwnerPagesError(f"{where}: страница {url} для {org} уже есть")
+        seen.add((org, url))
+        pages.append(OwnerPage(org, url, kind, str(pdf_pages) if pdf_pages is not None else None,
+                               str(item.get("note", ""))))
+    return pages
+
+
+def load(path: Path) -> list[OwnerPage]:
+    """Файла нет — страниц нет (шаг gaps ничего не читает); ошибка в файле — OwnerPagesError с номером записи."""
+    if not path.is_file():
+        return []
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise OwnerPagesError(f"{path.name}: {exc}") from exc
+    return parse(data)
+
+
+def by_org(pages: list[OwnerPage]) -> dict[str, list[OwnerPage]]:
+    out: dict[str, list[OwnerPage]] = {}
+    for page in pages:
+        out.setdefault(page.org, []).append(page)
+    return out
