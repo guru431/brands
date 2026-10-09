@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import link, links, step %}
 {% block main %}
-<article class="card">
+<article class="card" data-graph="/brand/{{ brand.id }}/graph.json" data-slug="{{ brand.id }}">
   {% if categories %}
   <p class="crumbs">{{ links(categories) }}</p>
   {% endif %}
@@ -32,6 +32,7 @@
   {% else %}
   <p class="empty">Цепочка владения пока не построена.</p>
   {% endfor %}
+  <p class="chain-actions" hidden></p>
 
   {% if unconfirmed %}
   <section class="unconfirmed">
@@ -83,4 +84,7 @@
   <p class="report"><a href="/about/#errors">Сообщить об ошибке</a></p>
   {% endif %}
 </article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/card.js" defer></script>
 {% endblock %}
