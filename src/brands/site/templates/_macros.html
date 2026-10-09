@@ -1,0 +1,24 @@
+{% macro link(item) %}{% if item.url %}<a href="{{ item.url }}">{{ item.name }}</a>{% else %}{{ item.name }}{% endif %}{% endmacro %}
+
+{% macro links(items) %}{% for item in items %}{{ link(item) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endmacro %}
+
+{% macro badge(level, label) %}{% if level %}<span class="badge lvl-{{ level }}">{{ label }}</span>{% endif %}{% endmacro %}
+
+{% macro sources(items) %}
+{% if items %}
+<span class="src">Источник:
+{% for s in items %}
+<a href="{{ s.url }}" rel="nofollow noopener">{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}</a>{% if s.archived %} (архивная копия){% endif %}{% if not loop.last %}; {% endif %}
+{% endfor %}
+</span>
+{% endif %}
+{% endmacro %}
+
+{% macro step(s) %}
+<li class="step step-{{ s.kind }}{% if s.dashed %} dashed{% endif %}">
+  <span class="kind">{{ s.label }}</span>
+  <span class="who">{% if s.url and s.kind == 'trademark' %}<a href="{{ s.url }}" rel="nofollow noopener">{{ s.name }}</a>{% else %}{{ link(s) }}{% endif %}{% if s.share %} <span class="share">{{ s.share }}</span>{% endif %}{% if s.note %} <span class="note">{{ s.note }}</span>{% endif %}</span>
+  {{ badge(s.level, s.level_label) }}{% if s.since %} <span class="since">с {{ s.since }}</span>{% endif %}
+  {{ sources(s.sources) }}
+</li>
+{% endmacro %}

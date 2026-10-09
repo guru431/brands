@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, links %}
+{% block main %}
+<article class="wide">
+  <h1>Кому принадлежат бренды с полок магазинов</h1>
+  <p class="lead">Введите название бренда в поле поиска — покажем цепочку владения до верхнего юрлица или группы,
+    с источником и датой у каждого звена.</p>
+  {% if examples %}
+  <section>
+    <h2>Например</h2>
+    <ul class="plain">
+      {% for e in examples %}
+      <li>{{ link(e) }}{% if e.owners %} — {{ e.owners }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  <section id="categories">
+    <h2>Категории</h2>
+    <ul class="plain">
+      {% for c in categories %}
+      <li>{{ link(c) }} <span class="muted">{{ c.count }}</span>
+        {% if c.children %}
+        <ul class="plain sub">
+          {% for s in c.children %}<li>{{ link(s) }} <span class="muted">{{ s.count }}</span></li>{% endfor %}
+        </ul>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% if recent %}
+  <section>
+    <h2>Последние изменения</h2>
+    <ul class="plain">
+      {% for r in recent %}
+      <li><span class="muted">{{ r.date }}</span> {% if r.url %}<a href="{{ r.url }}">{{ r.text }}</a>{% else %}{{ r.text }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+    <p><a href="/changes/">Все изменения</a></p>
+  </section>
+  {% endif %}
+</article>
+{% endblock %}

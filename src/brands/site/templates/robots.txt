@@ -1,0 +1,7 @@
+User-agent: *
+{% if site.public %}
+Allow: /
+Sitemap: {{ base }}/sitemap.xml
+{% else %}
+Disallow: /
+{% endif %}

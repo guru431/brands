@@ -1,0 +1,100 @@
+"""Сборка сайта: выгрузка → страницы, поиск, служебные файлы. Одна и та же выгрузка даёт одинаковые байты."""
+from __future__ import annotations
+
+import datetime as dt
+import email.utils
+import json
+import shutil
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from brands.config import SiteSettings
+from brands.site import pages
+from brands.site.data import Data
+from brands.site.search import search_index
+from brands.site.text import ru_date
+
+HERE = Path(__file__).parent
+STATIC_PAGES = (("/methodology/", "methodology.html", "Методология"), ("/data/", "data.html", "Открытые данные"),
+                ("/about/", "about.html", "О проекте"))
+RSS_ITEMS = 100
+
+
+def _env() -> Environment:
+    return Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, trim_blocks=True,
+                       lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
+
+
+def _rfc822(iso_date: str) -> str:
+    return email.utils.format_datetime(dt.datetime.fromisoformat(iso_date).replace(tzinfo=dt.timezone.utc),
+                                       usegmt=True)
+
+
+class _Writer:
+    def __init__(self, d: Data, site: SiteSettings, out: Path):
+        self.d, self.site, self.out, self.env = d, site, out, _env()
+        self.sitemap: list[tuple[str, str]] = []
+        self.pages = 0
+        self.common = {"site": site, "base": site.base_url, "attribution": d.meta["attribution"],
+                       "data_date": ru_date(d.meta["built_at"]), "description": "", "jsonld": []}
+
+    def file(self, path: str, content: str) -> None:
+        rel = path.lstrip("/")
+        target = self.out / (rel + "index.html" if path.endswith("/") else rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8", newline="\n")
+
+    def page(self, template: str, ctx: dict) -> None:
+        indexable = self.site.public and ctx["indexable"]
+        robots = "noindex, nofollow" if not self.site.public else (None if indexable else "noindex, follow")
+        html = self.env.get_template(template).render(**{**self.common, **ctx}, robots=robots,
+                                                      canonical=self.site.base_url + ctx["path"])
+        self.file(ctx["path"], html)
+        self.pages += 1
+        if indexable:
+            self.sitemap.append((ctx["path"], ctx["lastmod"]))
+
+    def text(self, template: str, path: str, **ctx) -> None:
+        self.file(path, self.env.get_template(template).render(**self.common, **ctx))
+
+
+def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> dict[str, int]:
+    if not site.public and not site.htpasswd_path:
+        raise ValueError("[site] htpasswd_path пуст при public = false: закрыть сайт паролем нечем")
+    d = Data.load(export_dir)
+    out = out_dir or site.out_dir
+    tmp = out.with_name(out.name + ".new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(HERE / "static", tmp / "static")
+    shutil.copytree(export_dir / "dataset", tmp / "data")
+    w = _Writer(d, site, tmp)
+
+    w.page("home.html", pages.home_page(d, site.base_url))
+    for brand in d.brands.values():
+        w.page("brand.html", pages.brand_page(d, brand, site.base_url))
+    for org in d.orgs.values():
+        w.page("company.html", pages.company_page(d, org, site.base_url))
+    for ref in d.groups:
+        if ref in d.orgs:
+            w.page("group.html", pages.group_page(d, ref, site.base_url))
+    for category_id in d.categories:
+        w.page("category.html", pages.category_page(d, category_id, site.base_url))
+    changes = pages.changes_page(d, site.base_url)
+    w.page("changes.html", changes)
+    items = [item for day in changes["days"] for item in day["items"]][:RSS_ITEMS]
+    w.text("rss.xml", "/changes/rss.xml", items=[{**i, "pub_date": _rfc822(i["iso"])} for i in items])
+    for path, template, title in STATIC_PAGES:
+        w.page(template, {"path": path, "title": title, "jsonld": [], "indexable": True, "lastmod": d.built,
+                          "files": sorted(p.name for p in (export_dir / "dataset").iterdir())})
+    w.text("404.html", "/404.html", title="Страница не найдена", robots="noindex, nofollow",
+           canonical=site.base_url + "/404.html")
+
+    w.text("robots.txt", "/robots.txt")
+    w.text("htaccess", "/.htaccess")
+    w.text("sitemap.xml", "/sitemap.xml", urls=sorted(w.sitemap))
+    w.file("/search.json", json.dumps(search_index(d), ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+
+    shutil.rmtree(out, ignore_errors=True)
+    tmp.rename(out)
+    return {"pages": w.pages, "brands": len(d.brands), "indexable": len(w.sitemap), "public": int(site.public)}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+<title>Кто владеет — изменения</title>
+<link>{{ base }}/changes/</link>
+<description>Изменения в данных о владельцах брендов</description>
+<language>ru</language>
+{% for item in items %}
+<item>
+<title>{{ item.text }}</title>
+<link>{{ base }}{{ item.url or "/changes/" }}</link>
+<guid isPermaLink="false">{{ item.guid }}</guid>
+<pubDate>{{ item.pub_date }}</pubDate>
+</item>
+{% endfor %}
+</channel>
+</rss>

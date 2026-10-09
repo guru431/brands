@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} — Кто владеет</title>
+{% if robots %}
+<meta name="robots" content="{{ robots }}">
+{% endif %}
+{% if description %}
+<meta name="description" content="{{ description }}">
+{% endif %}
+<link rel="canonical" href="{{ canonical }}">
+<link rel="stylesheet" href="/static/site.css">
+<link rel="alternate" type="application/rss+xml" title="Кто владеет — изменения" href="/changes/rss.xml">
+{% for item in jsonld %}
+<script type="application/ld+json">{{ item|tojson }}</script>
+{% endfor %}
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="/">Кто владеет</a>
+  <form class="search" role="search" action="/" method="get" autocomplete="off">
+    <label class="sr" for="q">Поиск бренда, компании или ИНН</label>
+    <input id="q" name="q" type="search" placeholder="Бренд, компания или ИНН" role="combobox"
+           aria-expanded="false" aria-controls="q-results" aria-autocomplete="list">
+    <ul id="q-results" class="results" role="listbox" hidden></ul>
+    <noscript><p class="hint">Поиск работает с JavaScript. Без него — <a href="/#categories">категории</a>.</p></noscript>
+  </form>
+</header>
+<main>
+{% block main %}{% endblock %}
+</main>
+<footer class="foot">
+  <p>Данные на {{ data_date }} ·
+    <a href="/methodology/">Методология</a> ·
+    <a href="/data/">Открытые данные (CC BY 4.0)</a> ·
+    <a href="/changes/">Изменения</a> ·
+    <a href="/about/">О проекте</a></p>
+  <p class="muted">Источники: {% for a in attribution %}{{ a }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
+</footer>
+<script src="/static/search.js" defer></script>
+</body>
+</html>

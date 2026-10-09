@@ -1,0 +1,117 @@
+/* «Кто владеет»: один файл стилей, без сборки. Цвета — переменные; тёмная тема — по настройке системы. */
+:root {
+  --bg: #ffffff;
+  --fg: #1b1f24;
+  --muted: #5b6470;
+  --line: #d9dee4;
+  --accent: #0b5cad;
+  --chip: #eef2f6;
+  --registry: #1f7a3f;
+  --report: #0b5cad;
+  --press: #8a5a00;
+  --unconfirmed: #6b6f76;
+  --stale: #a33a1a;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181c;
+    --fg: #e6e9ed;
+    --muted: #9aa3ad;
+    --line: #2d333a;
+    --accent: #6cb2ff;
+    --chip: #222830;
+    --registry: #5fcf86;
+    --report: #6cb2ff;
+    --press: #e0b04f;
+    --unconfirmed: #a0a5ad;
+    --stale: #ff8a65;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+a { color: var(--accent); }
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0.4rem 0 0.8rem; }
+h2 { font-size: 1.15rem; margin: 1.6rem 0 0.5rem; }
+main { padding: 0 16px; }
+.card { max-width: 720px; margin: 0 auto; }
+.wide { max-width: 1040px; margin: 0 auto; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.muted, .crumbs, .since, .src, .asof { color: var(--muted); }
+.crumbs { font-size: 0.9rem; margin: 1rem 0 0; }
+
+.top {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  padding: 10px 16px; border-bottom: 1px solid var(--line);
+}
+.logo { font-weight: 700; text-decoration: none; color: var(--fg); }
+.search { position: relative; flex: 1 1 260px; max-width: 520px; margin: 0; }
+.search input {
+  width: 100%; padding: 8px 10px; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.results {
+  position: absolute; z-index: 10; left: 0; right: 0; margin: 4px 0 0; padding: 4px 0; list-style: none;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgb(0 0 0 / 0.12);
+}
+.results li { padding: 6px 10px; cursor: pointer; }
+.results li[aria-selected="true"], .results li:hover { background: var(--chip); }
+.results .type { font-size: 0.8rem; color: var(--muted); margin-right: 6px; }
+.results .sub { display: block; font-size: 0.85rem; color: var(--muted); }
+.hint { font-size: 0.85rem; margin: 4px 0 0; }
+
+.answer { font-size: 1.15rem; margin: 0.4rem 0; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 0 0 1rem; font-size: 0.9rem; }
+.tag { background: var(--chip); border-radius: 4px; padding: 1px 8px; }
+.stale { color: var(--stale); }
+
+.chain { list-style: none; margin: 1rem 0; padding: 0; }
+.step { position: relative; padding: 0 0 14px 22px; border-left: 2px solid var(--line); margin-left: 6px; }
+.step::before {
+  content: ""; position: absolute; left: -7px; top: 6px; width: 12px; height: 12px;
+  border-radius: 50%; background: var(--bg); border: 2px solid var(--accent);
+}
+.step:last-child { border-left-color: transparent; }
+.step .kind { display: block; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.step .who { font-weight: 600; }
+.step .src, .step .since { display: block; font-size: 0.85rem; }
+.step-end .who { font-weight: 400; }
+.dashed { border-left-style: dashed; }
+li.dashed { border: 1px dashed var(--unconfirmed); border-radius: 6px; padding: 6px 10px; margin: 0 0 6px; list-style: none; }
+.unconfirmed ul { padding: 0; }
+.share { font-weight: 400; color: var(--muted); }
+.note { font-weight: 400; color: var(--muted); font-size: 0.9rem; }
+
+.badge { display: inline-block; font-size: 0.75rem; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; }
+.lvl-registry { color: var(--registry); }
+.lvl-company_report { color: var(--report); }
+.lvl-press { color: var(--press); }
+.lvl-unconfirmed { color: var(--unconfirmed); border-style: dashed; }
+
+.plain { list-style: none; padding: 0; }
+.plain li { margin: 0 0 6px; }
+.plain .sub { margin: 4px 0 0 16px; }
+.tree, .tree ul { list-style: none; padding-left: 16px; border-left: 1px solid var(--line); }
+.details { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+.details dt { color: var(--muted); }
+.details dd { margin: 0; }
+.groups { width: 100%; border-collapse: collapse; }
+.groups th, .groups td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.empty { color: var(--muted); }
+.report { margin-top: 2rem; }
+.foot { margin: 3rem 0 0; padding: 16px; border-top: 1px solid var(--line); font-size: 0.85rem; }
+.foot p { max-width: 1040px; margin: 0 auto 6px; }
+@media (max-width: 600px) {
+  h1 { font-size: 1.35rem; }
+  .groups thead { display: none; }
+  .groups td { display: block; border: 0; padding: 2px 0; }
+  .groups tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .groups td:nth-child(2) { color: var(--muted); }
+  .groups td:nth-child(2)::before { content: "Брендов: "; }
+}

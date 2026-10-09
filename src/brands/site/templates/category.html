@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, links %}
+{% block main %}
+<article class="wide">
+  {% if parent %}<p class="crumbs">{{ link(parent) }}</p>{% endif %}
+  <h1>{{ title }}</h1>
+  {% if concentration %}<p class="answer">{{ concentration }}.</p>{% endif %}
+  {% if children %}
+  <p>Подкатегории: {{ links(children) }}</p>
+  {% endif %}
+  {% if groups %}
+  <table class="groups">
+    <thead><tr><th>Группа</th><th>Брендов</th><th>Бренды</th></tr></thead>
+    <tbody>
+      {% for g in groups %}
+      <tr><td>{{ link(g.group) }}</td><td>{{ g.count }}</td><td>{{ links(g.brands) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if unknown %}
+  <section>
+    <h2>Владелец не установлен</h2>
+    <p>{{ links(unknown) }}</p>
+  </section>
+  {% endif %}
+</article>
+{% endblock %}

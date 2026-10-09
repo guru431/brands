@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, links, step %}
+{% block main %}
+<article class="card">
+  {% if categories %}
+  <p class="crumbs">{{ links(categories) }}</p>
+  {% endif %}
+  <h1>{{ title }}</h1>
+  <p class="answer">
+    {% if answer.owners %}
+    Верхний владелец:
+    {% for o in answer.owners %}{{ link(o) }}{% if o.country %} ({{ o.country }}){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.
+    {% else %}
+    Владелец не установлен.
+    {% endif %}
+  </p>
+  <p class="tags">
+    {% if answer.as_of %}<span class="asof">По данным на {{ answer.as_of }}</span>{% endif %}
+    {% if answer.stale %}<span class="tag stale">устарело</span>{% endif %}
+    {% if answer.by_maker %}<span class="tag">по производителю</span>{% endif %}
+    {% if answer.joint %}<span class="tag">совместное владение</span>{% endif %}
+    {% if private_label %}<span class="tag">собственная марка сети: {{ private_label|join(", ") }}</span>{% endif %}
+  </p>
+
+  {% for chain in chains %}
+  <ol class="chain">
+    {% for s in chain.steps %}{{ step(s) }}{% endfor %}
+  </ol>
+  {% if chain.joint %}
+  <p class="joint">Совместное владение: {% for o in chain.joint %}{{ link(o) }}{% if o.share %} {{ o.share }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+  {% endif %}
+  {% else %}
+  <p class="empty">Цепочка владения пока не построена.</p>
+  {% endfor %}
+
+  {% if unconfirmed %}
+  <section class="unconfirmed">
+    <h2>Не подтверждено</h2>
+    <ul>
+      {% for u in unconfirmed %}
+      <li class="dashed">{% if u.what_url %}<a href="{{ u.what_url }}"{% if not u.what_url.startswith('/') %} rel="nofollow noopener"{% endif %}>{{ u.what }}</a>{% else %}{{ u.what }}{% endif %} — {{ u.relation }}:
+        {% if u.who_url %}<a href="{{ u.who_url }}">{{ u.who }}</a>{% else %}{{ u.who }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if makers %}
+  <p>Производит: {{ links(makers) }}</p>
+  {% endif %}
+
+  {% for block in same_owner %}
+  <section>
+    <h2>Ещё у владельца {{ link(block.group) }}</h2>
+    <p>{{ links(block.brands) }}{% if block.total > block.brands|length + 1 %} · <a href="{{ block.group.url }}">все {{ block.total }}</a>{% endif %}</p>
+  </section>
+  {% endfor %}
+
+  {% for block in competitors %}
+  <section>
+    <h2>Конкуренты в категории {{ link(block.category) }}</h2>
+    <ul class="plain">
+      {% for g in block.groups %}
+      <li>{{ link(g.group) }}: {{ links(g.brands) }}{% if g.total > g.brands|length %} и ещё {{ g.total - g.brands|length }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+
+  {% if history %}
+  <section>
+    <h2>История смен владельца</h2>
+    <ul class="plain">
+      {% for h in history %}
+      <li>{{ h.date }}: {% if h.after %}{{ links(h.after) }}{% else %}не установлен{% endif %}{% if h.before %} (до этого — {{ links(h.before) }}){% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if site.contact_email %}
+  <p class="report"><a href="/about/#errors">Сообщить об ошибке</a></p>
+  {% endif %}
+</article>
+{% endblock %}

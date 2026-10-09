@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block main %}
+<article class="card">
+  <h1>{{ title }}</h1>
+  <p>Все данные сайта открыты по лицензии <a href="https://creativecommons.org/licenses/by/4.0/deed.ru"
+     rel="noopener">Creative Commons Attribution 4.0 (CC BY 4.0)</a>. При использовании укажите источник:
+     «Кто владеет», ktovladeet.ru.</p>
+  <ul>
+    {% for name in files %}
+    <li><a href="/data/{{ name }}">{{ name }}</a></li>
+    {% endfor %}
+  </ul>
+  <h2>Источники данных</h2>
+  <ul>
+    {% for a in attribution %}<li>{{ a }}</li>{% endfor %}
+  </ul>
+</article>
+{% endblock %}
