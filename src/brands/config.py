@@ -49,9 +49,6 @@ class Settings:
     retailer_inns: dict[str, tuple[str, ...]]
     retailer_names: dict[str, str]
     company_domains: frozenset[str]
-    tavily_depth: str
-    tavily_max_results: int
-    tm_domains: tuple[str, ...]
     host_intervals: dict[str, float]
     breaker_ratio: float
     breaker_min_brands: int
@@ -60,7 +57,6 @@ class Settings:
     llm_min_confidence: float
     stale_days: int
     gaps_max_orgs: int
-    trademarks_max_brands: int
     trademark_web_confirm: bool
     site: SiteSettings
 
@@ -95,9 +91,6 @@ def load(path: Path | None = None) -> Settings:
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
         company_domains=frozenset(data.get("company_domains", {}).get("domains", [])),
-        tavily_depth=data["tavily"]["depth"],
-        tavily_max_results=int(data["tavily"]["max_results"]),
-        tm_domains=tuple(data["tavily"].get("tm_domains", [])),
         host_intervals={k: float(v) for k, v in data["intervals"].items()},
         breaker_ratio=float(rules["breaker_ratio"]),
         breaker_min_brands=int(rules["breaker_min_brands"]),
@@ -106,7 +99,6 @@ def load(path: Path | None = None) -> Settings:
         llm_min_confidence=float(rules["llm_min_confidence"]),
         stale_days=int(rules["stale_days"]),
         gaps_max_orgs=int(rules["gaps_max_orgs"]),
-        trademarks_max_brands=int(rules["trademarks_max_brands"]),
         trademark_web_confirm=bool(rules["trademark_web_confirm"]),
         site=SiteSettings(
             base_url=site["base_url"].rstrip("/"),

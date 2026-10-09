@@ -53,15 +53,6 @@ class Ctx:
         return self.get("llm", lambda: from_env(self.http))
 
     @property
-    def tavily(self):
-        from brands.config import secret
-        from brands.sources.tavily import Tavily
-
-        s = self.settings
-        return self.get("tavily", lambda: Tavily(self.http, secret("TAVILY_KEY"), depth=s.tavily_depth,
-                                                 max_results=s.tavily_max_results))
-
-    @property
     def egrul(self):
         from brands.sources.egrul import Egrul
 
@@ -232,13 +223,6 @@ def step_foreign(ctx: Ctx) -> dict:
     return foreign.run(ctx.con, ctx.gleif, ctx.settings)
 
 
-@step("trademarks", "найти номера знаков брендов в интернете и сверить с реестром Роспатента")
-def step_trademarks(ctx: Ctx) -> dict:
-    from brands.steps import trademarks
-
-    return trademarks.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings)
-
-
 @step("gaps", "дополнить оборванные цепочки владельцами со страниц из config/owner-pages.toml")
 def step_gaps(ctx: Ctx) -> dict:
     from brands import owner_pages
@@ -315,8 +299,7 @@ def step_recheck(ctx: Ctx) -> dict:
 
 
 CYCLES = {
-    "nightly": ("reports", "recheck", "manufacturers", "owners", "foreign", "trademarks", "resolve", "export", "site",
-                "publish"),
+    "nightly": ("reports", "recheck", "manufacturers", "owners", "foreign", "resolve", "export", "site", "publish"),
     "weekly": ("gaps", "linkcheck"),
     "monthly": ("rospatent", "shelf"),
 }

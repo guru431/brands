@@ -1,4 +1,4 @@
-"""Клиент шлюза LiteLLM (роль bulk) и три LLM-задачи. Ответ — строгий JSON; невалидный ответ = отказ."""
+"""Клиент шлюза LiteLLM (роль bulk) и две LLM-задачи. Ответ — строгий JSON; невалидный ответ = отказ."""
 from __future__ import annotations
 
 import json
@@ -17,14 +17,6 @@ CHOOSE_SYSTEM = (
     "Ты сопоставляешь название компании с записями ЕГРЮЛ. Выбирай только из перечисленных кандидатов. "
     "Если ни один не подходит уверенно — верни null. Ответ — только JSON вида "
     '{"index": <номер кандидата или null>, "confidence": <число от 0 до 1>, "reason": "<коротко>"}.'
-)
-TM_SYSTEM = (
-    "Ты извлекаешь из текста сведения о товарных знаках, зарегистрированных в России. Нужны только знаки, "
-    "словесное обозначение которых совпадает с названием бренда пользователя (регистр, кавычки, кириллица или "
-    "латиница не важны). Для каждого знака: номер государственной регистрации Роспатента (только цифры), "
-    "словесное обозначение, наименование правообладателя, ИНН правообладателя (если он есть в тексте) и "
-    "дословная цитата из текста, где есть номер знака. Ничего не додумывай. Ответ — только JSON вида "
-    '{"marks": [{"reg_no": "", "word": "", "holder_name": "", "holder_inn": null, "quote": ""}]}.'
 )
 EXTRACT_SYSTEM = (
     "Ты извлекаешь из текста факты о владении компанией-субъектом, указанной пользователем. Нужны только "
@@ -116,33 +108,6 @@ def choose_candidate(llm, *, query: str, context: str, candidates: list[str]) ->
     if not _is_number(confidence) or not 0 <= confidence <= 1:
         raise LlmBadOutput(f"уверенность вне 0..1: {confidence!r}")
     return index, float(confidence)
-
-
-@dataclass(frozen=True)
-class ExtractedMark:
-    reg_no: str
-    word: str
-    holder_name: str
-    holder_inn: str | None
-    quote: str
-
-
-def extract_trademarks(llm, *, brand: str, text: str) -> list[ExtractedMark]:
-    obj = llm.ask_json(system=TM_SYSTEM, user=f"Бренд: {brand}\n\nТекст:\n{text[:MAX_TEXT]}")
-    raw = obj.get("marks")
-    if not isinstance(raw, list):
-        raise LlmBadOutput("в ответе нет списка marks")
-    out = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        reg_no = re.sub(r"\D", "", str(item.get("reg_no") or ""))
-        word, quote = _str(item.get("word")), _str(item.get("quote"))
-        inn = re.sub(r"\D", "", str(item.get("holder_inn") or ""))
-        if reg_no and word and quote:
-            out.append(ExtractedMark(reg_no, word, _str(item.get("holder_name")), inn if len(inn) == 10 else None,
-                                     quote))
-    return out
 
 
 @dataclass(frozen=True)

@@ -8,8 +8,7 @@ from urllib.parse import urlsplit
 from brands import clock, notify, owner_pages, resolve, store
 from brands.db import tx
 from brands.http import FetchError, RobotsDenied
-from brands.llm import LlmError, extract_ownership, extract_trademarks
-from brands.marks import validate
+from brands.llm import LlmError, extract_ownership
 from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.steps import foreign, gaps, owners, reports, shelf
@@ -125,20 +124,6 @@ def _press(con, claim, ctx):
     return REFUTED, "страница больше этого не подтверждает"
 
 
-def _trademark_page(con, claim, ctx):
-    text = _page_text(claim, con, ctx)
-    brand = con.execute("SELECT name FROM brand WHERE id = ?", (claim["subject"].split(":", 1)[1],)).fetchone()
-    if text is None or brand is None:
-        return UNAVAILABLE, "страница не получена"
-    try:
-        marks = extract_trademarks(ctx.llm, brand=brand["name"], text=text)
-    except LlmError as exc:
-        return UNAVAILABLE, f"LLM: {exc}"
-    if any(m.reg_no == claim["object"][3:] and validate(con, brand["name"], m, text) for m in marks):
-        return CONFIRMED, "страница по-прежнему называет этот знак"
-    return REFUTED, "страница больше не называет этот знак"
-
-
 def check_claim(con: sqlite3.Connection, claim: dict, ctx) -> tuple[str, str]:
     relation, kind, publisher = claim["relation"], claim["source_kind"], claim["publisher"]
     if kind == "registry" and publisher == "egrul":
@@ -149,8 +134,6 @@ def check_claim(con: sqlite3.Connection, claim: dict, ctx) -> tuple[str, str]:
         return _rospatent(con, claim, ctx)
     if kind == "retailer" and relation == "manufacturer":
         return _retailer(con, claim, ctx)
-    if relation == "uses_trademark":
-        return _trademark_page(con, claim, ctx)
     if relation in ("owner", "chain_end") and kind in ("press", "company_report"):
         return _press(con, claim, ctx)
     return UNAVAILABLE, "для такого источника перепроверка не предусмотрена"
