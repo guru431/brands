@@ -6,9 +6,14 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from brands.persons import is_individual
+
 BASE = "https://magnit.ru"
 _PRODUCT_RE = re.compile(r'href="(/product/\d+-[^"?#]+)')
 _LDJSON_RE = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
+# Поля Product, которые читает parse_product; отзывы (review — с именами авторов), цены и остальное не хранятся.
+_KEEP = ("@context", "@type", "@id", "name", "sku", "url", "brand", "manufacturer")
+INDIVIDUAL = "индивидуальный предприниматель"
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,19 @@ def _name(value) -> str | None:
     if isinstance(value, dict):
         value = value.get("name")
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def product_only(body: bytes) -> bytes:
+    """Карточка товара → только JSON-LD Product с полями из _KEEP, в той же разметке (parse_product разбирает её
+    как прежде). Отзывы и вся остальная страница в кеш и в source не попадают, ФИО предпринимателя-производителя
+    заменяется подписью. Повторное применение ничего не меняет; нет Product — пустое тело."""
+    for product in _ld_products(body.decode("utf-8", errors="replace")):
+        kept = {k: product[k] for k in _KEEP if k in product}
+        if is_individual(_name(kept.get("manufacturer"))):
+            kept["manufacturer"] = INDIVIDUAL
+        data = json.dumps(kept, ensure_ascii=False).replace("</", "<\\/")
+        return f'<script type="application/ld+json">{data}</script>'.encode("utf-8")
+    return b""
 
 
 def parse_product(html: str) -> ShelfProduct | None:

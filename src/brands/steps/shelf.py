@@ -59,10 +59,11 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
 
 def read_product(con, http, settings, shop: str, path: str, category_id: str, counts: dict, *,
                  max_age_days: float = 25) -> None:
-    """Карточка товара → бренд, производитель, строка shelf_item; max_age_days=0 — без кеша (перепроверка)."""
+    """Карточка товара → бренд, производитель, строка shelf_item; max_age_days=0 — без кеша (перепроверка).
+    От карточки остаётся только JSON-LD Product (magnit.product_only): отзывы с именами авторов не хранятся."""
     try:
         fetched = http.get(magnit.product_url(path, shop=shop, shop_type=settings.magnit_shop_type),
-                           max_age_days=max_age_days)
+                           max_age_days=max_age_days, keep=magnit.product_only)
     except FetchError:
         counts["skipped"] += 1
         return

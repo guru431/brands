@@ -9,7 +9,7 @@ import ssl
 import time
 import urllib.robotparser
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -112,17 +112,19 @@ class Http:
         self._client.close()
 
     def get(self, url: str, *, params: dict | None = None, max_age_days: float | None = None, robots: bool = True,
-            headers: dict | None = None) -> Fetched:
+            headers: dict | None = None, keep: Callable[[bytes], bytes] | None = None) -> Fetched:
+        """keep — что оставить от тела: применяется до записи в кеш и к телу из кеша (в том числе записанному до
+        фильтра), так что свежий и закешированный ответы одинаковы — и их sha256 в source тоже."""
         full = str(httpx.URL(url, params=params)) if params else url
         if max_age_days is not None:
             cached = self._cache_read(full, max_age_days)
             if cached:
-                return cached
+                return replace(cached, content=keep(cached.content)) if keep else cached
         if robots and not self._allowed(full):
             raise RobotsDenied(f"robots.txt запрещает {full}")
         resp = self._request("GET", full, headers=headers)
-        fetched = Fetched(full, resp.status_code, resp.content, resp.headers.get("content-type", ""),
-                          clock.now_iso(), False)
+        fetched = Fetched(full, resp.status_code, keep(resp.content) if keep else resp.content,
+                          resp.headers.get("content-type", ""), clock.now_iso(), False)
         if max_age_days is not None and resp.status_code == 200:
             self._cache_write(fetched)
         return fetched

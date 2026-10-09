@@ -148,6 +148,46 @@ def cmd_egrul_search(ctx: Ctx, args) -> int:
     return 0
 
 
+@command("scrub-cache", "одноразово: оставить в кеше карточек magnit.ru только поля товара, проверить кеш на утечки")
+def cmd_scrub_cache(ctx: Ctx, args) -> int:
+    """Карточки, закешированные до фильтра magnit.product_only, хранят отзывы с именами авторов: тело переписывается
+    тем же фильтром (повторный запуск ничего не меняет). Затем find_leaks по всем телам кеша; найдено — код 1, в
+    вывод идут адреса, но не сами числа."""
+    import json
+
+    from brands.persons import find_leaks
+    from brands.sources import magnit
+
+    counts = {"files": 0, "cards": 0, "rewritten": 0}
+    size = {"before": 0, "after": 0}
+    leaky: list[str] = []
+    for meta_path in sorted((ctx.settings.cache_dir / "http").rglob("*.json")):
+        body_path = meta_path.with_suffix(".body")
+        if not body_path.is_file():
+            continue
+        counts["files"] += 1
+        url = json.loads(meta_path.read_text(encoding="utf-8"))["url"]
+        body = body_path.read_bytes()
+        size["before"] += len(body)
+        if url.startswith(magnit.BASE + "/product/"):
+            counts["cards"] += 1
+            clean = magnit.product_only(body)
+            if clean != body:
+                tmp = body_path.with_name(body_path.name + ".part")
+                tmp.write_bytes(clean)
+                tmp.replace(body_path)
+                counts["rewritten"] += 1
+                body = clean
+        size["after"] += len(body)
+        if find_leaks([body.decode("utf-8", errors="replace")]):
+            leaky.append(url)
+    print(" ".join(f"{k}={v}" for k, v in counts.items())
+          + f" mb_before={size['before'] / 2**20:.1f} mb_after={size['after'] / 2**20:.1f} leaks={len(leaky)}")
+    for url in leaky[:20]:
+        print(f"leak: {url}")
+    return 1 if leaky else 0
+
+
 def run_step(ctx: Ctx, name: str, fn: Callable[[], dict]) -> int:
     """Запускает шаг с записью в журнал step_run. Ключ stopped в итогах → статус partial."""
     import json
