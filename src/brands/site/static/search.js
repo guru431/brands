@@ -1,0 +1,96 @@
+/* Поиск «Кто владеет»: индекс /search.json и MiniSearch грузятся при первом фокусе в поле. Без innerHTML. */
+(function () {
+  "use strict";
+  var input = document.getElementById("q");
+  var list = document.getElementById("q-results");
+  if (!input || !list) return;
+  var TYPES = { b: "Бренд", g: "Группа", o: "Компания" };
+  var ORDER = { b: 0, g: 1, o: 2 };
+  var engine = null, loading = null, items = [], active = -1;
+
+  function norm(term) {
+    term = term.toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’‘\-]/g, "");
+    return term || null;
+  }
+  function digits(term) { return /^\d+$/.test(term); }
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement("script");
+      s.src = src; s.onload = resolve; s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+  function load() {
+    if (loading) return loading;
+    loading = Promise.all([
+      loadScript("/static/vendor/minisearch-7.1.2.js"),
+      fetch("/search.json", { credentials: "same-origin" }).then(function (r) { return r.json(); })
+    ]).then(function (res) {
+      engine = new MiniSearch({
+        fields: ["n", "a", "i"], storeFields: ["t", "n", "u", "s"], processTerm: norm,
+        searchOptions: {
+          processTerm: norm, boost: { n: 2 },
+          prefix: function (term) { return !digits(term); },
+          fuzzy: function (term) { return digits(term) ? false : 0.2; }
+        }
+      });
+      engine.addAll(res[1]);
+      return engine;
+    });
+    return loading;
+  }
+
+  function select(i) {
+    active = i;
+    for (var k = 0; k < list.children.length; k++) {
+      list.children[k].setAttribute("aria-selected", k === i ? "true" : "false");
+    }
+    if (i >= 0) input.setAttribute("aria-activedescendant", "q-opt-" + i);
+    else input.removeAttribute("aria-activedescendant");
+  }
+  function render(results) {
+    items = results;
+    list.textContent = "";
+    results.forEach(function (r, i) {
+      var li = document.createElement("li");
+      li.id = "q-opt-" + i;
+      li.setAttribute("role", "option");
+      var type = document.createElement("span");
+      type.className = "type"; type.textContent = TYPES[r.t] || "";
+      var name = document.createElement("span");
+      name.textContent = r.n;
+      li.appendChild(type); li.appendChild(name);
+      if (r.s) {
+        var sub = document.createElement("span");
+        sub.className = "sub"; sub.textContent = r.s;
+        li.appendChild(sub);
+      }
+      li.addEventListener("mousedown", function (ev) { ev.preventDefault(); go(i); });
+      list.appendChild(li);
+    });
+    list.hidden = results.length === 0;
+    input.setAttribute("aria-expanded", results.length ? "true" : "false");
+    select(results.length ? 0 : -1);
+  }
+  function go(i) { if (items[i]) window.location.href = items[i].u; }
+  function search() {
+    var q = input.value.trim();
+    if (q.length < 2) { render([]); return; }
+    load().then(function () {
+      var found = engine.search(q).slice(0, 10);
+      found.sort(function (a, b) { return ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
+      render(found);
+    });
+  }
+
+  input.addEventListener("focus", load);
+  input.addEventListener("input", search);
+  input.addEventListener("keydown", function (ev) {
+    if (ev.key === "ArrowDown" && items.length) { ev.preventDefault(); select((active + 1) % items.length); }
+    else if (ev.key === "ArrowUp" && items.length) { ev.preventDefault(); select((active - 1 + items.length) % items.length); }
+    else if (ev.key === "Escape") { render([]); }
+  });
+  input.form.addEventListener("submit", function (ev) { ev.preventDefault(); go(active >= 0 ? active : 0); });
+  input.addEventListener("blur", function () { setTimeout(function () { list.hidden = true; }, 150); });
+})();

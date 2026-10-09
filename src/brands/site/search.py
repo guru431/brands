@@ -1,0 +1,29 @@
+"""Индекс поиска /search.json: бренды, юрлица и группы с написаниями латиницей и кириллицей."""
+from __future__ import annotations
+
+from brands.site import text
+from brands.site.data import Data
+
+
+def _variants(*names: str | None) -> str:
+    return " ".join(dict.fromkeys(v for n in names if n for v in text.search_variants(n)))
+
+
+def search_index(d: Data) -> list[dict]:
+    """Запись: id, t — тип (b — бренд, o — юрлицо, g — группа), n — название, a — другие написания, i — ИНН,
+    u — адрес, s — подпись (категории бренда, страна юрлица, число брендов группы)."""
+    docs = []
+    for b in sorted(d.brands.values(), key=lambda b: b["id"]):
+        docs.append({"id": f"b:{b['id']}", "t": "b", "n": b["name"], "a": _variants(b["name"], *b["aliases"]),
+                     "i": "", "u": d.brand_url(b["id"]),
+                     "s": ", ".join(d.categories[c]["name"] for c in b["categories"] if c in d.categories)})
+    for ref in sorted(d.orgs):
+        org = d.orgs[ref]
+        variants = _variants(org["name"], org["name_en"])
+        docs.append({"id": f"o:{org['slug']}", "t": "o", "n": org["name"], "a": variants, "i": org["inn"] or "",
+                     "u": d.org_url(ref), "s": text.country_name(org["country"])})
+        if ref in d.groups:
+            docs.append({"id": f"g:{org['slug']}", "t": "g", "n": org["name"], "a": variants, "i": "",
+                         "u": d.group_url(ref),
+                         "s": text.plural(len(d.groups[ref]["brands"]), ("бренд", "бренда", "брендов"))})
+    return docs
