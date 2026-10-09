@@ -1,0 +1,386 @@
+"""ЕГРЮЛ ФНС (egrul.nalog.ru): поиск юрлица и выписка PDF → CompanyCard. Бесплатно, без ключа и регистрации.
+
+В поисковом ответе и в выписке есть ФИО и ИНН руководителя и участников-физлиц. Поэтому запросы идут мимо дискового
+кеша `Http` (без max_age_days), PDF разбирается в памяти, а сохраняется только копия по разрешающему списку полей:
+физлица в ней — число и суммарная доля. Капчу (`captchaRequired`) не решаем: EgrulLimit останавливает шаг.
+"""
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import io
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from brands.http import FetchError, Http
+
+BASE = "https://egrul.nalog.ru"
+STATUS_POLLS = 10
+MAX_PAGES = 40
+# После основного вида деятельности нужного уже нет (участники, держатель реестра и прекращение стоят раньше):
+# у АО «Тандер» в выписке 4381 страница истории, читать её целиком — 40 с на одно юрлицо.
+_ENOUGH = ("Сведения о дополнительных видах деятельности", "Сведения о лицензиях", "Сведения о филиалах",
+           "Сведения о записях, внесенных")
+
+
+class EgrulError(RuntimeError):
+    pass
+
+
+class EgrulLimit(EgrulError):
+    """egrul.nalog.ru просит капчу или исчерпан лимит запросов за запуск — шаг останавливается до следующей ночи."""
+
+
+@dataclass(frozen=True)
+class FounderRu:
+    inn: str
+    ogrn: str | None
+    name: str
+    share: float | None
+    since: str | None
+    restricted: bool
+
+
+@dataclass(frozen=True)
+class FounderForeign:
+    name: str
+    country_raw: str | None
+    reg_no: str | None
+    share: float | None
+    since: str | None
+    restricted: bool
+
+
+@dataclass(frozen=True)
+class OrgCandidate:
+    inn: str
+    ogrn: str | None
+    name_short: str
+    name_full: str
+    okved: str | None
+    region: str | None
+    active: bool
+
+
+@dataclass(frozen=True)
+class CompanyCard:
+    inn: str
+    ogrn: str | None
+    name: str
+    opf_code: str | None
+    okved: str | None
+    website: str | None
+    liquidated: bool
+    restricted: bool
+    founders_ru: tuple[FounderRu, ...]
+    founders_foreign: tuple[FounderForeign, ...]
+    persons_count: int
+    persons_share: float | None
+    state_share: float | None
+    has_state: bool
+    funds_count: int
+    register_holder: bool
+    trademarks: tuple[str, ...]
+
+
+# --- разбор текста выписки ---------------------------------------------------------------------------------------
+
+# Колонтитул страницы вклинивается в любое место текста, в том числе внутрь блока участника.
+_FOOTER = re.compile(r"Страница \d+ из \s*\nВыписка из ЕГРЮЛ\n\d\d\.\d\d\.\d{4} \d\d:\d\d(?: ОГРН \d+)?\n\d+\n")
+_FIELD = re.compile(r"^(\d+) (.*)$")
+_DATE = re.compile(r"(\d\d)\.(\d\d)\.(\d{4})")
+_PARTICIPANTS = "Сведения об участниках / учредителях юридического лица"
+# Разделы, которыми кончается раздел участников. Любой другой заголовок внутри него — подраздел блока участника
+# (орган власти от имени РФ, залогодержатель, управляющая компания): его ОГРН, ИНН и наименование — не участника.
+_AFTER_PARTICIPANTS = ("Сведения об учете в налоговом органе", "Сведения о регистрации в качестве страхователя",
+                       "Сведения о видах экономической деятельности", "Сведения о держателе реестра",
+                       "Сведения о лицензиях", "Сведения о филиалах", "Сведения о записях",
+                       "Сведения о правопредшественнике", "Сведения о правопреемнике",
+                       "Сведения о доле в уставном капитале")
+_BLOCK = "ГРН и дата внесения в ЕГРЮЛ сведений о данном лице"
+_ROLE = "Участник / учредитель"  # государство: «Участник / учредитель Российская Федерация»
+_SHARE_LABELS = ("Размер доли", "Номинальная стоимость доли")
+_OPF = (("ПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО", "12247"), ("НЕПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО", "12267"),
+        ("АКЦИОНЕРНОЕ ОБЩЕСТВО", "12267"), ("ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ", "12300"))
+
+
+@dataclass
+class _Event:
+    kind: str  # "hdr" — заголовок раздела, "fld" — нумерованный показатель (подпись и значение одной строкой)
+    text: str
+
+
+def _events(text: str) -> list[_Event]:
+    lines = [line.strip() for line in _FOOTER.sub("", text).splitlines()]
+    if "1 2 3" in lines:  # шапка таблицы «№ п/п | показатель | значение»: до неё показателей нет
+        lines = lines[lines.index("1 2 3") + 1:]
+    events: list[_Event] = []
+    number = 0
+    for line in lines:
+        if not line or re.fullmatch(r"\d{1,3}", line):  # порядковый номер участника или органа в списке
+            continue
+        m = _FIELD.match(line)
+        if m and int(m.group(1)) == number + 1:  # показатели пронумерованы подряд — по номеру их и различаем
+            number += 1
+            events.append(_Event("fld", m.group(2)))
+        elif line.startswith("Сведения ") and number:
+            events.append(_Event("hdr", line))
+        elif events:
+            events[-1].text += " " + line
+    return events
+
+
+def _after(text: str, label: str) -> str | None:
+    return text[len(label):].strip() if text.startswith(label) else None
+
+
+def _first(fields: list[str], label: str) -> str | None:
+    return next((value for text in fields if (value := _after(text, label)) is not None), None)
+
+
+def _digits(value: str | None) -> str | None:
+    return re.sub(r"\D", "", value or "") or None
+
+
+def _iso(text: str | None) -> str | None:
+    dates = _DATE.findall(text or "")
+    if not dates:
+        return None
+    day, month, year = dates[-1]
+    return dt.date(int(year), int(month), int(day)).isoformat()
+
+
+def _number(value: str | None) -> float | None:
+    m = re.match(r"\s*(\d+(?:[.,]\d+)?)", value or "")
+    return float(m.group(1).replace(",", ".")) if m else None
+
+
+def _fraction(value: str | None) -> float | None:
+    m = re.search(r"(\d+)\s*/\s*(\d+)", value or "")
+    return round(int(m.group(1)) / int(m.group(2)) * 100, 4) if m and int(m.group(2)) else None
+
+
+def _share(fields: list[str]) -> float | None:
+    """Доля в процентах: проценты, десятичная или простая дробь. Из номинала и уставного капитала не считается: их
+    вносят разные записи, и они расходятся (у ФГУП «Росморпорт» номинал доли РФ — 53% нынешнего уставного фонда)."""
+    if (n := _number(_first(fields, "Размер доли (в процентах)"))) is not None:
+        return round(n, 4)
+    if (n := _number(_first(fields, "Размер доли (в десятичных дробях)"))) is not None:
+        return round(n * 100, 4)
+    for label in ("Размер доли (в простых дробях)", "Номинальная стоимость доли (в рублях)"):
+        if (n := _fraction(_first(fields, label))) is not None:  # дробь бывает и в строке номинала: «7969347 100/100»
+            return n
+    return None
+
+
+def _restricted(text: str) -> bool:
+    return bool(re.search(r"доступ[^.]{0,40}ограничен", text.lower()))
+
+
+def _total(shares: list[float | None]) -> float | None:
+    if not shares or any(s is None for s in shares):
+        return None
+    return round(sum(shares), 4)
+
+
+def _blocks(events: list[_Event]) -> tuple[list[list[str]], bool]:
+    """Блоки участников и признак «доступ к сведениям ограничен».
+
+    Блок начинается с «Участник / учредитель …» (государство) или с «ГРН … сведений о данном лице». После подзаголовка
+    внутри раздела поля текущего участника (обременение, залогодержатель) пропускаются, а новые блоки — органы власти,
+    залогодержатели, управляющие компании — участниками не считаются, если в них нет доли: у участника доля есть всегда.
+    """
+    blocks: list[tuple[bool, list[str]]] = []
+    inside = sub = restricted = False
+    for e in events:
+        if e.kind == "hdr":
+            if e.text.startswith(_PARTICIPANTS):
+                inside = True
+                restricted |= _restricted(e.text)
+            elif inside and e.text.startswith(_AFTER_PARTICIPANTS):
+                inside = False
+            elif inside:
+                sub = True
+            continue
+        if not inside:
+            continue
+        restricted |= _restricted(e.text)
+        only_role = bool(blocks) and len(blocks[-1][1]) == 1 and blocks[-1][1][0].startswith(_ROLE)
+        if e.text.startswith(_ROLE) or (e.text.startswith(_BLOCK) and not only_role):
+            blocks.append((sub, []))
+        elif sub and blocks and not blocks[-1][0]:
+            continue
+        if blocks:
+            blocks[-1][1].append(e.text)
+    return [b for s, b in blocks if not s or any(t.startswith(_SHARE_LABELS) for t in b)], restricted
+
+
+def parse_extract(text: str, inn: str) -> CompanyCard:
+    """Текст выписки (pypdf) → карточка юрлица. Физлица — только число и суммарная доля."""
+    events = _events(text)
+    fields = [e.text for e in events if e.kind == "fld"]
+    heads = [e.text for e in events if e.kind == "hdr"]
+    header = text[:2000]
+    m = re.search(r"^ИНН ([\d ]+)$", header, re.M)
+    found_inn = _digits(m.group(1)) if m else _digits(_first(fields, "ИНН юридического лица"))
+    if found_inn and found_inn != inn:
+        raise EgrulError(f"выписка о другом юрлице: ИНН {found_inn} вместо {inn}")
+    full = _first(fields, "Полное наименование на русском языке")
+    if not full:
+        raise EgrulError(f"в выписке по ИНН {inn} нет наименования")
+    m = re.search(r"^ОГРН ([\d ]+)$", header, re.M)
+    ogrn = _digits(m.group(1)) if m else _digits(_first(fields, "ОГРН"))
+
+    section, okved = "", None
+    for e in events:
+        if e.kind == "hdr":
+            section = e.text
+        elif okved is None and section.startswith("Сведения об основном виде деятельности"):
+            value = _after(e.text, "Код и наименование вида деятельности")
+            code = re.match(r"\d\d(?:\.\d{1,2}){0,2}", value or "")
+            okved = code.group(0) if code else None
+
+    blocks, restricted = _blocks(events)
+    ru, foreign, persons, state, funds = [], [], [], [], 0
+    for block in blocks:
+        since, share = _iso(_first(block, _BLOCK)), _share(block)
+        if any(t.startswith(_ROLE) for t in block):
+            state.append(share)
+        elif any("паевого инвестиционного фонда" in t.lower() for t in block):
+            funds += 1
+        elif _first(block, "Страна происхождения") is not None:
+            foreign.append(FounderForeign(_first(block, "Полное наименование") or "",
+                                          _first(block, "Страна происхождения"),
+                                          _first(block, "Регистрационный номер"), share, since, False))
+        elif any(t.startswith("Фамилия") for t in block) or len(_digits(_first(block, "ИНН")) or "") == 12:
+            persons.append(share)
+        elif len(org_inn := _digits(_first(block, "ИНН")) or "") == 10:
+            ru.append(FounderRu(org_inn, _digits(_first(block, "ОГРН")),
+                                _first(block, "Полное наименование") or org_inn, share, since, False))
+    return CompanyCard(
+        inn=inn, ogrn=ogrn, name=_first(fields, "Сокращенное наименование на русском языке") or full,
+        opf_code=next((code for prefix, code in _OPF if full.startswith(prefix)), None), okved=okved, website=None,
+        liquidated=any(h.startswith("Сведения о прекращении юридического лица") for h in heads),
+        restricted=restricted, founders_ru=tuple(ru), founders_foreign=tuple(foreign),
+        persons_count=len(persons), persons_share=_total(persons), state_share=_total(state), has_state=bool(state),
+        funds_count=funds, register_holder=any(h.startswith("Сведения о держателе реестра акционеров") for h in heads),
+        trademarks=())
+
+
+def section_headers(text: str) -> list[str]:
+    """Заголовки разделов выписки — для проверки вёрстки (`egrul-card --headers`): значений показателей в них нет."""
+    return [e.text[:160] for e in _events(text) if e.kind == "hdr"]
+
+
+def card_bytes(card: CompanyCard) -> bytes:
+    """Копия источника: поля карточки и ничего больше (номера выписки нет — тогда повторная проверка без изменений
+    не заводит новый источник). Физлиц в карточке нет по построению: только число и доля."""
+    return json.dumps(dataclasses.asdict(card), ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+# --- поиск ---------------------------------------------------------------------------------------------------------
+
+_SEARCH_KEEP = ("c", "n", "i", "o", "rn", "e", "k")  # без g (руководитель — физлицо) и t (токен сессии)
+
+
+def parse_search(rows: list[dict]) -> list[OrgCandidate]:
+    out = []
+    for row in rows:
+        inn = str(row.get("i") or "")
+        if row.get("k") != "ul" or len(inn) != 10 or not inn.isdigit():
+            continue
+        out.append(OrgCandidate(inn, row.get("o") or None, row.get("c") or "", row.get("n") or "", None,
+                                row.get("rn") or None, active=not row.get("e")))
+    return out
+
+
+def search_bytes(rows: list[dict]) -> bytes:
+    return json.dumps([{k: r[k] for k in _SEARCH_KEEP if k in r} for r in rows], ensure_ascii=False,
+                      sort_keys=True).encode("utf-8")
+
+
+# --- клиент --------------------------------------------------------------------------------------------------------
+
+def pdf_text(content: bytes) -> str:
+    """Текст выписки постранично — до раздела после основного вида деятельности (не больше MAX_PAGES страниц)."""
+    from pypdf import PdfReader
+
+    try:
+        pages, parts = PdfReader(io.BytesIO(content)).pages, []
+        for page in pages[:MAX_PAGES]:
+            parts.append(page.extract_text() or "")
+            if any(mark in parts[-1] for mark in _ENOUGH):
+                break
+    except Exception as exc:  # pypdf бросает свои PdfReadError, ValueError, KeyError на испорченном файле
+        raise EgrulError(f"PDF выписки не читается: {exc}") from exc
+    return "\n".join(parts)
+
+
+class Egrul:
+    """Клиент egrul.nalog.ru. limit — сколько поисков и выписок за один запуск (бережём сервис ФНС)."""
+
+    def __init__(self, http: Http, *, limit: int = 300, pdf_to_text: Callable[[bytes], str] = pdf_text):
+        self.http, self.limit, self.pdf_to_text = http, limit, pdf_to_text
+        self.used = 0
+        self._session = False
+
+    def _json(self, fetched) -> dict:
+        if fetched.status != 200:
+            raise EgrulError(f"{fetched.url}: HTTP {fetched.status}")
+        try:
+            data = fetched.json()
+        except ValueError as exc:
+            raise EgrulError(f"{fetched.url}: ответ не JSON") from exc
+        if data.get("captchaRequired"):
+            raise EgrulLimit("egrul.nalog.ru просит капчу — шаг остановлен до следующего запуска")
+        return data
+
+    def _get(self, path: str, **params):
+        try:
+            return self.http.get(f"{BASE}/{path}", params=params or None)
+        except FetchError as exc:
+            raise EgrulError(str(exc)) from exc
+
+    def _rows(self, query: str, region: str = "") -> list[dict]:
+        if self.used >= self.limit:
+            raise EgrulLimit(f"достигнут лимит {self.limit} запросов к ЕГРЮЛ за запуск")
+        self.used += 1
+        if not self._session:  # cookie сессии; httpx.Client хранит её сам
+            self._get("index.html")
+            self._session = True
+        try:
+            posted = self.http.post_form(f"{BASE}/", {"vyp3CaptchaToken": "", "page": "", "query": query,
+                                                       "region": region, "PreventChromeAutocomplete": ""})
+        except FetchError as exc:
+            raise EgrulError(str(exc)) from exc
+        token = self._json(posted).get("t")
+        if not token:
+            raise EgrulError(f"поиск «{query}»: нет токена в ответе")
+        return self._json(self._get(f"search-result/{token}", r="1", _="1")).get("rows") or []
+
+    def search(self, query: str, *, region: str = "") -> tuple[list[OrgCandidate], bytes]:
+        rows = self._rows(query, region)
+        return parse_search(rows), search_bytes(rows)
+
+    def company(self, inn: str) -> tuple[CompanyCard, bytes]:
+        card = parse_extract(self.extract_text(inn), inn)
+        return card, card_bytes(card)
+
+    def extract_text(self, inn: str) -> str:
+        """Текст выписки (в нём есть физлица: только в память, не на диск и не в журнал)."""
+        row = next((r for r in self._rows(inn) if r.get("i") == inn and r.get("k") == "ul"), None)
+        if row is None or not row.get("t"):
+            raise EgrulError(f"ИНН {inn} не найден в ЕГРЮЛ")
+        token = row["t"]
+        self._json(self._get(f"vyp-request/{token}", r="", _="1"))
+        for _ in range(STATUS_POLLS):
+            if self._json(self._get(f"vyp-status/{token}", r="1", _="1")).get("status") == "ready":
+                break
+        else:
+            raise EgrulError(f"выписка по ИНН {inn} не готова за {STATUS_POLLS} опросов")
+        pdf = self._get(f"vyp-download/{token}")
+        if pdf.status != 200 or not pdf.content.startswith(b"%PDF"):
+            raise EgrulError(f"выписка по ИНН {inn}: HTTP {pdf.status}, не PDF")
+        return self.pdf_to_text(pdf.content)

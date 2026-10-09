@@ -128,6 +128,12 @@ class Http:
         return Fetched(url, resp.status_code, resp.content, resp.headers.get("content-type", ""), clock.now_iso(),
                        False)
 
+    def post_form(self, url: str, data: dict, *, headers: dict | None = None) -> Fetched:
+        """POST формы (application/x-www-form-urlencoded); как post_json — без кеша."""
+        resp = self._request("POST", url, data=data, headers=headers)
+        return Fetched(url, resp.status_code, resp.content, resp.headers.get("content-type", ""), clock.now_iso(),
+                       False)
+
     def download(self, url: str, dest: Path) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".part")

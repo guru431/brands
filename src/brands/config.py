@@ -53,6 +53,7 @@ class Settings:
     breaker_ratio: float
     breaker_min_brands: int
     checko_daily_limit: int
+    egrul_daily_limit: int
     llm_min_confidence: float
     stale_days: int
     gaps_max_orgs: int
@@ -96,6 +97,7 @@ def load(path: Path | None = None) -> Settings:
         breaker_ratio=float(rules["breaker_ratio"]),
         breaker_min_brands=int(rules["breaker_min_brands"]),
         checko_daily_limit=int(rules["checko_daily_limit"]),
+        egrul_daily_limit=int(rules["egrul_daily_limit"]),
         llm_min_confidence=float(rules["llm_min_confidence"]),
         stale_days=int(rules["stale_days"]),
         gaps_max_orgs=int(rules["gaps_max_orgs"]),

@@ -70,6 +70,12 @@ class Ctx:
                                                  self.settings.checko_daily_limit))
 
     @property
+    def egrul(self):
+        from brands.sources.egrul import Egrul
+
+        return self.get("egrul", lambda: Egrul(self.http, limit=self.settings.egrul_daily_limit))
+
+    @property
     def gleif(self):
         from brands.sources.gleif import Gleif
 
@@ -123,6 +129,36 @@ def cmd_check_config(ctx: Ctx, args) -> int:
     print(f"export={s.export_dir}")
     print(f"site={s.site.out_dir} public={s.site.public}")
     print(f"categories={len(s.categories)}")
+    return 0
+
+
+def _egrul_card_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("inn")
+    p.add_argument("--headers", action="store_true", help="только заголовки разделов выписки — проверка вёрстки")
+
+
+@command("egrul-card", "выписка ЕГРЮЛ по ИНН: разобранная карточка без физлиц", configure=_egrul_card_args)
+def cmd_egrul_card(ctx: Ctx, args) -> int:
+    from brands.sources import egrul
+
+    text = ctx.egrul.extract_text(args.inn)
+    if args.headers:
+        print("\n".join(egrul.section_headers(text)))
+    else:
+        print(egrul.card_bytes(egrul.parse_extract(text, args.inn)).decode("utf-8"))
+    return 0
+
+
+def _egrul_search_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("query")
+    p.add_argument("--region", default="", help="код региона egrul.nalog.ru, например 91")
+
+
+@command("egrul-search", "поиск юрлиц в ЕГРЮЛ по названию (без руководителей)", configure=_egrul_search_args)
+def cmd_egrul_search(ctx: Ctx, args) -> int:
+    candidates, _ = ctx.egrul.search(args.query, region=args.region)
+    for c in candidates:
+        print(f"{c.inn}\t{'действует' if c.active else 'прекращено'}\t{c.region or '-'}\t{c.name_short or c.name_full}")
     return 0
 
 
