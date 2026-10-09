@@ -27,6 +27,38 @@ LICENSE_TEXT = (
 )
 
 
+CHANGES_SQL = ("SELECT c.build_id AS build, substr(b.created_at, 1, 10) AS date, c.entity, c.change, c.before, "
+               "c.after FROM change_log c JOIN build b ON b.id = c.build_id AND b.status = 'ok' "
+               "WHERE c.build_id <= ? ")
+
+
+def _edge_state(raw: str | None) -> dict | None:
+    """Состояние связи из журнала: голая строка уровня (связь добавлена или снята) или JSON [уровень, доля]."""
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {"level": raw, "share": None}
+    if isinstance(value, list):
+        return {"level": value[0], "share": value[1]}
+    return {"level": str(value), "share": None}
+
+
+def _change(row) -> dict:
+    """Запись журнала в едином виде: связь (edge) или верхний владелец бренда (top)."""
+    out = {"build": row["build"], "date": row["date"], "change": row["change"]}
+    entity = row["entity"]
+    if entity.startswith("edge:"):
+        subject, relation, obj = entity[5:].split("|", 2)
+        out.update(kind="edge", subject=subject, relation=relation, object=obj,
+                   before=_edge_state(row["before"]), after=_edge_state(row["after"]))
+    else:  # top:brand:<id>
+        out.update(kind="top", brand=entity.split(":", 2)[2],
+                   before=json.loads(row["before"] or "[]"), after=json.loads(row["after"] or "[]"))
+    return out
+
+
 def _step(kind: str, e: resolve.Edge, used: set[int], ref: str | None = None) -> dict:
     used.update(e.source_ids)
     return {"kind": kind, "ref": ref or e.object, "share": e.share_exact, "level": e.level,
@@ -68,6 +100,10 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         by_object[e.object].append(e)
     tops = resolve.load_build_tops(con, build_id)
     used: set[int] = {sid for e in edges for sid in e.source_ids}
+    history: dict[str, list[dict]] = defaultdict(list)
+    for r in con.execute(CHANGES_SQL + "AND c.entity LIKE 'top:brand:%' ORDER BY c.id", (build_id,)):
+        c = _change(r)
+        history[c["brand"]].append({"date": c["date"], "before": c["before"], "after": c["after"]})
 
     brands = []
     for row in con.execute("SELECT * FROM brand ORDER BY id"):
@@ -93,6 +129,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "as_of": min((c["as_of"] for c in chains if c["as_of"]), default=None),
             "stale": any(c["stale"] for c in chains),
             "indexable": bool(levels & INDEX_LEVELS),
+            "history": history.get(row["id"], []),
         })
 
     org_refs = sorted({r for e in edges for r in (e.subject, e.object) if r.startswith("org:")})
@@ -163,10 +200,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                    "level": e.level, "valid_from": e.valid_from, "checked_at": e.checked_at,
                    "sources": list(e.source_ids)} for e in edges],
         "sources": sources,
-        "changes": [dict(r) for r in con.execute(
-            "SELECT c.build_id AS build, c.entity, c.change, c.before, c.after FROM change_log c "
-            "JOIN build b ON b.id = c.build_id AND b.status = 'ok' WHERE c.build_id <= ? "
-            "ORDER BY c.id DESC LIMIT 500", (build_id,))],
+        "changes": [_change(r) for r in con.execute(CHANGES_SQL + "ORDER BY c.id DESC LIMIT 500", (build_id,))],
     }
 
 
