@@ -19,6 +19,8 @@ from brands.http import FetchError, Http
 BASE = "https://egrul.nalog.ru"
 STATUS_POLLS = 10
 MAX_PAGES = 40
+# Сбои сервиса (сеть, HTTP, не JSON, не PDF) подряд — значит, лёг egrul, а не юрлицо: шаг останавливается.
+SERVICE_FAILURES_TO_STOP = 3
 # После основного вида деятельности нужного уже нет (участники, держатель реестра и прекращение стоят раньше):
 # у АО «Тандер» в выписке 4381 страница истории, читать её целиком — 40 с на одно юрлицо.
 _ENOUGH = ("Сведения о дополнительных видах деятельности", "Сведения о лицензиях", "Сведения о филиалах",
@@ -329,15 +331,26 @@ class Egrul:
     def __init__(self, http: Http, *, limit: int = 300, pdf_to_text: Callable[[bytes], str] = pdf_text):
         self.http, self.limit, self.pdf_to_text = http, limit, pdf_to_text
         self.used = 0
+        self.failures = 0  # сбоев сервиса подряд
         self._session = False
+
+    def _down(self, message: str) -> EgrulError:
+        """Сбой сервиса, а не юрлица: после SERVICE_FAILURES_TO_STOP подряд — остановка шага, очередь не трогается."""
+        self.failures += 1
+        if self.failures >= SERVICE_FAILURES_TO_STOP:
+            return EgrulLimit(f"egrul.nalog.ru: {self.failures} сбоя подряд, последний — {message}; "
+                              "шаг остановлен до следующего запуска")
+        return EgrulError(message)
 
     def _json(self, fetched) -> dict:
         if fetched.status != 200:
-            raise EgrulError(f"{fetched.url}: HTTP {fetched.status}")
+            raise self._down(f"{fetched.url}: HTTP {fetched.status}")
         try:
             data = fetched.json()
         except ValueError as exc:
-            raise EgrulError(f"{fetched.url}: ответ не JSON") from exc
+            raise self._down(f"{fetched.url}: ответ не JSON") from exc
+        if not isinstance(data, dict):
+            raise self._down(f"{fetched.url}: ответ не объект JSON")
         if data.get("captchaRequired"):
             raise EgrulLimit("egrul.nalog.ru просит капчу — шаг остановлен до следующего запуска")
         return data
@@ -346,7 +359,7 @@ class Egrul:
         try:
             return self.http.get(f"{BASE}/{path}", params=params or None)
         except FetchError as exc:
-            raise EgrulError(str(exc)) from exc
+            raise self._down(str(exc)) from exc
 
     def _rows(self, query: str, region: str = "") -> list[dict]:
         if self.used >= self.limit:
@@ -359,14 +372,15 @@ class Egrul:
             posted = self.http.post_form(f"{BASE}/", {"vyp3CaptchaToken": "", "page": "", "query": query,
                                                        "region": region, "PreventChromeAutocomplete": ""})
         except FetchError as exc:
-            raise EgrulError(str(exc)) from exc
+            raise self._down(str(exc)) from exc
         token = self._json(posted).get("t")
         if not token:
-            raise EgrulError(f"поиск «{query}»: нет токена в ответе")
+            raise self._down(f"поиск «{query}»: нет токена в ответе")
         return self._json(self._get(f"search-result/{token}", r="1", _="1")).get("rows") or []
 
     def search(self, query: str, *, region: str = "") -> tuple[list[OrgCandidate], bytes]:
         rows = self._rows(query, region)
+        self.failures = 0
         return parse_search(rows), search_bytes(rows)
 
     def company(self, inn: str) -> tuple[CompanyCard, bytes]:
@@ -384,8 +398,9 @@ class Egrul:
             if self._json(self._get(f"vyp-status/{token}", r="1", _="1")).get("status") == "ready":
                 break
         else:
-            raise EgrulError(f"выписка по ИНН {inn} не готова за {STATUS_POLLS} опросов")
+            raise self._down(f"выписка по ИНН {inn} не готова за {STATUS_POLLS} опросов")
         pdf = self._get(f"vyp-download/{token}")
         if pdf.status != 200 or not pdf.content.startswith(b"%PDF"):
-            raise EgrulError(f"выписка по ИНН {inn}: HTTP {pdf.status}, не PDF")
+            raise self._down(f"выписка по ИНН {inn}: HTTP {pdf.status}, не PDF")
+        self.failures = 0
         return self.pdf_to_text(pdf.content)
