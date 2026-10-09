@@ -18,6 +18,8 @@ RETRY_DAYS = 30
 MAX_CANDIDATES = 10
 # Поиск ЕГРЮЛ ОКВЭД не отдаёт: его берём из выписки, но только у лучших кандидатов — каждая выписка ~6 запросов.
 OKVED_CANDIDATES = 3
+# С таким ОКВЭД единственное точное совпадение принимается без LLM: пищевое производство, напитки, опт продуктов.
+PLAUSIBLE_OKVED = ("10.", "11.", "46.3")
 _ZMV = re.compile(r"\bзавод минеральных вод\b")
 _LAT2CYR = (("shch", "щ"), ("sh", "ш"), ("ch", "ч"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ya", "я"), ("yu", "ю"),
             *zip("abcdefghijklmnopqrstuvwxyz", "а б к д е ф г х и ж к л м н о п к р с т у в в кс и з".split()))
@@ -68,11 +70,20 @@ def resolve_name(egrul, llm, raw: str, min_conf: float,
     exact = [c for c in active if words in (_words(c.name_short), _words(c.name_full))]
     # изготовитель собственной марки — сама сеть («Тандер»): из одноимённых берём её, ОКВЭД торговли тут не довод
     exact = [c for c in exact if c.inn in retailer_inns] or exact
+    checked: set[str] = set()
     if len(exact) == 1:
-        return exact[0], 1.0, "parser"
+        found = exact[0]
+        if found.inn in retailer_inns:
+            return found, 1.0, "parser"
+        found = _with_okved(egrul, found)
+        checked.add(found.inn)
+        if found.okved is None or found.okved.startswith(PLAUSIBLE_OKVED):
+            return found, 1.0, "parser"
+        # название совпало, а деятельность чужая («Айсберг» — прокат техники): выбирает LLM, видя ОКВЭД
+        active = [found if c.inn == found.inn else c for c in active]
     if not active or llm is None:
         return None, 0.0, "parser"
-    active[:OKVED_CANDIDATES] = [_with_okved(egrul, c) for c in active[:OKVED_CANDIDATES]]
+    active[:OKVED_CANDIDATES] = [c if c.inn in checked else _with_okved(egrul, c) for c in active[:OKVED_CANDIDATES]]
     index, confidence = choose_candidate(llm, query=raw, context=CONTEXT, candidates=[_describe(c) for c in active])
     if index is None or confidence < min_conf:
         return None, confidence, "llm"
