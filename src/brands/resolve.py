@@ -148,12 +148,35 @@ def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], e
     return out
 
 
+def shelf_makers(con: sqlite3.Connection) -> dict[str, frozenset[str]]:
+    """Текущие производители брендов по этикеткам: бренд → юрлица, которые называют его строки shelf_item сейчас
+    (manufacturer_norm разрешён в manufacturer_name). Бренд на полке без разрешённого производителя — пустое
+    множество."""
+    makers: dict[str, set[str]] = defaultdict(set)
+    for brand_id, org_id in con.execute(
+            "SELECT s.brand_id, m.org_id FROM shelf_item s LEFT JOIN manufacturer_name m "
+            "ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved'"):
+        makers[f"brand:{brand_id}"] |= {f"org:{org_id}"} if org_id else set()
+    return {brand: frozenset(orgs) for brand, orgs in makers.items()}
+
+
+def _stale_label(c: dict, makers: dict[str, frozenset[str]]) -> bool:
+    """Звено «бренд → производитель» с этикетки, которого текущие строки полки бренда больше не называют (этикетка
+    сменилась). Утверждение остаётся историей; бренд без строк полки не проверяется."""
+    return (c["source_kind"] == "retailer" and c["relation"] == "manufacturer" and c["subject"] in makers
+            and c["object"] not in makers[c["subject"]])
+
+
 def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset(),
-                confirm_tm: bool = True, inactive_marks: frozenset[str] = frozenset()) -> list[Edge]:
+                confirm_tm: bool = True, inactive_marks: frozenset[str] = frozenset(),
+                makers: dict[str, frozenset[str]] | None = None) -> list[Edge]:
+    """makers — текущие производители по этикеткам (shelf_makers); None — без этой проверки."""
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for c in current_claims(claims):
         if c["subject"] in inactive_marks or c["object"] in inactive_marks:
             continue  # знак больше не действует по CSV Роспатента — связи с ним не публикуются
+        if makers is not None and _stale_label(c, makers):
+            continue  # на этикетке теперь другой производитель
         if c.get("check_result") == "refuted":
             continue  # перепроверка по жалобе: источник больше этого не подтверждает
         groups[(c["subject"], c["relation"], c["object"])].append(c)
@@ -252,7 +275,7 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
         "SELECT DISTINCT c.object FROM claim c JOIN tm_registry t ON t.reg_no = substr(c.object, 4) "
         "WHERE c.relation = 'uses_trademark' AND t.actual = 0"))
     edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
-                        inactive_marks=inactive)
+                        inactive_marks=inactive, makers=shelf_makers(con))
     tops = top_owners(edges)
     new_edges = {e.key: e for e in edges}
     changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False
