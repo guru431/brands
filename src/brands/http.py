@@ -30,7 +30,13 @@ EXTRA_CA_SHA256 = "000000000000c411c437d3c567563e1378671281fc4a1464add0000000000
 
 
 class FetchError(RuntimeError):
-    pass
+    """Сбой запроса. После повторов 429/5xx — статус и начало тела последнего ответа (по ним видна, например,
+    проверка браузера Cloudflare с кодом 503); у остальных сбоев status None, body пусто."""
+
+    def __init__(self, message: str, *, status: int | None = None, body: bytes = b""):
+        super().__init__(message)
+        self.status = status
+        self.body = body
 
 
 class RobotsDenied(FetchError):
@@ -170,7 +176,9 @@ class Http:
                 raise FetchError(f"{url}: {exc}") from exc
             if resp.status_code not in RETRY_STATUSES:
                 return resp
-        raise FetchError(f"{url}: HTTP {resp.status_code if resp is not None else '?'}")
+        if resp is None:
+            raise FetchError(f"{url}: HTTP ?")
+        raise FetchError(f"{url}: HTTP {resp.status_code}", status=resp.status_code, body=resp.content[:20000])
 
     def _wait(self, host: str) -> None:
         interval = self.intervals.get(host, self.intervals.get("default", 1.0))

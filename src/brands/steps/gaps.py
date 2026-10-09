@@ -23,17 +23,20 @@ class PageError(RuntimeError):
     """Страница не получена или не разобрана; адрес и причина — в сообщении."""
 
 
+def _challenge(body: bytes) -> str:
+    return " — проверка браузера Cloudflare" if any(mark in body[:20000] for mark in _CLOUDFLARE) else ""
+
+
 def page_text(http, url: str, pdf_pages: str | None = None) -> str:
     """Текст страницы напрямую, без дискового кеша (на странице могут быть ФИО). robots.txt — RobotsDenied."""
     try:
         fetched = http.get(url)
     except RobotsDenied:
         raise
-    except FetchError as exc:
-        raise PageError(str(exc)) from exc
+    except FetchError as exc:  # 503 после повторов — так Cloudflare отдаёт режим «I'm Under Attack»
+        raise PageError(str(exc) + _challenge(exc.body)) from exc
     if fetched.status != 200:
-        challenge = any(mark in fetched.content[:20000] for mark in _CLOUDFLARE)
-        raise PageError(f"{url}: HTTP {fetched.status}" + (" — проверка браузера Cloudflare" if challenge else ""))
+        raise PageError(f"{url}: HTTP {fetched.status}" + _challenge(fetched.content))
     try:
         return pagetext.text_of(fetched.content, fetched.content_type, pdf_pages=pdf_pages)
     except pagetext.PageTextError as exc:
