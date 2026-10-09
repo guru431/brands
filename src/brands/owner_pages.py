@@ -28,8 +28,14 @@ class OwnerPage:
 
 
 def parse(data: dict) -> list[OwnerPage]:
+    unknown = sorted(set(data) - {"page"})
+    if unknown:  # опечатка [[pages]] иначе молча дала бы 0 страниц
+        raise OwnerPagesError(f"owner-pages: неизвестные ключи верхнего уровня {unknown} — записи задаются [[page]]")
+    items = data.get("page", [])
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise OwnerPagesError("owner-pages: page — нужен массив таблиц [[page]] (двойные скобки), а не [page]")
     pages, seen = [], set()
-    for n, item in enumerate(data.get("page", []), 1):
+    for n, item in enumerate(items, 1):
         where = f"owner-pages, запись {n}"
         unknown = sorted(set(item) - _KEYS)
         if unknown:

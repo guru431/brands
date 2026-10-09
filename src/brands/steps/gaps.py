@@ -8,7 +8,7 @@ from brands import clock, pagetext, store
 from brands.db import tx
 from brands.evidence import mentions_any, names_in_full, quote_ref, registrable_domain, verify_quote
 from brands.http import FetchError, RobotsDenied
-from brands.llm import ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
+from brands.llm import MAX_TEXT, ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
 from brands.owner_pages import OwnerPage, by_org
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
@@ -110,6 +110,7 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
     if not mentions_any(text, names):  # заглушка с кодом 200 (проверка браузера, стена cookie, SPA) или чужая страница
         counts["unmentioned"] += 1
         return False
+    counts["truncated"] += int(len(text) > MAX_TEXT)  # LLM видит только начало: нужный абзац мог не попасть
     try:
         extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=text)
     except LlmBadOutput:
@@ -130,10 +131,14 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
 
 def run(con: sqlite3.Connection, http, llm, settings, pages: list[OwnerPage], *, resolve_ru=None) -> dict[str, int]:
     counts = {"orgs": 0, "pages": 0, "claims": 0, "rejected": 0, "blocked": 0, "errors": 0, "unmentioned": 0,
-              "no_pages": 0, "stopped": 0}
+              "truncated": 0, "no_pages": 0, "not_gap": 0, "stopped": 0}
     listed = by_org(pages)
     orgs = gap_orgs(con)
     counts["no_pages"] = sum(1 for org in orgs if org["id"] not in listed)
+    # страницы юрлиц без открытого конца (или с владельцем из реестра) не читаются: запись в файле устарела
+    # или в ней опечатка в id
+    gap_ids = {org["id"] for org in orgs}
+    counts["not_gap"] = sum(len(org_pages) for org_id, org_pages in listed.items() if org_id not in gap_ids)
     cutoff = clock.days_ago_iso(RECHECK_DAYS)
     due = [org for org in orgs if org["id"] in listed
            and (org["gaps_checked_at"] is None or org["gaps_checked_at"] < cutoff)]
