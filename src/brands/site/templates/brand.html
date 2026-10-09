@@ -70,6 +70,7 @@
   {% if history %}
   <section>
     <h2>История смен владельца</h2>
+    <p class="muted">Дата — когда смена появилась в данных сайта, а не дата сделки.</p>
     <ul class="plain">
       {% for h in history %}
       <li>{{ h.date }}: {% if h.after %}{{ links(h.after) }}{% else %}не установлен{% endif %}{% if h.before %} (до этого — {{ links(h.before) }}){% endif %}</li>

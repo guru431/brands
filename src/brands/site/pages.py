@@ -143,8 +143,9 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
         "makers": [org_link(d, m) for m in brand["manufacturers"]],
         "same_owner": _same_owner(d, brand),
         "competitors": _competitors(d, brand),
+        # только смены: первое появление владельца в данных (before пуст) — не смена и не дата сделки
         "history": [{"date": text.ru_date(h["date"]), "before": [org_link(d, r) for r in h["before"]],
-                     "after": [org_link(d, r) for r in h["after"]]} for h in brand["history"]],
+                     "after": [org_link(d, r) for r in h["after"]]} for h in brand["history"] if h["before"]],
         "jsonld": jsonld, "indexable": brand["indexable"], "lastmod": brand["as_of"] or d.built,
     }
 
