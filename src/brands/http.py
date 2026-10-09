@@ -33,6 +33,10 @@ class FetchError(RuntimeError):
     pass
 
 
+class RobotsDenied(FetchError):
+    """robots.txt сайта запрещает адрес — не сбой сети: повтор не поможет."""
+
+
 def extra_ca(cache_dir: Path, fetch: Callable[[str], bytes] | None = None) -> bytes:
     """DER промежуточного сертификата: из кеша, иначе с адреса AIA. Чужой отпечаток — отказ."""
     path = cache_dir / "ca" / f"{EXTRA_CA_SHA256}.der"
@@ -115,7 +119,7 @@ class Http:
             if cached:
                 return cached
         if robots and not self._allowed(full):
-            raise FetchError(f"robots.txt запрещает {full}")
+            raise RobotsDenied(f"robots.txt запрещает {full}")
         resp = self._request("GET", full, headers=headers)
         fetched = Fetched(full, resp.status_code, resp.content, resp.headers.get("content-type", ""),
                           clock.now_iso(), False)

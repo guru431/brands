@@ -1,37 +1,53 @@
-"""Шаг 6. Пробелы: для оборванных цепочек — факты из открытых источников (Tavily + LLM с проверкой цитат)."""
+"""Шаг 6. Пробелы: владельцы концов цепочек со страниц из config/owner-pages.toml (прямое чтение, LLM с проверкой
+цитат). Поисковиками конвейер не пользуется — адреса подобраны вручную (спецификация 2026-10-09, без поисковиков)."""
 from __future__ import annotations
 
 import sqlite3
 
-from brands import clock, store
+from brands import clock, pagetext, store
 from brands.db import tx
-from brands.evidence import org_websites, page_kind, quote_ref, registrable_domain, verify_quote
-from brands.http import FetchError
+from brands.evidence import quote_ref, registrable_domain, verify_quote
+from brands.http import FetchError, RobotsDenied
 from brands.llm import ExtractedClaim, LlmError, extract_ownership
+from brands.owner_pages import OwnerPage, by_org
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
-from brands.sources.tavily import TavilyError
 
 GAP_ENDS = ("end:foreign_untraced", "end:ao_not_disclosed", "end:not_researched")
 RECHECK_DAYS = 30
+# Страница проверки браузера Cloudflare вместо содержимого: сайт не пускает робота.
+_CLOUDFLARE = (b"challenge-platform", b"cf-chl", b"cf_chl_opt")
 
 
-def gap_orgs(con: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
+class PageError(RuntimeError):
+    """Страница не получена или не разобрана; адрес и причина — в сообщении."""
+
+
+def page_text(http, url: str, pdf_pages: str | None = None) -> str:
+    """Текст страницы напрямую, без дискового кеша (на странице могут быть ФИО). robots.txt — RobotsDenied."""
+    try:
+        fetched = http.get(url)
+    except RobotsDenied:
+        raise
+    except FetchError as exc:
+        raise PageError(str(exc)) from exc
+    if fetched.status != 200:
+        challenge = any(mark in fetched.content[:20000] for mark in _CLOUDFLARE)
+        raise PageError(f"{url}: HTTP {fetched.status}" + (" — проверка браузера Cloudflare" if challenge else ""))
+    try:
+        return pagetext.text_of(fetched.content, fetched.content_type, pdf_pages=pdf_pages)
+    except pagetext.PageTextError as exc:
+        raise PageError(f"{url}: {exc}") from exc
+
+
+def gap_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Юрлица с оборванной цепочкой (конец из GAP_ENDS) без владельца из реестра; давно проверенные — первыми."""
     marks = ",".join("?" * len(GAP_ENDS))
     return con.execute(
         "SELECT DISTINCT o.* FROM org o JOIN claim c ON c.subject = 'org:' || o.id AND c.relation = 'chain_end' "
         f"AND c.object IN ({marks}) WHERE NOT EXISTS (SELECT 1 FROM claim c2 JOIN source s ON s.id = c2.source_id "
         "WHERE c2.subject = c.subject AND c2.relation = 'owner' AND s.kind = 'registry') "
-        "AND (o.gaps_checked_at IS NULL OR o.gaps_checked_at < ?) "
-        "ORDER BY o.gaps_checked_at IS NOT NULL, o.gaps_checked_at LIMIT ?",
-        (*GAP_ENDS, clock.days_ago_iso(RECHECK_DAYS), limit)).fetchall()
-
-
-def queries(org: sqlite3.Row) -> list[str]:
-    if org["kind"] == "foreign":
-        name = org["name_en"] or org["name"]
-        return [f'"{name}" parent company shareholders', f'"{name}" listed on stock exchange']
-    return [f'"{org["name"]}" акционеры владелец']
+        "ORDER BY o.gaps_checked_at IS NOT NULL, o.gaps_checked_at, o.id", GAP_ENDS).fetchall()
 
 
 def accept(claim: ExtractedClaim, text: str, subject_names: list[str]) -> bool:
@@ -75,39 +91,50 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
                                 valid_from=claim.date))
 
 
-def run(con: sqlite3.Connection, tavily, llm, settings, *, resolve_ru=None) -> dict[str, int]:
-    counts = {"orgs": 0, "hits": 0, "claims": 0, "rejected": 0, "stopped": 0, "errors": 0}
-    websites = org_websites(con)
-    for org in gap_orgs(con, settings.gaps_max_orgs):
+def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) -> bool:
+    """Одна страница юрлица: True — страница прочитана (утверждения записаны или отвергнуты)."""
+    try:
+        text = page_text(http, page.url, page.pdf_pages)
+    except RobotsDenied:
+        counts["blocked"] += 1
+        return False
+    except PageError:
+        counts["errors"] += 1
+        return False
+    counts["pages"] += 1
+    try:
+        extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=text)
+    except LlmError:
+        return True
+    accepted = [c for c in extracted if accept(c, text, names)]
+    counts["rejected"] += len(extracted) - len(accepted)
+    if accepted:
+        with tx(con):  # копия страницы не сохраняется: в source — адрес и sha256 текста
+            source_id = store.add_source(con, url=page.url, kind=page.kind, publisher=registrable_domain(page.url),
+                                         content=text.encode("utf-8"))
+            for claim in accepted:
+                counts["claims"] += int(_write(con, org, claim, source_id, resolve_ru))
+    return True
+
+
+def run(con: sqlite3.Connection, http, llm, settings, pages: list[OwnerPage], *, resolve_ru=None) -> dict[str, int]:
+    counts = {"orgs": 0, "pages": 0, "claims": 0, "rejected": 0, "blocked": 0, "errors": 0, "no_pages": 0,
+              "stopped": 0}
+    listed = by_org(pages)
+    orgs = gap_orgs(con)
+    counts["no_pages"] = sum(1 for org in orgs if org["id"] not in listed)
+    cutoff = clock.days_ago_iso(RECHECK_DAYS)
+    due = [org for org in orgs if org["id"] in listed
+           and (org["gaps_checked_at"] is None or org["gaps_checked_at"] < cutoff)]
+    for org in due[:settings.gaps_max_orgs]:
         names = [n for n in (org["name"], org["name_en"]) if n]
         try:
-            hits = [hit for query in queries(org) for hit in tavily.search(query)]
-        except (TavilyError, FetchError):
-            counts["stopped"] = counts["errors"] = 1
-            break
-        counts["orgs"] += 1
-        try:
-            for hit in hits:
-                counts["hits"] += 1
-                try:
-                    extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=hit.text)
-                except LlmError:
-                    continue
-                accepted = [c for c in extracted if accept(c, hit.text, names)]
-                counts["rejected"] += len(extracted) - len(accepted)
-                if not accepted:
-                    continue
-                with tx(con):
-                    content = hit.text.encode("utf-8")
-                    source_id = store.add_source(con, url=hit.url,
-                                                 kind=page_kind(hit.url, websites, settings.company_domains),
-                                                 publisher=registrable_domain(hit.url), content=content)
-                    store.save_copy(settings.cache_dir, content)
-                    for claim in accepted:
-                        counts["claims"] += int(_write(con, org, claim, source_id, resolve_ru))
+            read = [_read_page(con, org, page, http, llm, names, counts, resolve_ru) for page in listed[org["id"]]]
         except EgrulLimit:
             counts["stopped"] = 1  # юрлицо не отмечается проверенным — следующий запуск начнёт с него
             break
-        with tx(con):
-            con.execute("UPDATE org SET gaps_checked_at = ? WHERE id = ?", (clock.now_iso(), org["id"]))
+        counts["orgs"] += 1
+        if any(read):  # все страницы с ошибкой — юрлицо перепроверится в следующий запуск
+            with tx(con):
+                con.execute("UPDATE org SET gaps_checked_at = ? WHERE id = ?", (clock.now_iso(), org["id"]))
     return counts

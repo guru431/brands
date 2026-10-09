@@ -239,11 +239,12 @@ def step_trademarks(ctx: Ctx) -> dict:
     return trademarks.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings)
 
 
-@step("gaps", "дополнить оборванные цепочки фактами из открытых источников")
+@step("gaps", "дополнить оборванные цепочки владельцами со страниц из config/owner-pages.toml")
 def step_gaps(ctx: Ctx) -> dict:
+    from brands import owner_pages
     from brands.steps import gaps, manufacturers
 
-    return gaps.run(ctx.con, ctx.tavily, ctx.llm, ctx.settings,
+    return gaps.run(ctx.con, ctx.http, ctx.llm, ctx.settings, owner_pages.load(ctx.settings.owner_pages_path),
                     resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.egrul, name))
 
 
