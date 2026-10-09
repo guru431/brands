@@ -169,7 +169,8 @@ def _share(fields: list[str]) -> float | None:
         return round(n, 4)
     if (n := _number(_first(fields, "Размер доли (в десятичных дробях)"))) is not None:
         return round(n * 100, 4)
-    for label in ("Размер доли (в простых дробях)", "Номинальная стоимость доли (в рублях)"):
+    for label in ("Размер доли (в простых дробях)", "Размер доли (в простой дроби)",
+                  "Номинальная стоимость доли (в рублях)"):
         if (n := _fraction(_first(fields, label))) is not None:  # дробь бывает и в строке номинала: «7969347 100/100»
             return n
     return None
