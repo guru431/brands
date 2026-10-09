@@ -66,7 +66,8 @@
     (window.KvGraph ? Promise.resolve() : script("/static/graph.js"))
       .then(function () { return window.KvGraph.load(); })
       .then(function () { return window.KvGraph.json(card.dataset.graph); })
-      .then(function (g) { if (layer) graph = window.KvGraph.mount(box, g, { label: "Граф связей бренда" }); })
+      // панель шириной 720 px на ноутбуке (высота 60vh) шире 1,6 × высоты — автовыбор дал бы нечитаемую полосу
+      .then(function (g) { if (layer) graph = window.KvGraph.mount(box, g, { label: "Граф связей бренда", rankDir: "BT" }); })
       .catch(function () { box.textContent = "Граф недоступен — цепочка владения показана выше."; });
   }
 

@@ -98,7 +98,8 @@ window.KvGraph = (function () {
     ];
   }
 
-  /* mount(box, graph, {label, highlight}) — граф в контейнере; возвращает {destroy}. */
+  /* mount(box, graph, {label, highlight, rankDir}) — граф в контейнере; возвращает {destroy}.
+     rankDir — раскладка без автовыбора (карточка бренда: всегда «BT»). */
   function mount(box, graph, opts) {
     opts = opts || {};
     box.textContent = "";
@@ -136,7 +137,7 @@ window.KvGraph = (function () {
       cy.add(elements(current, color, highlight));
       // слева направо — только в заметно широком контейнере; в карточке и на телефоне бренд внизу, группа наверху
       var wide = canvas.clientWidth > canvas.clientHeight * 1.6;
-      cy.layout({ name: "dagre", rankDir: wide ? "LR" : "BT", nodeSep: 18, rankSep: 46, padding: 16,
+      cy.layout({ name: "dagre", rankDir: opts.rankDir || (wide ? "LR" : "BT"), nodeSep: 18, rankSep: 46, padding: 16,
                   fit: true }).run();
     }
     function nodeOf(id) { return current.nodes.filter(function (n) { return n.id === id; })[0]; }
