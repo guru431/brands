@@ -5,14 +5,13 @@ from __future__ import annotations
 import sqlite3
 from urllib.parse import urlsplit
 
-from brands import clock, notify, resolve, store
+from brands import clock, notify, owner_pages, resolve, store
 from brands.db import tx
-from brands.http import FetchError
+from brands.http import FetchError, RobotsDenied
 from brands.llm import LlmError, extract_ownership, extract_trademarks
 from brands.marks import validate
 from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit
-from brands.sources.tavily import TavilyError
 from brands.steps import foreign, gaps, owners, reports, shelf
 
 CONFIRMED, REFUTED, UNAVAILABLE = "confirmed", "refuted", "unavailable"
@@ -92,9 +91,12 @@ def _retailer(con, claim, ctx):
 
 
 def _page_text(claim, con, ctx) -> str | None:
+    """Страница-источник заново, напрямую и без кеша; не получена — None (звено не снимается)."""
+    url = _source(con, claim)["url"]
+    pdf_pages = next((p.pdf_pages for p in owner_pages.load(ctx.settings.owner_pages_path) if p.url == url), None)
     try:
-        return ctx.tavily.extract(_source(con, claim)["url"]) or None
-    except TavilyError:
+        return gaps.page_text(ctx.http, url, pdf_pages) or None
+    except (gaps.PageError, RobotsDenied):
         return None
 
 
