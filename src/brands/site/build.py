@@ -13,7 +13,7 @@ from brands.config import SiteSettings
 from brands.site import explore, pages
 from brands.site.data import Data
 from brands.site.search import search_index
-from brands.site.text import ru_date
+from brands.site.text import plural, ru_date
 
 HERE = Path(__file__).parent
 STATIC_PAGES = (("/methodology/", "methodology.html", "Методология"), ("/data/", "data.html", "Открытые данные"),
@@ -41,7 +41,8 @@ class _Writer:
         self.sitemap: list[tuple[str, str]] = []
         self.pages = 0
         self.common = {"site": site, "base": site.base_url, "attribution": d.meta["attribution"],
-                       "data_date": ru_date(d.meta["built_at"]), "description": "", "jsonld": []}
+                       "data_date": ru_date(d.built), "description": "", "jsonld": [],
+                       "stale_days": plural(d.meta["stale_days"], ("дня", "дней", "дней"))}
 
     def file(self, path: str, content: str) -> None:
         rel = path.lstrip("/")

@@ -95,7 +95,15 @@ def unconfirmed_view(d: Data, brand: dict) -> list[dict]:
 
 
 def category_groups(d: Data, category_id: str) -> list[tuple[str, list[str]]]:
-    """Группы категории (с подкатегориями) и их бренды: по убыванию числа брендов, затем по названию."""
+    """Группы категории (с подкатегориями) и их бренды: по убыванию числа брендов, затем по названию.
+    Считается раз на категорию: «Конкуренты» на карточке каждого бренда берут готовый список."""
+    key = ("category_groups", category_id)
+    if key not in d.memo:
+        d.memo[key] = _category_groups(d, category_id)
+    return d.memo[key]
+
+
+def _category_groups(d: Data, category_id: str) -> list[tuple[str, list[str]]]:
     ids = d.category_ids(category_id)
     by_top: dict[str, set[str]] = defaultdict(set)
     for b in d.brands.values():
@@ -156,7 +164,9 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
         # только смены: первое появление владельца в данных (before пуст) — не смена и не дата сделки
         "history": [{"date": text.ru_date(h["date"]), "before": [org_link(d, r) for r in h["before"]],
                      "after": [org_link(d, r) for r in h["after"]]} for h in brand["history"] if h["before"]],
-        "jsonld": jsonld, "indexable": brand["indexable"], "lastmod": brand["as_of"] or d.built,
+        # lastmod — самая свежая проверка звеньев (as_of — самая старая, она для «по данным на»)
+        "jsonld": jsonld, "indexable": brand["indexable"],
+        "lastmod": max((s["checked_at"][:10] for c in brand["chains"] for s in c["steps"]), default=d.built),
     }
 
 
@@ -300,8 +310,12 @@ def describe_change(d: Data, change: dict) -> dict:
         detail = (f"{state(change['before'])} → {state(change['after'])}" if change["change"] == "changed"
                   else state(change["after"] or change["before"]))
         line = f"{ACTIONS[change['change']]}: {phrase} ({detail})"
-        url = (d.org_url(subject) if subject.startswith("org:")
-               else d.brand_url(subject[6:]) if subject[6:] in d.brands else None)
+        if subject.startswith("tm:"):  # у знака своей страницы нет — его показывает страница правообладателя
+            url = d.org_url(obj) if relation == "holder" else None
+        elif subject.startswith("brand:"):
+            url = d.brand_url(subject[6:]) if subject[6:] in d.brands else None
+        else:
+            url = d.org_url(subject)
         key = f"edge:{subject}|{relation}|{obj}"
     return {"date": text.ru_date(change["date"]), "iso": change["date"], "text": line, "url": url,
             "guid": f"{change['build']}:{key}"}
@@ -315,7 +329,7 @@ def changes_page(d: Data, base: str) -> dict:
             days.append({"date": item["date"], "items": []})
         days[-1]["items"].append(item)
     return {"path": "/changes/", "title": "Изменения", "description": "Журнал изменений данных о владельцах брендов.",
-            "days": days, "jsonld": [], "indexable": True, "lastmod": d.built}
+            "days": days, "jsonld": [], "indexable": False, "lastmod": d.built}  # журнал — noindex (2а, раздел 4)
 
 
 def home_page(d: Data, base: str) -> dict:
@@ -328,7 +342,7 @@ def home_page(d: Data, base: str) -> dict:
 
     roots = [c for c in d.categories.values() if not c["parent"]]
     return {
-        "path": "/", "title": "Кто владеет — кому принадлежат бренды с полок магазинов",
+        "path": "/", "title": "Кому принадлежат бренды с полок магазинов",  # « — Кто владеет» добавляет base.html
         "description": "Цепочки владения брендами с полок российских сетей: от бренда до верхнего владельца, "
                        "с источником и датой у каждого звена.",
         "examples": [{**brand_link(d, b["id"]), "owners": ", ".join(d.name(t) for t in b["tops"])} for b in examples],

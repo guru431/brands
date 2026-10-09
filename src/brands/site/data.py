@@ -7,7 +7,7 @@ from pathlib import Path
 
 from brands.export import CONTRACT
 from brands.resolve import edge_id
-from brands.site.text import END_LABELS, ru_date
+from brands.site.text import END_LABELS, ru_date, web_url
 
 STRONG_LEVELS = {"registry", "company_report"}
 
@@ -35,6 +35,7 @@ class Data:
     checked: dict[str, str] = field(default_factory=dict)  # юрлицо → дата последней проверки его связей
     rechecked: dict[str, str | None] = field(default_factory=dict)  # «субъект|отношение|объект» → дата перепроверки
     by_subject: dict[str, list[dict]] = field(default_factory=dict)  # субъект → его опубликованные связи
+    memo: dict = field(default_factory=dict)  # расчёты, общие для многих страниц (группы категории)
 
     @classmethod
     def load(cls, export_dir: Path) -> Data:
@@ -52,6 +53,11 @@ class Data:
                 trademarks={t["id"]: t for t in _read(export_dir, "trademarks")},
                 sources={s["id"]: s for s in _read(export_dir, "sources")},
                 edges=_read(export_dir, "edges"), changes=_read(export_dir, "changes"))
+        # внешние адреса — только http(s): javascript: и прочие схемы не становятся ссылками ни в HTML, ни в JSON
+        for s in d.sources.values():
+            s["url"], s["archive_url"] = web_url(s["url"]), web_url(s["archive_url"])
+        for t in d.trademarks.values():
+            t["card_url"] = web_url(t["card_url"])
         for e in d.edges:
             d.rechecked[edge_key(e["subject"], e["relation"], e["object"])] = e["rechecked_at"]
             d.by_subject.setdefault(e["subject"], []).append(e)
@@ -64,7 +70,8 @@ class Data:
 
     @property
     def built(self) -> str:
-        return self.meta["built_at"][:10]
+        """Дата данных (последняя сборка с изменениями), а не время сборки: при тех же данных — те же байты."""
+        return self.meta["data_date"]
 
     def edge(self, subject: str, relation: str, obj: str) -> dict:
         """Звено для формы «Ошибка в этом звене?» и отметки «перепроверено»; неопубликованное — без формы."""

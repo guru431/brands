@@ -16,8 +16,9 @@ from brands import clock, resolve
 from brands.norm import is_generic, norm_name, translit
 
 INDEX_LEVELS = {"registry", "company_report"}
-# Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б). Сайт собирается только на своей версии.
-CONTRACT = 2
+# Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days.
+# Сайт собирается только на своей версии.
+CONTRACT = 3
 JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
 ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
@@ -38,6 +39,11 @@ CHANGES_SQL = ("SELECT c.build_id AS build, substr(b.created_at, 1, 10) AS date,
 RECHECKED_SQL = ("SELECT c.subject, c.relation, c.object, MAX(k.checked_at) FROM claim_check k "
                  "JOIN claim c ON c.id = k.claim_id WHERE k.result = 'confirmed' "
                  "GROUP BY c.subject, c.relation, c.object")
+# Дата данных — последняя принятая сборка с изменениями, а без изменений — первая принятая: ночная сборка на тех же
+# данных её не сдвигает, и сайт собирается в те же байты.
+DATA_DATE_SQL = ("SELECT substr(created_at, 1, 10) FROM build WHERE id = COALESCE("
+                 "(SELECT MAX(c.build_id) FROM change_log c JOIN build b ON b.id = c.build_id AND b.status = 'ok' "
+                 "WHERE c.build_id <= ?), (SELECT MIN(id) FROM build WHERE status = 'ok'))")
 
 
 def _edge_state(raw: str | None) -> dict | None:
@@ -237,7 +243,8 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     build = con.execute("SELECT created_at FROM build WHERE id = ?", (build_id,)).fetchone()
     return {
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
-                 "contract": CONTRACT,
+                 "contract": CONTRACT, "data_date": con.execute(DATA_DATE_SQL, (build_id,)).fetchone()[0],
+                 "stale_days": settings.stale_days,
                  "license": "CC BY 4.0", "attribution": ATTRIBUTION, "retailers": settings.retailer_names,
                  "counts": {"brands": len(brands), "orgs": len(orgs), "edges": len(edges)}},
         "brands": brands, "orgs": orgs,

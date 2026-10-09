@@ -54,7 +54,7 @@
   {% for block in same_owner %}
   <section>
     <h2>Ещё у владельца {{ link(block.group) }}</h2>
-    <p>{{ links(block.brands) }}{% if block.total > block.brands|length + 1 %} · <a href="{{ block.group.url }}">все {{ block.total }}</a>{% endif %}</p>
+    <p>{{ links(block.brands) }}{% if block.total > block.brands|length + 1 %} · {% if block.group.url %}<a href="{{ block.group.url }}">все {{ block.total }}</a>{% else %}всего {{ block.total }}{% endif %}{% endif %}</p>
   </section>
   {% endfor %}
 

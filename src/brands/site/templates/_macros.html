@@ -8,7 +8,7 @@
 {% if items %}
 <span class="src">Источник:
 {% for s in items %}
-<a href="{{ s.url }}" rel="nofollow noopener">{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}</a>{% if s.archived %} (архивная копия){% endif %}{% if not loop.last %}; {% endif %}
+{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.url %}</a>{% endif %}{% if s.archived %} (архивная копия){% endif %}{% if not loop.last %}; {% endif %}
 {% endfor %}
 </span>
 {% endif %}

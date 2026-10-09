@@ -1,0 +1,17 @@
+# Сгенерировано brands.site при сборке — ручные правки затрутся следующей выкладкой.
+AddDefaultCharset utf-8
+AddType text/javascript .js
+AddCharset utf-8 .css .csv .js .json .txt .xml
+ErrorDocument 404 /404.html
+{% if not site.public %}
+AuthType Basic
+AuthName "ktovladeet"
+AuthUserFile {{ site.htpasswd_path }}
+Require valid-user
+Header set X-Robots-Tag "noindex, nofollow"
+{% endif %}
+<IfModule mod_expires.c>
+ExpiresActive On
+ExpiresByType text/css "access plus 1 day"
+ExpiresByType text/javascript "access plus 1 day"
+</IfModule>

@@ -1,6 +1,8 @@
 """Подписи и форматирование для страниц: уровни, коды конца цепочки, доли, даты, страны, транслитерация."""
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from brands import countries
 from brands.norm import norm_name, translit
 
@@ -63,6 +65,13 @@ def country_name(code: str | None) -> str:
 
 def publisher_name(publisher: str) -> str:
     return PUBLISHERS.get(publisher, publisher)
+
+
+def web_url(url: str | None) -> str | None:
+    """Внешний адрес для ссылки — только http(s) с хостом; иное (javascript:, data:, пусто) ссылкой не выводится."""
+    url = (url or "").strip()
+    parts = urlsplit(url)
+    return url if parts.scheme.lower() in ("http", "https") and parts.netloc else None
 
 
 def end_label(code: str, share: float | None = None, country: str | None = None) -> str:
