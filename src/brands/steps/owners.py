@@ -15,7 +15,7 @@ EGRUL_URL = "https://egrul.nalog.ru/#inn={inn}"
 def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_id: int) -> list[str]:
     subject = store.ref("org", org_id)
     store.upsert_org(con, store.Org(id=org_id, name=card.name or card.inn, kind="ru", country="RU", inn=card.inn,
-                                    ogrn=card.ogrn, opf_code=card.opf_code, okved=card.okved, website=card.website,
+                                    name_en=card.name_en, ogrn=card.ogrn, opf_code=card.opf_code, okved=card.okved, website=card.website,
                                     status="liquidated" if card.liquidated else "active"))
     discovered: list[str] = []
     controlled = False

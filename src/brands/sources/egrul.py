@@ -85,6 +85,7 @@ class CompanyCard:
     funds_count: int
     register_holder: bool
     trademarks: tuple[str, ...]
+    name_en: str | None = None
 
 
 # --- разбор текста выписки ---------------------------------------------------------------------------------------
@@ -94,6 +95,9 @@ _FOOTER = re.compile(r"Страница \d+ из \s*\nВыписка из ЕГР
 _FIELD = re.compile(r"^(\d+) (.*)$")
 _DATE = re.compile(r"(\d\d)\.(\d\d)\.(\d{4})")
 _PARTICIPANTS = "Сведения об участниках / учредителях юридического лица"
+# У АО с одним акционером вместо раздела участников — этот раздел; доли в процентах в нём нет: она 100%.
+_SOLE = "Сведения о единственном акционере"
+_ENGLISH = "Сведения о наличии у юридического лица наименования на английском языке"
 # Разделы, которыми кончается раздел участников. Любой другой заголовок внутри него — подраздел блока участника
 # (орган власти от имени РФ, залогодержатель, управляющая компания): его ОГРН, ИНН и наименование — не участника.
 _AFTER_PARTICIPANTS = ("Сведения об учете в налоговом органе", "Сведения о регистрации в качестве страхователя",
@@ -105,9 +109,17 @@ _BLOCK = "ГРН и дата внесения в ЕГРЮЛ сведений о 
 _ROLE = "Участник / учредитель"  # государство: «Участник / учредитель Российская Федерация»
 _SHARE_LABELS = ("Размер доли", "Номинальная стоимость доли")
 # ЗАО и ОАО, не переименованные после 2014 года, — непубличные АО: ОАО не значит, что акции обращаются на бирже.
+# Форма ищется целыми словами: «НЕПУБЛИЧНОЕ …» не совпадает с «ПУБЛИЧНОЕ …».
 _OPF = (("ПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО", "12247"), ("НЕПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО", "12267"),
         ("АКЦИОНЕРНОЕ ОБЩЕСТВО", "12267"), ("ЗАКРЫТОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО", "12267"),
         ("ОТКРЫТОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО", "12267"), ("ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ", "12300"))
+
+
+def _opf_code(full: str) -> str | None:
+    """ОПФ по описательной части полного наименования — до первой кавычки: «ИРКУТСКОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО
+    ЭНЕРГЕТИКИ И ЭЛЕКТРИФИКАЦИИ» — АО, а «АКЦИОНЕРНОЕ ОБЩЕСТВО» внутри кавычек — часть собственного имени."""
+    descriptive = " ".join(re.split(r'["«]', full, maxsplit=1)[0].split())
+    return next((code for form, code in _OPF if re.search(rf"\b{form}\b", descriptive)), None)
 
 
 @dataclass
@@ -190,20 +202,20 @@ def _total(shares: list[float | None]) -> float | None:
     return round(sum(shares), 4)
 
 
-def _blocks(events: list[_Event]) -> tuple[list[list[str]], bool]:
-    """Блоки участников и признак «доступ к сведениям ограничен».
+def _blocks(events: list[_Event]) -> tuple[list[tuple[bool, list[str]]], bool]:
+    """Блоки участников (с признаком «из раздела единственного акционера») и признак «доступ к сведениям ограничен».
 
     Блок начинается с «Участник / учредитель …» (государство) или с «ГРН … сведений о данном лице». Подзаголовок внутри
     раздела закрывает текущий блок: поля после него (обременение, залогодержатель) пропускаются до начала следующего
     блока, а блоки после первого подзаголовка — органы власти, залогодержатели, управляющие компании — участниками
     не считаются, если в них нет доли: у участника доля есть всегда.
     """
-    blocks: list[tuple[bool, list[str]]] = []
-    inside = sub = skip = restricted = False
+    blocks: list[tuple[bool, bool, list[str]]] = []
+    inside = sole = sub = skip = restricted = False
     for e in events:
         if e.kind == "hdr":
-            if e.text.startswith(_PARTICIPANTS):
-                inside = True
+            if e.text.startswith((_PARTICIPANTS, _SOLE)):
+                inside, sole, sub, skip = True, e.text.startswith(_SOLE), False, False
                 restricted |= _restricted(e.text)
             elif inside and e.text.startswith(_AFTER_PARTICIPANTS):
                 inside = False
@@ -213,15 +225,15 @@ def _blocks(events: list[_Event]) -> tuple[list[list[str]], bool]:
         if not inside:
             continue
         restricted |= _restricted(e.text)
-        only_role = bool(blocks) and len(blocks[-1][1]) == 1 and blocks[-1][1][0].startswith(_ROLE)
+        only_role = bool(blocks) and len(blocks[-1][2]) == 1 and blocks[-1][2][0].startswith(_ROLE)
         if e.text.startswith(_ROLE) or (e.text.startswith(_BLOCK) and not only_role):
-            blocks.append((sub, []))
+            blocks.append((sole, sub, []))
             skip = False
         elif skip:
             continue
         if blocks:
-            blocks[-1][1].append(e.text)
-    return [b for s, b in blocks if not s or any(t.startswith(_SHARE_LABELS) for t in b)], restricted
+            blocks[-1][2].append(e.text)
+    return [(so, b) for so, s, b in blocks if not s or any(t.startswith(_SHARE_LABELS) for t in b)], restricted
 
 
 def parse_extract(text: str, inn: str) -> CompanyCard:
@@ -240,7 +252,7 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
     m = re.search(r"^ОГРН ([\d ]+)$", header, re.M)
     ogrn = _digits(m.group(1)) if m else _digits(_first(fields, "ОГРН"))
 
-    section, okved = "", None
+    section, okved, english = "", None, []
     for e in events:
         if e.kind == "hdr":
             section = e.text
@@ -248,11 +260,16 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
             value = _after(e.text, "Код и наименование вида деятельности")
             code = re.match(r"\d\d(?:\.\d{1,2}){0,2}", value or "")
             okved = code.group(0) if code else None
+        elif section.startswith(_ENGLISH):
+            english.append(e.text)
 
     blocks, restricted = _blocks(events)
+    sole_blocks = sum(sole for sole, _ in blocks)
     ru, foreign, persons, state, funds = [], [], [], [], 0
-    for block in blocks:
+    for sole, block in blocks:
         since, share = _iso(_first(block, _BLOCK)), _share(block)
+        if share is None and sole and sole_blocks == 1:  # единственный акционер — 100%, процента в выписке нет
+            share = 100.0
         if any(t.startswith(_ROLE) for t in block):
             state.append(share)
         elif any("паевого инвестиционного фонда" in t.lower() for t in block):
@@ -268,12 +285,13 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
                                 _first(block, "Полное наименование") or org_inn, share, since, False))
     return CompanyCard(
         inn=inn, ogrn=ogrn, name=_first(fields, "Сокращенное наименование на русском языке") or full,
-        opf_code=next((code for prefix, code in _OPF if full.startswith(prefix)), None), okved=okved, website=None,
+        opf_code=_opf_code(full), okved=okved, website=None,
         liquidated=any(h.startswith("Сведения о прекращении юридического лица") for h in heads),
         restricted=restricted, founders_ru=tuple(ru), founders_foreign=tuple(foreign),
         persons_count=len(persons), persons_share=_total(persons), state_share=_total(state), has_state=bool(state),
         funds_count=funds, register_holder=any(h.startswith("Сведения о держателе реестра акционеров") for h in heads),
-        trademarks=())
+        trademarks=(), name_en=(_first(english, "Сокращенное наименование на английском языке")
+                                or _first(english, "Полное наименование на английском языке")))
 
 
 def section_headers(text: str) -> list[str]:
@@ -304,8 +322,9 @@ def parse_search(rows: list[dict]) -> list[OrgCandidate]:
 
 
 def search_bytes(rows: list[dict]) -> bytes:
-    return json.dumps([{k: r[k] for k in _SEARCH_KEEP if k in r} for r in rows], ensure_ascii=False,
-                      sort_keys=True).encode("utf-8")
+    """Копия поиска — только юрлица: строка ИП (k="fl") — это ФИО и ИНН физлица."""
+    return json.dumps([{k: r[k] for k in _SEARCH_KEEP if k in r} for r in rows if r.get("k") == "ul"],
+                      ensure_ascii=False, sort_keys=True).encode("utf-8")
 
 
 # --- клиент --------------------------------------------------------------------------------------------------------

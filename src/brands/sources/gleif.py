@@ -23,6 +23,14 @@ class Parent:
     exception: str | None
 
 
+# ЕГРЮЛ пишет иностранные рег. номера кириллицей, похожей на латиницу («СНЕ-106.839.680», «НЕ 333642»).
+_LOOKALIKES = str.maketrans("АВЕКМНОРСТХУавекмнорстху", "ABEKMHOPCTXYabekmhopctxy")
+
+
+def latin_lookalikes(text: str) -> str:
+    return text.translate(_LOOKALIKES)
+
+
 def _record(item: dict) -> LeiRecord:
     attrs = item.get("attributes") or {}
     entity = attrs.get("entity") or {}
@@ -46,7 +54,7 @@ class Gleif:
     def find(self, *, reg_no: str | None = None, country: str | None = None,
              name: str | None = None) -> tuple[LeiRecord | None, bytes, str]:
         if reg_no:
-            params = {"filter[entity.registeredAs]": reg_no}
+            params = {"filter[entity.registeredAs]": latin_lookalikes(reg_no)}
             if country:
                 params["filter[entity.legalAddress.country]"] = country
         elif name:
