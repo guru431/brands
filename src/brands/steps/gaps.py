@@ -53,11 +53,15 @@ def gap_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
         "ORDER BY o.gaps_checked_at IS NOT NULL, o.gaps_checked_at, o.id", GAP_ENDS).fetchall()
 
 
-def accept(claim: ExtractedClaim, text: str, subject_names: list[str]) -> bool:
-    """Правила приёма утверждения LLM (цитата, физлица, признак юрлица); те же — при перепроверке (recheck)."""
+def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_site: bool = False) -> bool:
+    """Правила приёма утверждения LLM (цитата, физлица, признак юрлица); те же — при перепроверке (recheck).
+    own_site — страница на собственном сайте юрлица: его называет сам сайт, цитата может его не называть."""
     if claim.object_type == "person":
         return False
-    if not any(verify_quote(claim.quote, text, mentions=[n]) for n in subject_names):
+    if own_site:
+        if not verify_quote(claim.quote, text):
+            return False
+    elif not any(verify_quote(claim.quote, text, mentions=[n]) for n in subject_names):
         return False
     if claim.relation == "listed":  # биржа материнской компании не переходит к дочке с общим словом в названии
         return names_in_full(claim.quote, subject_names)
@@ -107,7 +111,9 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
         counts["errors"] += 1
         return False
     counts["pages"] += 1
-    if not mentions_any(text, names):  # заглушка с кодом 200 (проверка браузера, стена cookie, SPA) или чужая страница
+    # заглушка с кодом 200 (проверка браузера, стена cookie, SPA) или чужая страница; на своём сайте юрлицо
+    # называет сам адрес
+    if not page.own_site and not mentions_any(text, names):
         counts["unmentioned"] += 1
         return False
     counts["truncated"] += int(len(text) > MAX_TEXT)  # LLM видит только начало: нужный абзац мог не попасть
@@ -118,7 +124,7 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
     except LlmError:  # шлюз недоступен — не повод откладывать юрлицо на 30 дней
         counts["errors"] += 1
         return False
-    accepted = [c for c in extracted if accept(c, text, names)]
+    accepted = [c for c in extracted if accept(c, text, names, own_site=page.own_site)]
     counts["rejected"] += len(extracted) - len(accepted)
     if accepted:
         with tx(con):  # копия страницы не сохраняется: в source — адрес и sha256 текста

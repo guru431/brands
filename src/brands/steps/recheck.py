@@ -90,23 +90,31 @@ def _retailer(con, claim, ctx):
     return REFUTED, "карточка товара называет другого производителя"
 
 
-def _page_text(claim, con, ctx) -> str | None:
+def _owner_page(con, claim, ctx) -> owner_pages.OwnerPage | None:
+    """Запись owner-pages.toml этого юрлица с адресом источника: из неё pdf_pages и own_site."""
+    key = (claim["subject"][4:], _source(con, claim)["url"])
+    return next((p for p in owner_pages.load(ctx.settings.owner_pages_path) if (p.org, p.url) == key), None)
+
+
+def _page_text(page: owner_pages.OwnerPage, ctx) -> str | None:
     """Страница-источник заново, напрямую и без кеша; не получена — None (звено не снимается)."""
-    url = _source(con, claim)["url"]
-    pdf_pages = next((p.pdf_pages for p in owner_pages.load(ctx.settings.owner_pages_path) if p.url == url), None)
     try:
-        return gaps.page_text(ctx.http, url, pdf_pages) or None
+        return gaps.page_text(ctx.http, page.url, page.pdf_pages) or None
     except (gaps.PageError, RobotsDenied):
         return None
 
 
 def _press(con, claim, ctx):
-    text = _page_text(claim, con, ctx)
+    page = _owner_page(con, claim, ctx)
+    if page is None:  # без записи не известны ни pdf_pages, ни own_site — чтение могло бы ложно опровергнуть звено
+        return UNAVAILABLE, "страницы нет в owner-pages.toml"
+    text = _page_text(page, ctx)
     org = con.execute("SELECT * FROM org WHERE id = ?", (claim["subject"][4:],)).fetchone()
     if text is None or org is None:
         return UNAVAILABLE, "страница не получена"
     names = [n for n in (org["name"], org["name_en"]) if n]
-    if not mentions_any(text, names):  # заглушка с кодом 200 (проверка браузера, стена cookie) не опровергает звено
+    # заглушка с кодом 200 (проверка браузера, стена cookie) не опровергает звено; свой сайт юрлица называет адрес
+    if not page.own_site and not mentions_any(text, names):
         return UNAVAILABLE, "на странице нет названия юрлица"
     try:
         extracted = extract_ownership(ctx.llm, subject=org["name_en"] or org["name"], text=text)
@@ -116,7 +124,7 @@ def _press(con, claim, ctx):
     # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
     keys = {match_key(org_query(n)) for n in (target or ()) if n}
     for x in extracted:
-        if not gaps.accept(x, text, names):
+        if not gaps.accept(x, text, names, own_site=page.own_site):
             continue
         if claim["relation"] == "chain_end" and claim["object"] == "end:public_company" and x.relation == "listed":
             return CONFIRMED, "страница по-прежнему это подтверждает"
