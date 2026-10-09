@@ -1,6 +1,7 @@
 """Шаг 7. Сборка: утверждения → опубликованные связи, верхние владельцы, журнал изменений, предохранитель."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections import defaultdict
@@ -36,6 +37,11 @@ class Edge:
         return f"{self.subject}|{self.relation}|{self.object}"
 
 
+def edge_id(key: str) -> str:
+    """Короткий id звена «субъект|отношение|объект» для форм сайта и жалоб (одинаков на сайте и в конвейере)."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass
 class BuildResult:
     build_id: int
@@ -44,9 +50,16 @@ class BuildResult:
     changes: list[dict]
 
 
-def load_claims(con: sqlite3.Connection) -> list[dict]:
-    rows = con.execute("SELECT c.*, s.kind AS source_kind, s.publisher, s.retrieved_at "
-                       "FROM claim c JOIN source s ON s.id = c.source_id")
+def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[dict]:
+    """Утверждения с источником и итогом последней перепроверки (check_result). Перепроверка старше последнего
+    получения источника не считается: источник собран заново позже — его слово свежее (check_result = None).
+    subject — только утверждения о нём (для current_claims этого достаточно: снимок реестра — по субъекту)."""
+    where, params = ("WHERE c.subject = ?", (subject,)) if subject else ("", ())
+    rows = con.execute(
+        "SELECT c.*, s.kind AS source_kind, s.publisher, s.retrieved_at, "
+        "(SELECT k.result FROM claim_check k WHERE k.claim_id = c.id AND k.checked_at >= s.retrieved_at "
+        "ORDER BY k.id DESC LIMIT 1) AS check_result "
+        f"FROM claim c JOIN source s ON s.id = c.source_id {where}", params)
     return [dict(r) for r in rows]
 
 
@@ -141,6 +154,8 @@ def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset
     for c in current_claims(claims):
         if c["subject"] in inactive_marks or c["object"] in inactive_marks:
             continue  # знак больше не действует по CSV Роспатента — связи с ним не публикуются
+        if c.get("check_result") == "refuted":
+            continue  # перепроверка по жалобе: источник больше этого не подтверждает
         groups[(c["subject"], c["relation"], c["object"])].append(c)
     edges = []
     for (subject, relation, obj), evidence in groups.items():

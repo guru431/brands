@@ -16,7 +16,9 @@ from brands import clock, resolve
 from brands.norm import is_generic, norm_name, translit
 
 INDEX_LEVELS = {"registry", "company_report"}
-JSON_FILES = ("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
+# Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б). Сайт собирается только на своей версии.
+CONTRACT = 2
+JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
 ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
     "Сведения ЕГРЮЛ: ФНС России, выписки https://egrul.nalog.ru",
@@ -33,6 +35,9 @@ LICENSE_TEXT = (
 CHANGES_SQL = ("SELECT c.build_id AS build, substr(b.created_at, 1, 10) AS date, c.entity, c.change, c.before, "
                "c.after FROM change_log c JOIN build b ON b.id = c.build_id AND b.status = 'ok' "
                "WHERE c.build_id <= ? ")
+RECHECKED_SQL = ("SELECT c.subject, c.relation, c.object, MAX(k.checked_at) FROM claim_check k "
+                 "JOIN claim c ON c.id = k.claim_id WHERE k.result = 'confirmed' "
+                 "GROUP BY c.subject, c.relation, c.object")
 
 
 def _edge_state(raw: str | None) -> dict | None:
@@ -183,7 +188,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         orgs.append({
             "id": ref, "slug": slugs[ref], "name": row["name"], "name_en": row["name_en"], "kind": row["kind"],
             "country": row["country"], "country_raw": row["country_raw"], "inn": row["inn"], "ogrn": row["ogrn"],
-            "lei": row["lei"], "status": row["status"],
+            "lei": row["lei"], "status": row["status"], "top": resolve.walk_up(by_subject, ref)[-1],
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
                         "since": e.valid_from} for e in own if e.relation == "owner"],
             "ends": [{"code": e.object[4:], "share": e.share_exact, "level": e.level, "sources": list(e.source_ids)}
@@ -228,9 +233,11 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
          "link_status": r["link_status"]}
         for r in con.execute(f"SELECT * FROM source WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids)]
 
+    rechecked = {f"{s}|{r}|{o}": at[:10] for s, r, o, at in con.execute(RECHECKED_SQL)}
     build = con.execute("SELECT created_at FROM build WHERE id = ?", (build_id,)).fetchone()
     return {
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
+                 "contract": CONTRACT,
                  "license": "CC BY 4.0", "attribution": ATTRIBUTION, "retailers": settings.retailer_names,
                  "counts": {"brands": len(brands), "orgs": len(orgs), "edges": len(edges)}},
         "brands": brands, "orgs": orgs,
@@ -240,7 +247,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         "trademarks": trademarks,
         "edges": [{"subject": e.subject, "relation": e.relation, "object": e.object, "share": e.share_exact,
                    "level": e.level, "valid_from": e.valid_from, "checked_at": e.checked_at,
-                   "sources": list(e.source_ids)} for e in edges],
+                   "rechecked_at": rechecked.get(e.key), "sources": list(e.source_ids)} for e in edges],
         "sources": sources,
         "changes": [_change(r) for r in con.execute(CHANGES_SQL + "ORDER BY c.id DESC LIMIT 500", (build_id,))],
     }

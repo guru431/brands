@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from brands.export import CONTRACT
 from brands.site.text import END_LABELS
 
 STRONG_LEVELS = {"registry", "company_report"}
@@ -12,6 +13,10 @@ STRONG_LEVELS = {"registry", "company_report"}
 
 def _read(export_dir: Path, name: str):
     return json.loads((export_dir / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def edge_key(subject: str, relation: str, obj: str) -> str:
+    return f"{subject}|{relation}|{obj}"
 
 
 @dataclass
@@ -27,12 +32,17 @@ class Data:
     changes: list[dict]
     strong: set[str] = field(default_factory=set)          # юрлица со связью уровня «реестр» или «отчёт компании»
     checked: dict[str, str] = field(default_factory=dict)  # юрлицо → дата последней проверки его связей
+    rechecked: dict[str, str | None] = field(default_factory=dict)  # «субъект|отношение|объект» → дата перепроверки
 
     @classmethod
     def load(cls, export_dir: Path) -> Data:
         if not (export_dir / "meta.json").is_file():
             raise FileNotFoundError(f"нет выгрузки в {export_dir}: сначала python -m brands export")
-        d = cls(meta=_read(export_dir, "meta"),
+        meta = _read(export_dir, "meta")
+        if meta.get("contract") != CONTRACT:
+            raise ValueError(f"выгрузка по контракту {meta.get('contract')}, сайт ждёт {CONTRACT}: "
+                             f"python -m brands export")
+        d = cls(meta=meta,
                 brands={b["id"]: b for b in _read(export_dir, "brands")},
                 orgs={o["id"]: o for o in _read(export_dir, "orgs")},
                 groups={g["org"]: g for g in _read(export_dir, "groups")},
@@ -41,6 +51,7 @@ class Data:
                 sources={s["id"]: s for s in _read(export_dir, "sources")},
                 edges=_read(export_dir, "edges"), changes=_read(export_dir, "changes"))
         for e in d.edges:
+            d.rechecked[edge_key(e["subject"], e["relation"], e["object"])] = e["rechecked_at"]
             for ref in (e["subject"], e["object"]):
                 if ref in d.orgs:
                     if e["level"] in STRONG_LEVELS:

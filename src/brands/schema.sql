@@ -152,6 +152,16 @@ CREATE TABLE IF NOT EXISTS change_log (
     before TEXT,
     after TEXT
 );
+-- Перепроверки утверждений (шаг recheck, план 2б): строки только добавляются; refuted в последней строке —
+-- утверждение не публикуется.
+CREATE TABLE IF NOT EXISTS claim_check (
+    id INTEGER PRIMARY KEY,
+    claim_id INTEGER NOT NULL REFERENCES claim(id),
+    checked_at TEXT NOT NULL,
+    result TEXT NOT NULL CHECK (result IN ('confirmed', 'refuted', 'unavailable')),
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS claim_check_claim ON claim_check(claim_id, id);
 CREATE TABLE IF NOT EXISTS step_run (
     id INTEGER PRIMARY KEY,
     step TEXT NOT NULL,
