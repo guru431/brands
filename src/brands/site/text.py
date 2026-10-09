@@ -1,0 +1,95 @@
+"""Подписи и форматирование для страниц: уровни, коды конца цепочки, доли, даты, страны, транслитерация."""
+from __future__ import annotations
+
+from brands import countries
+from brands.norm import norm_name, translit
+
+LEVELS = {"registry": "реестр", "company_report": "отчёт компании", "press": "пресса, 2+ источника",
+          "unconfirmed": "не подтверждено"}
+STEP_KINDS = {"trademark": "Товарный знак", "holder": "Правообладатель знака", "manufacturer": "Производитель",
+              "owner": "Владелец", "end": "Дальше"}
+END_LABELS = {
+    "persons": "Дальше — физические лица (не показываем)",
+    "ao_not_disclosed": "Учредитель — АО; акционеры АО в ЕГРЮЛ не раскрываются",
+    "access_restricted": "Сведения об участниках скрыты (ПП № 1625 / № 729)",
+    "foreign_untraced": "Иностранная компания; дальше данных нет",
+    "public_company": "Публичная компания, акции обращаются на бирже",
+    "state": "Государство (РФ, субъект, муниципалитет)",
+    "fund": "Паевой инвестиционный фонд; владельцы паёв не раскрываются",
+    "not_researched": "Не исследовано",
+}
+TM_STATUS = {"active": "действует", "expired": "не действует"}
+PUBLISHERS = {"egrul": "ЕГРЮЛ", "gleif": "GLEIF", "rospatent": "Роспатент", "magnit.ru": "Магнит"}
+_COUNTRY_OVERRIDES = {"RU": "Россия", "US": "США", "GB": "Великобритания", "AE": "ОАЭ",
+                      "VG": "Британские Виргинские острова", "KR": "Республика Корея", "MD": "Молдова",
+                      "ZZ": "страна не указана"}
+# Латиница → кириллица для поиска («rich» → «рич»): сначала длинные сочетания.
+_TO_CYR = (("shch", "щ"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ch", "ч"), ("sh", "ш"), ("yu", "ю"), ("ya", "я"),
+           ("yo", "е"), ("a", "а"), ("b", "б"), ("c", "к"), ("d", "д"), ("e", "е"), ("f", "ф"), ("g", "г"),
+           ("h", "х"), ("i", "и"), ("j", "дж"), ("k", "к"), ("l", "л"), ("m", "м"), ("n", "н"), ("o", "о"),
+           ("p", "п"), ("q", "к"), ("r", "р"), ("s", "с"), ("t", "т"), ("u", "у"), ("v", "в"), ("w", "в"),
+           ("x", "кс"), ("y", "й"), ("z", "з"))
+
+
+def pct(share: float | None) -> str:
+    if share is None:
+        return ""
+    return f"{share:.2f}".rstrip("0").rstrip(".").replace(".", ",") + "%"
+
+
+def ru_date(iso: str | None) -> str:
+    if not iso:
+        return ""
+    year, month, day = iso[:10].split("-")
+    return f"{day}.{month}.{year}"
+
+
+def plural(n: int, forms: tuple[str, str, str]) -> str:
+    n10, n100 = n % 10, n % 100
+    if n10 == 1 and n100 != 11:
+        form = forms[0]
+    elif 2 <= n10 <= 4 and not 12 <= n100 <= 14:
+        form = forms[1]
+    else:
+        form = forms[2]
+    return f"{n} {form}"
+
+
+def country_name(code: str | None) -> str:
+    if not code:
+        return ""
+    return _COUNTRY_OVERRIDES.get(code) or countries.name(code) or code
+
+
+def publisher_name(publisher: str) -> str:
+    return PUBLISHERS.get(publisher, publisher)
+
+
+def end_label(code: str, share: float | None = None, country: str | None = None) -> str:
+    if code == "persons" and share is not None:
+        return f"Дальше — физические лица, {pct(share)} (не показываем)"
+    if code == "foreign_untraced" and country:
+        return f"Иностранная компания ({country_name(country)}); дальше данных нет"
+    return END_LABELS.get(code, code)
+
+
+def to_cyrillic(s: str) -> str:
+    out, i = [], 0
+    while i < len(s):
+        for latin, cyr in _TO_CYR:
+            if s.startswith(latin, i):
+                out.append(cyr)
+                i += len(latin)
+                break
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
+
+
+def search_variants(name: str) -> list[str]:
+    """Написания для поиска: латиницей и кириллицей, без регистра и кавычек; исходное нормализованное — первым."""
+    base = norm_name(name)
+    latin = translit(base)
+    variants = [base, latin, to_cyrillic(latin)]
+    return list(dict.fromkeys(v for v in variants if v))

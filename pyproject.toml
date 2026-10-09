@@ -7,7 +7,7 @@ name = "brands"
 version = "0.1.0"
 description = "«Кто владеет»: конвейер данных о владельцах брендов"
 requires-python = ">=3.13"
-dependencies = ["httpx>=0.27,<1"]
+dependencies = ["httpx>=0.27,<1", "jinja2>=3.1,<4"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3", "pytest-timeout>=2.3"]
@@ -19,7 +19,7 @@ brands = "brands.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-brands = ["schema.sql"]
+brands = ["schema.sql", "site/templates/*", "site/static/*", "site/static/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

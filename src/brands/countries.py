@@ -26,3 +26,8 @@ def to_iso(raw: str | None) -> str | None:
     if not raw:
         return None
     return _COUNTRIES.get(re.sub(r"\s+", " ", raw.strip().upper().replace("Ё", "Е")))
+
+
+def name(code: str) -> str | None:
+    """Название страны по коду ISO для подписи: первое написание из словаря, с заглавной буквы."""
+    return next((raw.capitalize() for raw, iso in _COUNTRIES.items() if iso == code), None)

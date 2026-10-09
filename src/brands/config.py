@@ -22,6 +22,17 @@ class Category:
 
 
 @dataclass(frozen=True)
+class SiteSettings:
+    base_url: str
+    public: bool
+    contact_email: str
+    out_dir: Path
+    publish_target: str
+    publish_port: int
+    htpasswd_path: str
+
+
+@dataclass(frozen=True)
 class Settings:
     db_path: Path
     cache_dir: Path
@@ -47,6 +58,7 @@ class Settings:
     gaps_max_orgs: int
     trademarks_max_brands: int
     trademark_web_confirm: bool
+    site: SiteSettings
 
 
 def _path(env: str, value: str) -> Path:
@@ -57,7 +69,7 @@ def _path(env: str, value: str) -> Path:
 def load(path: Path | None = None) -> Settings:
     cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    paths, magnit, rules = data["paths"], data["magnit"], data["rules"]
+    paths, magnit, rules, site = data["paths"], data["magnit"], data["rules"], data["site"]
     categories = {
         cid: Category(cid, c["name"], c.get("parent")) for cid, c in data["categories"].items()
     }
@@ -89,6 +101,15 @@ def load(path: Path | None = None) -> Settings:
         gaps_max_orgs=int(rules["gaps_max_orgs"]),
         trademarks_max_brands=int(rules["trademarks_max_brands"]),
         trademark_web_confirm=bool(rules["trademark_web_confirm"]),
+        site=SiteSettings(
+            base_url=site["base_url"].rstrip("/"),
+            public=bool(site["public"]),
+            contact_email=site.get("contact_email", ""),
+            out_dir=_path("BRANDS_SITE", site["out"]),
+            publish_target=site.get("publish_target", ""),
+            publish_port=int(site.get("publish_port", 22)),
+            htpasswd_path=site.get("htpasswd_path", ""),
+        ),
     )
 
 
