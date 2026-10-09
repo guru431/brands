@@ -166,6 +166,19 @@ body.graph-open { overflow: hidden; }
 .explore-list .tags { margin: 4px 0 0; }
 .table-bar { margin: 0 0 8px; }
 
+/* Сравнение (compare.js) */
+.compare-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; margin: 0 0 12px; }
+.picker { position: relative; }
+.picker label { display: block; font-weight: 600; margin: 0 0 4px; }
+.picker input { width: 100%; padding: 8px 10px; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; }
+.compare-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.compare-col .badge, .compare-col .note { margin-left: 6px; }
+.step.common::before { background: var(--accent); }
+.step.common .note { color: var(--accent); }
+@media (max-width: 719px) {
+  .compare-pick, .compare-cols { grid-template-columns: 1fr; }
+}
 @media (max-width: 719px) {
   .explore-body { display: block; }
   .facets { display: none; }
