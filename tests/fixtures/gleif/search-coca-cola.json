@@ -1,0 +1,17 @@
+{"data": [
+  {"type": "lei-records", "id": "8945007BLGJ517U74C54", "attributes": {"lei": "8945007BLGJ517U74C54",
+   "entity": {"legalName": {"name": "The Coca-Cola Company", "language": "en"}, "otherNames": [],
+              "transliteratedOtherNames": [], "legalAddress": {"country": "AU"}, "registeredAs": "90641933027",
+              "status": "ACTIVE"},
+   "registration": {"status": "LAPSED"}}},
+  {"type": "lei-records", "id": "UWJKFUJFZ02DKWI3RY53", "attributes": {"lei": "UWJKFUJFZ02DKWI3RY53",
+   "entity": {"legalName": {"name": "THE COCA-COLA COMPANY", "language": "en"}, "otherNames": [],
+              "transliteratedOtherNames": [], "legalAddress": {"country": "US"}, "registeredAs": "88529",
+              "status": "ACTIVE"},
+   "registration": {"status": "ISSUED"}}},
+  {"type": "lei-records", "id": "549300Z7BL7FW8J5BL73", "attributes": {"lei": "549300Z7BL7FW8J5BL73",
+   "entity": {"legalName": {"name": "The Coca-Cola Company Master Retirement Trust", "language": "en"},
+              "otherNames": [], "transliteratedOtherNames": [], "legalAddress": {"country": "US"},
+              "registeredAs": null, "status": "ACTIVE"},
+   "registration": {"status": "ISSUED"}}}
+]}

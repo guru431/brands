@@ -1,9 +1,11 @@
 """GLEIF Level 2: прямой материнский (консолидирующий) родитель по LEI. Данные CC0, ключ не нужен."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+import unicodedata
+from dataclasses import dataclass, field
 
-from brands.http import Http
+from brands.http import FetchError, Http
 
 API = "https://api.gleif.org/api/v1"
 PERSON_REASONS = {"NATURAL_PERSONS"}  # NO_KNOWN_PERSON — контролирующего лица нет, это не «физлица»
@@ -15,6 +17,10 @@ class LeiRecord:
     name: str
     country: str | None
     registered_as: str | None
+    # для поиска производителя по названию (search); в сравнении записей не участвуют
+    names: tuple[str, ...] = field(default=(), compare=False)
+    entity_status: str | None = field(default=None, compare=False)
+    lei_status: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -34,10 +40,15 @@ def latin_lookalikes(text: str) -> str:
 def _record(item: dict) -> LeiRecord:
     attrs = item.get("attributes") or {}
     entity = attrs.get("entity") or {}
-    return LeiRecord(lei=attrs.get("lei") or item.get("id") or "",
-                     name=(entity.get("legalName") or {}).get("name") or "",
+    legal = (entity.get("legalName") or {}).get("name") or ""
+    others = [n.get("name") for key in ("otherNames", "transliteratedOtherNames") for n in entity.get(key) or []
+              if isinstance(n, dict) and n.get("name")]
+    return LeiRecord(lei=attrs.get("lei") or item.get("id") or "", name=legal,
                      country=(entity.get("legalAddress") or {}).get("country"),
-                     registered_as=entity.get("registeredAs"))
+                     registered_as=entity.get("registeredAs"),
+                     names=tuple(dict.fromkeys(n for n in (legal, *others) if n)),
+                     entity_status=entity.get("status"),
+                     lei_status=(attrs.get("registration") or {}).get("status"))
 
 
 def parse_records(data: dict) -> list[LeiRecord]:
@@ -45,6 +56,33 @@ def parse_records(data: dict) -> list[LeiRecord]:
     if isinstance(items, dict):
         items = [items]
     return [_record(i) for i in items if isinstance(i, dict)]
+
+
+# Юридические формы и служебные слова — не часть имени: «SANPELLEGRINO S.P.A» = «Sanpellegrino» с этикетки.
+_FORM_ABBR = re.compile(r"\b(?:s\.?\s?p\.?\s?a|s\.?\s?a\.?\s?s|s\.?\s?a|s\.?\s?l|s\.?\s?r\.?\s?l|s\.?\s?r\.?\s?o"
+                        r"|d\.?\s?o\.?\s?o|d\.?\s?d|a\.?\s?s|b\.?\s?v|n\.?\s?v)\b\.?")
+_FORM_WORDS = frozenset({"the", "and", "company", "co", "ltd", "limited", "inc", "incorporated", "corp",
+                         "corporation", "gmbh", "kg", "ag", "llc", "plc", "oy", "ab", "spa", "sa", "sl", "srl", "sro",
+                         "doo", "dd", "bv", "nv"})
+
+
+def name_key(name: str) -> str:
+    """Ключ сравнения названий: латиница без диакритики, без юридических форм и пунктуации. Нелатинское название
+    («롯데칠성음료(주)») и одна только форма («Company Ltd.») дают пустой ключ — он ни с чем не совпадает."""
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower().replace("&", " and ")
+    s = _FORM_ABBR.sub(" ", s)
+    return " ".join(w for w in re.findall(r"[a-z0-9]+", s) if w not in _FORM_WORDS)
+
+
+def _is_latin(text: str) -> bool:
+    letters = [ch for ch in text if ch.isalpha()]
+    return bool(letters) and all(unicodedata.name(ch, "").startswith("LATIN") for ch in letters)
+
+
+def latin_name(record: LeiRecord) -> str:
+    """Название для базы и сайта: юридическое, если оно латиницей, иначе первое латинское из других
+    («롯데칠성음료(주)» → «LOTTE CHILSUNG BEVERAGE Co., Ltd.»); латинского нет — юридическое."""
+    return next((n for n in (record.name, *record.names) if _is_latin(n)), record.name)
 
 
 class Gleif:
@@ -64,6 +102,18 @@ class Gleif:
         fetched = self.http.get(f"{API}/lei-records", params=params, robots=False)
         records = parse_records(fetched.json()) if fetched.status == 200 else []
         return (records[0] if len(records) == 1 else None), fetched.content, fetched.url
+
+    def search(self, name: str) -> list[LeiRecord]:
+        """Кандидаты по названию: legalName (GLEIF ищет по словам) и полнотекстовый поиск, без повторов по LEI.
+        Ответ не 200 — FetchError: название уходит на повтор."""
+        found: dict[str, LeiRecord] = {}
+        for key in ("filter[entity.legalName]", "filter[fulltext]"):
+            fetched = self.http.get(f"{API}/lei-records", params={key: name, "page[size]": 50}, robots=False)
+            if fetched.status != 200:
+                raise FetchError(f"GLEIF: HTTP {fetched.status} на поиск «{name}»", status=fetched.status)
+            for record in parse_records(fetched.json()):
+                found.setdefault(record.lei, record)
+        return list(found.values())
 
     def parent(self, lei: str) -> tuple[Parent, bytes, str]:
         url = f"{API}/lei-records/{lei}/direct-parent"
