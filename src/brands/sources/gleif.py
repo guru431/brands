@@ -60,7 +60,7 @@ def parse_records(data: dict) -> list[LeiRecord]:
 
 # Юридические формы и служебные слова — не часть имени: «SANPELLEGRINO S.P.A» = «Sanpellegrino» с этикетки.
 _FORM_ABBR = re.compile(r"\b(?:s\.?\s?p\.?\s?a|s\.?\s?a\.?\s?s|s\.?\s?a|s\.?\s?l|s\.?\s?r\.?\s?l|s\.?\s?r\.?\s?o"
-                        r"|d\.?\s?o\.?\s?o|d\.?\s?d|a\.?\s?s|b\.?\s?v|n\.?\s?v)\b\.?")
+                        r"|d\.?\s?o\.?\s?o|d\.?\s?d|a\.?\s?s|a\.?\s?d|b\.?\s?v|n\.?\s?v)\b\.?")
 _FORM_WORDS = frozenset({"the", "and", "company", "co", "ltd", "limited", "inc", "incorporated", "corp",
                          "corporation", "gmbh", "kg", "ag", "llc", "plc", "oy", "ab", "spa", "sa", "sl", "srl", "sro",
                          "doo", "dd", "bv", "nv"})
