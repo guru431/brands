@@ -1,12 +1,14 @@
-"""Шаг 2. Производитель с этикетки → юрлицо с ИНН: поиск в ЕГРЮЛ, точное совпадение или выбор LLM из кандидатов."""
+"""Шаг 2. Производитель с этикетки → юрлицо с ИНН: поиск в ЕГРЮЛ, точное совпадение или выбор LLM из кандидатов.
+Подсказка LLM, допустимые ОКВЭД и сокращения этикеток — из профилей разделов полки ([profiles] в конфиге)."""
 from __future__ import annotations
 
 import dataclasses
 import re
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 
 from brands import clock, store
+from brands.config import Profile
 from brands.db import tx
 from brands.http import FetchError
 from brands.llm import LlmError, choose_candidate
@@ -15,22 +17,13 @@ from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
 from brands.sources.gleif import LeiRecord, is_person, latin_name, name_key
 from brands.steps import foreign
 
-CONTEXT = ("Производитель безалкогольных напитков или пива; название взято с этикетки товара в «Магните». "
-           "ОКВЭД 11.07 — производство безалкогольных напитков и минеральных вод, 11.05 — пива, 10.32 — соков.")
-FOREIGN_CONTEXT = ("Зарубежный производитель напитков с этикетки товара в «Магните»; в ЕГРЮЛ не найден. "
+FOREIGN_CONTEXT = ("Зарубежный производитель с этикетки товара в «Магните» (разделы: {sections}); в ЕГРЮЛ не найден. "
                    "Бренды этого производителя на полке: {brands}.")
 _LATIN = re.compile(r"[A-Za-z]")
 RETRY_DAYS = 30
 MAX_CANDIDATES = 10
 # Поиск ЕГРЮЛ ОКВЭД не отдаёт: его берём из выписки, но только у лучших кандидатов — каждая выписка ~6 запросов.
 OKVED_CANDIDATES = 3
-# С таким ОКВЭД единственное точное совпадение принимается без LLM: пищевое производство, напитки, опт продуктов.
-PLAUSIBLE_OKVED = ("10.", "11.", "46.3")
-# Сокращения на этикетках «Магнита» («Балтика ПК», «Ставропольский ПЗ», целиком «МПК»): поиск ЕГРЮЛ их не раскрывает.
-# Раскрытый запрос — второй, если сырой не дал точного совпадения: «ПК» бывает и производственной компанией.
-LABEL_ABBREVIATIONS = {"пк": "пивоваренная компания", "пз": "пивоваренный завод", "ск": "соковая компания",
-                       "аф": "агрофирма", "мпк": "московская пивоваренная компания",
-                       "опх": "объединенные пивоварни хейнекен"}
 MIN_QUERY = 4  # по трём буквам поиск ЕГРЮЛ даёт сотни случайных юрлиц
 _ZMV = re.compile(r"\bзавод минеральных вод\b")
 _LAT2CYR = (("shch", "щ"), ("sh", "ш"), ("ch", "ч"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ya", "я"), ("yu", "ю"),
@@ -47,11 +40,25 @@ def search_query(raw: str) -> str:
     return query
 
 
-def search_queries(raw: str) -> list[str]:
-    """Запросы к поиску по очереди: сырой (если не слишком короткий) и с раскрытыми сокращениями этикетки."""
+def search_queries(raw: str, profiles: Sequence[Profile], common: Mapping[str, str]) -> list[str]:
+    """Запросы к поиску по очереди: сырой и по одному на профиль раздела с раскрытыми сокращениями этикетки
+    («Балтика ПК» → «балтика пивоваренная компания»); словарь профиля дополняет общий и перекрывает его. Повторы и
+    запросы короче MIN_QUERY отбрасываются."""
     query = search_query(raw)
-    expanded = " ".join(LABEL_ABBREVIATIONS.get(w, w) for w in query.split())
-    return [q for q in dict.fromkeys((query, expanded)) if len(q) >= MIN_QUERY]
+    expanded = (" ".join({**common, **p.abbreviations}.get(w, w) for w in query.split()) for p in profiles)
+    return [q for q in dict.fromkeys((query, *expanded)) if len(q) >= MIN_QUERY]
+
+
+def name_profiles(con: sqlite3.Connection, settings, name_norm: str) -> list[Profile]:
+    """Профили разделов, где на полке есть карточки этого производителя, в порядке settings.profiles. Категория, которой
+    уже нет в конфиге, не учитывается; карточек нет — все профили."""
+    tops = set()
+    for (category_id,) in con.execute("SELECT DISTINCT category_id FROM shelf_item WHERE manufacturer_norm = ?",
+                                      (name_norm,)):
+        category = settings.categories.get(category_id)
+        if category is not None:
+            tops.add(category.parent or category.id)
+    return [p for key, p in settings.profiles.items() if key in tops] or list(settings.profiles.values())
 
 
 def _words(name: str) -> frozenset[str]:
@@ -79,15 +86,18 @@ def _describe(c: OrgCandidate) -> str:
     return f"{c.name_full or c.name_short} | ИНН {c.inn} | ОКВЭД {c.okved or '-'} | регион {c.region or '-'} | {state}"
 
 
-def resolve_name(egrul, llm, raw: str, min_conf: float,
-                 retailer_inns: Collection[str] = ()) -> tuple[OrgCandidate | None, float, str, bool]:
-    """Последнее в ответе — нашлись ли в ЕГРЮЛ действующие юрлица с точно таким названием: тогда название российское,
+def resolve_name(egrul, llm, raw: str, min_conf: float, retailer_inns: Collection[str], profiles: Sequence[Profile],
+                 common: Mapping[str, str]) -> tuple[OrgCandidate | None, float, str, bool]:
+    """profiles — разделы полки этого названия (name_profiles): точное совпадение без LLM принимается, если ОКВЭД
+    начинается с префикса любого из них; подсказка LLM — их подсказки, по строке на раздел.
+    Последнее в ответе — нашлись ли в ЕГРЮЛ действующие юрлица с точно таким названием: тогда название российское,
     даже если выбрать из них не удалось («Ascania» — десятки ООО «АСКАНИЯ»), и в GLEIF его не ищут."""
+    plausible = tuple(prefix for p in profiles for prefix in p.okved)
     word_sets: list[frozenset[str]] = []
     pool: dict[str, OrgCandidate] = {}  # действующие кандидаты всех запросов по ИНН, в порядке выдачи ЕГРЮЛ
     checked: set[str] = set()
     namesakes = False
-    for query in search_queries(raw):
+    for query in search_queries(raw, profiles, common):
         words = _words(query)
         word_sets.append(words)
         candidates, _ = egrul.search(query)
@@ -107,7 +117,7 @@ def resolve_name(egrul, llm, raw: str, min_conf: float,
         card, _ = egrul.company(found.inn)
         found = pool[found.inn] = dataclasses.replace(found, okved=card.okved)
         checked.add(found.inn)
-        if found.okved is None or found.okved.startswith(PLAUSIBLE_OKVED):
+        if found.okved is None or found.okved.startswith(plausible):
             return found, 1.0, "parser", True
         # название совпало, а деятельность чужая («Айсберг» — прокат техники): следующий запрос, затем LLM с ОКВЭД
     if not pool or llm is None:
@@ -115,7 +125,8 @@ def resolve_name(egrul, llm, raw: str, min_conf: float,
     # лучшие — с наибольшей долей общих слов с любым из запросов; при равенстве — порядок выдачи ЕГРЮЛ
     active = sorted(pool.values(), key=lambda c: -max(_similarity(w, c) for w in word_sets))[:MAX_CANDIDATES]
     active[:OKVED_CANDIDATES] = [c if c.inn in checked else _with_okved(egrul, c) for c in active[:OKVED_CANDIDATES]]
-    index, confidence = choose_candidate(llm, query=raw, context=CONTEXT, candidates=[_describe(c) for c in active])
+    index, confidence = choose_candidate(llm, query=raw, context="\n".join(p.context for p in profiles),
+                                         candidates=[_describe(c) for c in active])
     if index is None or confidence < min_conf:
         return None, confidence, "llm", namesakes
     return active[index], confidence, "llm", namesakes
@@ -143,14 +154,15 @@ def gleif_candidates(gleif, raw: str) -> list[LeiRecord]:
     return [r for r in hits if r.lei_status == "ISSUED"] or [r for r in hits if r.lei_status == "LAPSED"]
 
 
-def resolve_foreign(gleif, llm, raw: str, brands: list[str], min_conf: float) -> tuple[LeiRecord | None, float]:
+def resolve_foreign(gleif, llm, raw: str, brands: list[str], min_conf: float,
+                    profiles: Sequence[Profile]) -> tuple[LeiRecord | None, float]:
     candidates = gleif_candidates(gleif, raw)
     if not candidates or llm is None:
         return None, 0.0
     lines = [f"{latin_name(r)} | {r.country or '-'} | LEI {'выдан' if r.lei_status == 'ISSUED' else 'просрочен'}"
              for r in candidates]
-    index, confidence = choose_candidate(llm, query=raw, context=FOREIGN_CONTEXT.format(brands=", ".join(brands) or "-"),
-                                         candidates=lines)
+    context = FOREIGN_CONTEXT.format(sections=", ".join(p.name for p in profiles), brands=", ".join(brands) or "-")
+    index, confidence = choose_candidate(llm, query=raw, context=context, candidates=lines)
     if index is None or confidence < min_conf:
         return None, confidence
     return candidates[index], confidence
@@ -201,18 +213,20 @@ def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, 
         "OR (status = 'unresolved' AND resolved_at < ?) ORDER BY name_norm", (clock.days_ago_iso(RETRY_DAYS),),
     ).fetchall()
     for row in pending:
-        if not search_queries(row["raw_name"]):
+        profiles = name_profiles(con, settings, row["name_norm"])
+        if not search_queries(row["raw_name"], profiles, settings.label_abbreviations):
             with tx(con):
                 _mark(con, row["name_norm"], None, "unresolved", None, None)
             counts["unresolved"] += 1
             continue
         record = None
         try:
-            candidate, confidence, method, namesakes = resolve_name(egrul, llm, row["raw_name"],
-                                                                    settings.llm_min_confidence, retailer_inns)
+            candidate, confidence, method, namesakes = resolve_name(
+                egrul, llm, row["raw_name"], settings.llm_min_confidence, retailer_inns, profiles,
+                settings.label_abbreviations)
             if candidate is None and not namesakes and gleif is not None and has_latin(row["raw_name"]):
                 record, foreign_conf = resolve_foreign(gleif, llm, row["raw_name"], shelf_brands(con, row["name_norm"]),
-                                                       settings.llm_min_confidence)
+                                                       settings.llm_min_confidence, profiles)
                 if record is not None:
                     confidence, method = foreign_conf, "llm"
         except EgrulLimit:
