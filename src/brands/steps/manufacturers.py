@@ -10,7 +10,7 @@ from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
 from brands.llm import LlmError, choose_candidate
-from brands.norm import org_query
+from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
 from brands.sources.gleif import LeiRecord, latin_name, name_key
 from brands.steps import foreign
@@ -174,13 +174,17 @@ def _mark(con, name_norm: str, org_id: str | None, status: str, confidence: floa
                 "WHERE name_norm = ?", (org_id, status, confidence, method, clock.now_iso(), name_norm))
 
 
-def link_brands(con: sqlite3.Connection) -> int:
+def link_brands(con: sqlite3.Connection, label_errors: Collection[tuple[str, str]] = ()) -> int:
+    """label_errors — пары (производитель, бренд) из settings.label_errors: ошибки карточек, звена не будет."""
     rows = con.execute(
-        "SELECT s.brand_id, s.source_id, m.org_id, m.method, m.confidence FROM shelf_item s "
-        "JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm WHERE m.status = 'resolved'").fetchall()
+        "SELECT s.brand_id, s.brand_raw, s.manufacturer_norm, s.source_id, m.org_id, m.method, m.confidence "
+        "FROM shelf_item s JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm "
+        "WHERE m.status = 'resolved'").fetchall()
     created = 0
     with tx(con):
         for r in rows:
+            if (r["manufacturer_norm"], match_key(r["brand_raw"])) in label_errors:
+                continue
             if store.add_claim(con, subject=store.ref("brand", r["brand_id"]), relation="manufacturer",
                                obj=store.ref("org", r["org_id"]), source_id=r["source_id"], method=r["method"],
                                confidence=r["confidence"]):
@@ -231,5 +235,5 @@ def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, 
             else:
                 _mark(con, row["name_norm"], _save_org(con, candidate), "resolved", confidence, method)
                 counts["resolved"] += 1
-    counts["claims"] = link_brands(con)
+    counts["claims"] = link_brands(con, settings.label_errors)
     return counts

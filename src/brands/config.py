@@ -6,6 +6,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from brands.norm import match_key, org_query
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = ROOT / "config" / "brands.toml"
 
@@ -45,6 +47,8 @@ class Settings:
     magnit_max_pages: int
     magnit_categories: dict[str, str]
     generic_brand_names: frozenset[str]
+    # (производитель с этикетки — org_query, бренд — match_key): ошибки карточек, звено «бренд → производитель» не ставится
+    label_errors: frozenset[tuple[str, str]]
     categories: dict[str, Category]
     retailer_inns: dict[str, tuple[str, ...]]
     retailer_names: dict[str, str]
@@ -86,6 +90,7 @@ def load(path: Path | None = None) -> Settings:
         magnit_max_pages=int(magnit["max_pages"]),
         magnit_categories=dict(magnit["categories"]),
         generic_brand_names=frozenset(magnit["generic_brand_names"]),
+        label_errors=frozenset((org_query(maker), match_key(brand)) for maker, brand in magnit.get("label_errors", [])),
         categories=categories,
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
