@@ -80,10 +80,13 @@ def _describe(c: OrgCandidate) -> str:
 
 
 def resolve_name(egrul, llm, raw: str, min_conf: float,
-                 retailer_inns: Collection[str] = ()) -> tuple[OrgCandidate | None, float, str]:
+                 retailer_inns: Collection[str] = ()) -> tuple[OrgCandidate | None, float, str, bool]:
+    """Последнее в ответе — нашлись ли в ЕГРЮЛ действующие юрлица с точно таким названием: тогда название российское,
+    даже если выбрать из них не удалось («Ascania» — десятки ООО «АСКАНИЯ»), и в GLEIF его не ищут."""
     word_sets: list[frozenset[str]] = []
     pool: dict[str, OrgCandidate] = {}  # действующие кандидаты всех запросов по ИНН, в порядке выдачи ЕГРЮЛ
     checked: set[str] = set()
+    namesakes = False
     for query in search_queries(raw):
         words = _words(query)
         word_sets.append(words)
@@ -92,29 +95,30 @@ def resolve_name(egrul, llm, raw: str, min_conf: float,
         for c in active:
             pool.setdefault(c.inn, c)
         exact = [c for c in active if words in (_words(c.name_short), _words(c.name_full))]
+        namesakes = namesakes or bool(exact)
         # изготовитель собственной марки — сама сеть («Тандер»): из одноимённых берём её, ОКВЭД торговли тут не довод
         exact = [c for c in exact if c.inn in retailer_inns] or exact
         if len(exact) != 1:
             continue
         found = exact[0]
         if found.inn in retailer_inns:
-            return found, 1.0, "parser"
+            return found, 1.0, "parser", True
         # сбой выписки (EgrulError) не принимает юрлицо вслепую: run пометит название и повторит через RETRY_DAYS
         card, _ = egrul.company(found.inn)
         found = pool[found.inn] = dataclasses.replace(found, okved=card.okved)
         checked.add(found.inn)
         if found.okved is None or found.okved.startswith(PLAUSIBLE_OKVED):
-            return found, 1.0, "parser"
+            return found, 1.0, "parser", True
         # название совпало, а деятельность чужая («Айсберг» — прокат техники): следующий запрос, затем LLM с ОКВЭД
     if not pool or llm is None:
-        return None, 0.0, "parser"
+        return None, 0.0, "parser", namesakes
     # лучшие — с наибольшей долей общих слов с любым из запросов; при равенстве — порядок выдачи ЕГРЮЛ
     active = sorted(pool.values(), key=lambda c: -max(_similarity(w, c) for w in word_sets))[:MAX_CANDIDATES]
     active[:OKVED_CANDIDATES] = [c if c.inn in checked else _with_okved(egrul, c) for c in active[:OKVED_CANDIDATES]]
     index, confidence = choose_candidate(llm, query=raw, context=CONTEXT, candidates=[_describe(c) for c in active])
     if index is None or confidence < min_conf:
-        return None, confidence, "llm"
-    return active[index], confidence, "llm"
+        return None, confidence, "llm", namesakes
+    return active[index], confidence, "llm", namesakes
 
 
 def has_latin(raw: str) -> bool:
@@ -200,9 +204,9 @@ def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, 
             continue
         record = None
         try:
-            candidate, confidence, method = resolve_name(egrul, llm, row["raw_name"], settings.llm_min_confidence,
-                                                         retailer_inns)
-            if candidate is None and gleif is not None and has_latin(row["raw_name"]):
+            candidate, confidence, method, namesakes = resolve_name(egrul, llm, row["raw_name"],
+                                                                    settings.llm_min_confidence, retailer_inns)
+            if candidate is None and not namesakes and gleif is not None and has_latin(row["raw_name"]):
                 record, foreign_conf = resolve_foreign(gleif, llm, row["raw_name"], shelf_brands(con, row["name_norm"]),
                                                        settings.llm_min_confidence)
                 if record is not None:
