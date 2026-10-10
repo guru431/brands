@@ -21,6 +21,7 @@ class LeiRecord:
     names: tuple[str, ...] = field(default=(), compare=False)
     entity_status: str | None = field(default=None, compare=False)
     lei_status: str | None = field(default=None, compare=False)
+    category: str | None = field(default=None, compare=False)  # SOLE_PROPRIETOR — человек (is_person)
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,13 @@ def _record(item: dict) -> LeiRecord:
                      registered_as=entity.get("registeredAs"),
                      names=tuple(dict.fromkeys(n for n in (legal, *others) if n)),
                      entity_status=entity.get("status"),
-                     lei_status=(attrs.get("registration") or {}).get("status"))
+                     lei_status=(attrs.get("registration") or {}).get("status"),
+                     category=entity.get("category"))
+
+
+def is_person(record: LeiRecord) -> bool:
+    """LEI предпринимателя: юридическое название — имя человека, в базу и на сайт его не пишут."""
+    return record.category == "SOLE_PROPRIETOR"
 
 
 def parse_records(data: dict) -> list[LeiRecord]:
@@ -111,7 +118,11 @@ class Gleif:
             fetched = self.http.get(f"{API}/lei-records", params={key: name, "page[size]": 50}, robots=False)
             if fetched.status != 200:
                 raise FetchError(f"GLEIF: HTTP {fetched.status} на поиск «{name}»", status=fetched.status)
-            for record in parse_records(fetched.json()):
+            try:
+                data = fetched.json()
+            except ValueError as exc:  # страница обслуживания с кодом 200 — тоже сбой источника
+                raise FetchError(f"GLEIF: не JSON на поиск «{name}»", status=200, body=fetched.content[:200]) from exc
+            for record in parse_records(data):
                 found.setdefault(record.lei, record)
         return list(found.values())
 

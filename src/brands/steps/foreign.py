@@ -6,7 +6,7 @@ import sqlite3
 from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
-from brands.sources.gleif import PERSON_REASONS, LeiRecord, latin_name
+from brands.sources.gleif import PERSON_REASONS, LeiRecord, is_person, latin_name
 
 
 def _due_ids(con: sqlite3.Connection, max_age_days: int) -> list[str]:
@@ -37,6 +37,8 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
             record, content, url = gleif.find(reg_no=org["reg_no"], country=org["country"])
         else:
             record, content, url = gleif.find(name=org["name_en"] or org["name"])
+        if record and is_person(record):  # LEI предпринимателя — имя человека, в name_en его не пишем
+            record = None
         if record:
             lei = record.lei
             counts["found"] += 1
@@ -51,14 +53,15 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
                         (lei, record.name if record else None, org["id"]))
             parent, content, url = gleif.parent(lei)
             source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
-            pid = org_for_record(con, parent.record) if parent.record else None
+            person = parent.record is not None and is_person(parent.record)  # родитель — предприниматель
+            pid = org_for_record(con, parent.record) if parent.record and not person else None
             if pid and pid != org["id"]:
                 store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", pid),
                                 source_id=source_id, method="parser")
                 counts["parents"] += 1
                 discovered.append(pid)
             else:
-                code = "persons" if parent.exception in PERSON_REASONS else "foreign_untraced"
+                code = "persons" if person or parent.exception in PERSON_REASONS else "foreign_untraced"
                 store.add_claim(con, subject=subject, relation="chain_end", obj=f"end:{code}", source_id=source_id,
                                 method="parser")
         con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org["id"]))

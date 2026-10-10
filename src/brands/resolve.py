@@ -5,10 +5,12 @@ import hashlib
 import json
 import sqlite3
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 
 from brands import clock
 from brands.db import tx
+from brands.norm import match_key
 
 LEVEL_RANK = {"registry": 3, "company_report": 2, "press": 1, "unconfirmed": 0}
 KIND_LEVEL = {"registry": "registry", "company_report": "company_report", "retailer": "company_report",
@@ -148,15 +150,18 @@ def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], e
     return out
 
 
-def shelf_makers(con: sqlite3.Connection) -> dict[str, frozenset[str]]:
+def shelf_makers(con: sqlite3.Connection,
+                 label_errors: Collection[tuple[str, str]] = ()) -> dict[str, frozenset[str]]:
     """Текущие производители брендов по этикеткам: бренд → юрлица, которые называют его строки shelf_item сейчас
     (manufacturer_norm разрешён в manufacturer_name). Бренд на полке без разрешённого производителя — пустое
-    множество."""
+    множество. Строка из label_errors (ошибка карточки) производителя не называет: звено, опубликованное до записи
+    пары в конфиг, становится устаревшим."""
     makers: dict[str, set[str]] = defaultdict(set)
-    for brand_id, org_id in con.execute(
-            "SELECT s.brand_id, m.org_id FROM shelf_item s LEFT JOIN manufacturer_name m "
-            "ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved'"):
-        makers[f"brand:{brand_id}"] |= {f"org:{org_id}"} if org_id else set()
+    for brand_id, org_id, maker_norm, brand_raw in con.execute(
+            "SELECT s.brand_id, m.org_id, s.manufacturer_norm, s.brand_raw FROM shelf_item s "
+            "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved'"):
+        named = org_id and (maker_norm, match_key(brand_raw)) not in label_errors
+        makers[f"brand:{brand_id}"] |= {f"org:{org_id}"} if named else set()
     return {brand: frozenset(orgs) for brand, orgs in makers.items()}
 
 
@@ -275,7 +280,7 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
         "SELECT DISTINCT c.object FROM claim c JOIN tm_registry t ON t.reg_no = substr(c.object, 4) "
         "WHERE c.relation = 'uses_trademark' AND t.actual = 0"))
     edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
-                        inactive_marks=inactive, makers=shelf_makers(con))
+                        inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors))
     tops = top_owners(edges)
     new_edges = {e.key: e for e in edges}
     changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False

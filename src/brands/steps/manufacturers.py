@@ -12,7 +12,7 @@ from brands.http import FetchError
 from brands.llm import LlmError, choose_candidate
 from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
-from brands.sources.gleif import LeiRecord, latin_name, name_key
+from brands.sources.gleif import LeiRecord, is_person, latin_name, name_key
 from brands.steps import foreign
 
 CONTEXT = ("Производитель безалкогольных напитков или пива; название взято с этикетки товара в «Магните». "
@@ -138,8 +138,8 @@ def gleif_candidates(gleif, raw: str) -> list[LeiRecord]:
     key = name_key(raw)
     if not key:
         return []
-    hits = [r for r in gleif.search(raw)
-            if r.entity_status == "ACTIVE" and key in {name_key(n) for n in r.names or (r.name,)}]
+    hits = [r for r in gleif.search(raw) if r.entity_status == "ACTIVE" and not is_person(r)
+            and key in {name_key(n) for n in r.names or (r.name,)}]
     return [r for r in hits if r.lei_status == "ISSUED"] or [r for r in hits if r.lei_status == "LAPSED"]
 
 
