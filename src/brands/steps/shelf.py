@@ -38,6 +38,9 @@ def _forget_individuals(con: sqlite3.Connection) -> None:
 def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
     _forget_individuals(con)
     counts = {"pages": 0, "products": 0, "skipped": 0, "brands_new": 0, "errors": 0}
+    # бренд и производитель в карточке от магазина не зависят, а адрес с другим shopCode мимо кеша: пара
+    # (карточка, категория) читается за прогон один раз — категория бренда по-прежнему берётся из каждой категории
+    read: set[tuple[str, str]] = set()
     for shop in settings.magnit_shops:
         for cat_path, category_id in settings.magnit_categories.items():
             seen: set[str] = set()
@@ -53,6 +56,9 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                     break
                 seen.update(fresh)
                 for path in fresh:
+                    if (path, category_id) in read:
+                        continue
+                    read.add((path, category_id))
                     read_product(con, http, settings, shop, path, category_id, counts)
     return counts
 
