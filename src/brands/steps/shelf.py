@@ -46,7 +46,7 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
             seen: set[str] = set()
             for page in range(1, settings.magnit_max_pages + 1):
                 url = magnit.category_url(cat_path, shop=shop, shop_type=settings.magnit_shop_type, page=page)
-                fetched = http.get(url, max_age_days=1)
+                fetched = http.get(url, max_age_days=1, headers=magnit.shop_cookie(shop))
                 counts["pages"] += 1
                 if fetched.status != 200:
                     counts["errors"] += page == 1  # первая страница категории недоступна — ошибка источника

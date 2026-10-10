@@ -30,6 +30,12 @@ def category_url(path: str, *, shop: str, shop_type: str, page: int) -> str:
     return url if page == 1 else f"{url}&page={page}"
 
 
+def shop_cookie(shop: str) -> dict[str, str]:
+    """Магазин каталога выбирает cookie shopCode (код в кавычках), а не параметр адреса: без неё magnit.ru отдаёт
+    магазин по умолчанию 992301 при любом shopCode в адресе (проверено 2026-10-10). Карточке товара она не нужна."""
+    return {"Cookie": f"shopCode=%22{shop}%22"}
+
+
 def product_url(path: str, *, shop: str, shop_type: str) -> str:
     return f"{BASE}{path}?shopCode={shop}&shopType={shop_type}"
 
