@@ -83,8 +83,10 @@ def _path(env: str, value: str) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
-def _abbreviations(raw: dict) -> dict[str, str]:
+def _abbreviations(raw: dict, where: str) -> dict[str, str]:
     """Сокращения сравниваются со словами org_query — в нижнем регистре."""
+    if not all(isinstance(v, str) and v for v in raw.values()):
+        raise ValueError(f"{where}: раскрытие сокращения — непустая строка")
     return {k.lower(): v.lower() for k, v in raw.items()}
 
 
@@ -106,10 +108,14 @@ def _profiles(raw: dict, categories: dict[str, Category]) -> dict[str, Profile]:
     profiles = {}
     for cid in tops:
         p = raw[cid]
-        if not p.get("okved") or not str(p.get("context", "")).strip():
-            raise ValueError(f"profiles.{cid}: пустой okved или context")
-        profiles[cid] = Profile(cid, categories[cid].name, tuple(p["okved"]), p["context"],
-                                _abbreviations(p.get("abbreviations", {})))
+        okved, context = p.get("okved"), p.get("context")
+        # пустой префикс сделал бы правдоподобным любой ОКВЭД, строка вместо списка — префиксы из её символов
+        if not (isinstance(okved, list) and okved and all(isinstance(o, str) and o for o in okved)):
+            raise ValueError(f"profiles.{cid}: okved — непустой список непустых строк")
+        if not (isinstance(context, str) and context.strip()):
+            raise ValueError(f"profiles.{cid}: пустой context")
+        profiles[cid] = Profile(cid, categories[cid].name, tuple(okved), context,
+                                _abbreviations(p.get("abbreviations", {}), f"profiles.{cid}"))
     return profiles
 
 
@@ -138,7 +144,7 @@ def load(path: Path | None = None) -> Settings:
         label_errors=frozenset((org_query(maker), match_key(brand)) for maker, brand in magnit.get("label_errors", [])),
         categories=categories,
         profiles=_profiles(data.get("profiles", {}), categories),
-        label_abbreviations=_abbreviations(data.get("label_abbreviations", {})),
+        label_abbreviations=_abbreviations(data.get("label_abbreviations", {}), "label_abbreviations"),
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
         host_intervals={k: float(v) for k, v in data["intervals"].items()},
