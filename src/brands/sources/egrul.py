@@ -179,8 +179,9 @@ def _fraction(value: str | None) -> float | None:
 
 
 def _share(fields: list[str]) -> float | None:
-    """Доля в процентах: проценты, десятичная или простая дробь. Из номинала и уставного капитала не считается: их
-    вносят разные записи, и они расходятся (у ФГУП «Росморпорт» номинал доли РФ — 53% нынешнего уставного фонда)."""
+    """Доля в процентах: проценты, десятичная или простая дробь. Из номинала и уставного капитала здесь не считается:
+    их вносят разные записи, и они расходятся (у ФГУП «Росморпорт» номинал доли РФ — 53% нынешнего уставного фонда);
+    см. _nominal_shares."""
     if (n := _number(_first(fields, "Размер доли (в процентах)"))) is not None:
         return round(n, 4)
     if (n := _number(_first(fields, "Размер доли (в десятичных дробях)"))) is not None:
@@ -190,6 +191,15 @@ def _share(fields: list[str]) -> float | None:
         if (n := _fraction(_first(fields, label))) is not None:  # дробь бывает и в строке номинала: «7969347 100/100»
             return n
     return None
+
+
+def _nominal_shares(blocks: list[list[str]], capital: float | None) -> list[float] | None:
+    """Доли из номиналов, когда процента нет ни у одного участника («Лебедянский Холдингс»): только если номиналы всех
+    участников в сумме дают уставный капитал — тогда записи согласованы."""
+    nominals = [_number(_first(block, "Номинальная стоимость доли (в рублях)")) for block in blocks]
+    if not capital or not nominals or None in nominals or abs(sum(nominals) - capital) >= 0.01:
+        return None
+    return [round(n / capital * 100, 4) for n in nominals]
 
 
 def _restricted(text: str) -> bool:
@@ -252,7 +262,7 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
     m = re.search(r"^ОГРН ([\d ]+)$", header, re.M)
     ogrn = _digits(m.group(1)) if m else _digits(_first(fields, "ОГРН"))
 
-    section, okved, english = "", None, []
+    section, okved, english, capital = "", None, [], None
     for e in events:
         if e.kind == "hdr":
             section = e.text
@@ -262,12 +272,17 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
             okved = code.group(0) if code else None
         elif section.startswith(_ENGLISH):
             english.append(e.text)
+        elif capital is None and section.startswith("Сведения об уставном капитале"):
+            capital = _number(_after(e.text, "Размер (в рублях)"))
 
     blocks, restricted = _blocks(events)
     sole_blocks = sum(sole for sole, _ in blocks)
+    shares = [_share(block) for _, block in blocks]
+    if shares and all(s is None for s in shares):
+        shares = _nominal_shares([block for _, block in blocks], capital) or shares
     ru, foreign, persons, state, funds = [], [], [], [], 0
-    for sole, block in blocks:
-        since, share = _iso(_first(block, _BLOCK)), _share(block)
+    for (sole, block), share in zip(blocks, shares):
+        since = _iso(_first(block, _BLOCK))
         if share is None and sole and sole_blocks == 1:  # единственный акционер — 100%, процента в выписке нет
             share = 100.0
         if any(t.startswith(_ROLE) for t in block):
