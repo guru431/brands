@@ -24,6 +24,17 @@ class Category:
 
 
 @dataclass(frozen=True)
+class Profile:
+    """Профиль раздела верхнего уровня для шага manufacturers (спецификация 2А, раздел 3): префиксы ОКВЭД, при которых
+    точное совпадение принимается без LLM, подсказка LLM и сокращения этикеток раздела."""
+    id: str
+    name: str
+    okved: tuple[str, ...]
+    context: str
+    abbreviations: dict[str, str]
+
+
+@dataclass(frozen=True)
 class SiteSettings:
     base_url: str
     public: bool
@@ -50,6 +61,9 @@ class Settings:
     # (производитель с этикетки — org_query, бренд — match_key): ошибки карточек, звено «бренд → производитель» не ставится
     label_errors: frozenset[tuple[str, str]]
     categories: dict[str, Category]
+    # профили разделов верхнего уровня (по id категории без parent, в порядке [categories]) и общие сокращения этикеток
+    profiles: dict[str, Profile]
+    label_abbreviations: dict[str, str]
     retailer_inns: dict[str, tuple[str, ...]]
     retailer_names: dict[str, str]
     host_intervals: dict[str, float]
@@ -69,6 +83,36 @@ def _path(env: str, value: str) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
+def _abbreviations(raw: dict) -> dict[str, str]:
+    """Сокращения сравниваются со словами org_query — в нижнем регистре."""
+    return {k.lower(): v.lower() for k, v in raw.items()}
+
+
+def _check_tree(categories: dict[str, Category]) -> None:
+    """Дерево категорий — два уровня: parent — существующая категория верхнего уровня."""
+    for c in categories.values():
+        if c.parent is not None and (c.parent not in categories or categories[c.parent].parent is not None):
+            raise ValueError(f"категория {c.id}: parent {c.parent!r} — не категория верхнего уровня")
+
+
+def _profiles(raw: dict, categories: dict[str, Category]) -> dict[str, Profile]:
+    tops = [c.id for c in categories.values() if c.parent is None]
+    wrong = sorted(set(raw) - set(tops))
+    if wrong:
+        raise ValueError(f"profiles: не категории верхнего уровня: {wrong}")
+    missing = [t for t in tops if t not in raw]
+    if missing:
+        raise ValueError(f"profiles: нет профиля у категорий верхнего уровня: {missing}")
+    profiles = {}
+    for cid in tops:
+        p = raw[cid]
+        if not p.get("okved") or not str(p.get("context", "")).strip():
+            raise ValueError(f"profiles.{cid}: пустой okved или context")
+        profiles[cid] = Profile(cid, categories[cid].name, tuple(p["okved"]), p["context"],
+                                _abbreviations(p.get("abbreviations", {})))
+    return profiles
+
+
 def load(path: Path | None = None) -> Settings:
     cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -79,6 +123,7 @@ def load(path: Path | None = None) -> Settings:
     unknown = sorted(set(magnit["categories"].values()) - set(categories))
     if unknown:
         raise ValueError(f"magnit.categories ссылается на неизвестные категории: {unknown}")
+    _check_tree(categories)
     return Settings(
         db_path=_path("BRANDS_DB", paths["db"]),
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
@@ -92,6 +137,8 @@ def load(path: Path | None = None) -> Settings:
         generic_brand_names=frozenset(magnit["generic_brand_names"]),
         label_errors=frozenset((org_query(maker), match_key(brand)) for maker, brand in magnit.get("label_errors", [])),
         categories=categories,
+        profiles=_profiles(data.get("profiles", {}), categories),
+        label_abbreviations=_abbreviations(data.get("label_abbreviations", {})),
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
         host_intervals={k: float(v) for k, v in data["intervals"].items()},

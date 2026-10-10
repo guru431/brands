@@ -242,7 +242,7 @@ def step_rospatent(ctx: Ctx) -> dict:
     return rospatent.update(ctx.con, ctx.http, ctx.settings.cache_dir)
 
 
-@step("shelf", "обойти категории напитков «Магнита»: бренды и производители")
+@step("shelf", "обойти категории «Магнита» из конфига: бренды и производители")
 def step_shelf(ctx: Ctx) -> dict:
     from brands.steps import shelf
 
