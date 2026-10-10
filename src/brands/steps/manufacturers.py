@@ -20,6 +20,12 @@ MAX_CANDIDATES = 10
 OKVED_CANDIDATES = 3
 # С таким ОКВЭД единственное точное совпадение принимается без LLM: пищевое производство, напитки, опт продуктов.
 PLAUSIBLE_OKVED = ("10.", "11.", "46.3")
+# Сокращения на этикетках «Магнита» («Балтика ПК», «Ставропольский ПЗ», целиком «МПК»): поиск ЕГРЮЛ их не раскрывает.
+# Раскрытый запрос — второй, если сырой не дал точного совпадения: «ПК» бывает и производственной компанией.
+LABEL_ABBREVIATIONS = {"пк": "пивоваренная компания", "пз": "пивоваренный завод", "ск": "соковая компания",
+                       "аф": "агрофирма", "мпк": "московская пивоваренная компания",
+                       "опх": "объединенные пивоварни хейнекен"}
+MIN_QUERY = 4  # по трём буквам поиск ЕГРЮЛ даёт сотни случайных юрлиц
 _ZMV = re.compile(r"\bзавод минеральных вод\b")
 _LAT2CYR = (("shch", "щ"), ("sh", "ш"), ("ch", "ч"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ya", "я"), ("yu", "ю"),
             *zip("abcdefghijklmnopqrstuvwxyz", "а б к д е ф г х и ж к л м н о п к р с т у в в кс и з".split()))
@@ -33,6 +39,13 @@ def search_query(raw: str) -> str:
         for lat, cyr in _LAT2CYR:
             query = query.replace(lat, cyr)
     return query
+
+
+def search_queries(raw: str) -> list[str]:
+    """Запросы к поиску по очереди: сырой (если не слишком короткий) и с раскрытыми сокращениями этикетки."""
+    query = search_query(raw)
+    expanded = " ".join(LABEL_ABBREVIATIONS.get(w, w) for w in query.split())
+    return [q for q in dict.fromkeys((query, expanded)) if len(q) >= MIN_QUERY]
 
 
 def _words(name: str) -> frozenset[str]:
@@ -62,29 +75,35 @@ def _describe(c: OrgCandidate) -> str:
 
 def resolve_name(egrul, llm, raw: str, min_conf: float,
                  retailer_inns: Collection[str] = ()) -> tuple[OrgCandidate | None, float, str]:
-    query = search_query(raw)
-    words = _words(query)
-    candidates, _ = egrul.search(query)
-    # лучшие — действующие с наибольшей долей общих слов; при равенстве — порядок выдачи ЕГРЮЛ
-    active = sorted((c for c in candidates if c.active), key=lambda c: -_similarity(words, c))[:MAX_CANDIDATES]
-    exact = [c for c in active if words in (_words(c.name_short), _words(c.name_full))]
-    # изготовитель собственной марки — сама сеть («Тандер»): из одноимённых берём её, ОКВЭД торговли тут не довод
-    exact = [c for c in exact if c.inn in retailer_inns] or exact
+    word_sets: list[frozenset[str]] = []
+    pool: dict[str, OrgCandidate] = {}  # действующие кандидаты всех запросов по ИНН, в порядке выдачи ЕГРЮЛ
     checked: set[str] = set()
-    if len(exact) == 1:
+    for query in search_queries(raw):
+        words = _words(query)
+        word_sets.append(words)
+        candidates, _ = egrul.search(query)
+        active = [c for c in candidates if c.active]
+        for c in active:
+            pool.setdefault(c.inn, c)
+        exact = [c for c in active if words in (_words(c.name_short), _words(c.name_full))]
+        # изготовитель собственной марки — сама сеть («Тандер»): из одноимённых берём её, ОКВЭД торговли тут не довод
+        exact = [c for c in exact if c.inn in retailer_inns] or exact
+        if len(exact) != 1:
+            continue
         found = exact[0]
         if found.inn in retailer_inns:
             return found, 1.0, "parser"
         # сбой выписки (EgrulError) не принимает юрлицо вслепую: run пометит название и повторит через RETRY_DAYS
         card, _ = egrul.company(found.inn)
-        found = dataclasses.replace(found, okved=card.okved)
+        found = pool[found.inn] = dataclasses.replace(found, okved=card.okved)
         checked.add(found.inn)
         if found.okved is None or found.okved.startswith(PLAUSIBLE_OKVED):
             return found, 1.0, "parser"
-        # название совпало, а деятельность чужая («Айсберг» — прокат техники): выбирает LLM, видя ОКВЭД
-        active = [found if c.inn == found.inn else c for c in active]
-    if not active or llm is None:
+        # название совпало, а деятельность чужая («Айсберг» — прокат техники): следующий запрос, затем LLM с ОКВЭД
+    if not pool or llm is None:
         return None, 0.0, "parser"
+    # лучшие — с наибольшей долей общих слов с любым из запросов; при равенстве — порядок выдачи ЕГРЮЛ
+    active = sorted(pool.values(), key=lambda c: -max(_similarity(w, c) for w in word_sets))[:MAX_CANDIDATES]
     active[:OKVED_CANDIDATES] = [c if c.inn in checked else _with_okved(egrul, c) for c in active[:OKVED_CANDIDATES]]
     index, confidence = choose_candidate(llm, query=raw, context=CONTEXT, candidates=[_describe(c) for c in active])
     if index is None or confidence < min_conf:
@@ -132,7 +151,7 @@ def run(con: sqlite3.Connection, egrul, llm, settings) -> dict[str, int]:
         "OR (status = 'unresolved' AND resolved_at < ?) ORDER BY name_norm", (clock.days_ago_iso(RETRY_DAYS),),
     ).fetchall()
     for row in pending:
-        if len(row["name_norm"]) < 4:  # по трём буквам поиск ЕГРЮЛ даёт сотни случайных юрлиц
+        if not search_queries(row["raw_name"]):
             with tx(con):
                 _mark(con, row["name_norm"], None, "unresolved", None, None)
             counts["unresolved"] += 1
