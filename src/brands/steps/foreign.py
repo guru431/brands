@@ -6,7 +6,7 @@ import sqlite3
 from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
-from brands.sources.gleif import PERSON_REASONS, LeiRecord
+from brands.sources.gleif import PERSON_REASONS, LeiRecord, latin_name
 
 
 def _due_ids(con: sqlite3.Connection, max_age_days: int) -> list[str]:
@@ -16,13 +16,16 @@ def _due_ids(con: sqlite3.Connection, max_age_days: int) -> list[str]:
     return [r["id"] for r in rows]
 
 
-def _parent_org(con: sqlite3.Connection, record: LeiRecord) -> str:
+def org_for_record(con: sqlite3.Connection, record: LeiRecord) -> str:
+    """Юрлицо по записи GLEIF — родитель (шаг foreign) или производитель с этикетки (шаг manufacturers): уже
+    известное по LEI или новое. Название — латиницей (latin_name): юридическое бывает на языке страны."""
     row = con.execute("SELECT id FROM org WHERE lei = ?", (record.lei,)).fetchone()
     if row:
         return row["id"]
+    name = latin_name(record)
     oid = store.foreign_org_id(country=record.country, reg_no=record.registered_as, lei=record.lei)
-    return store.upsert_org(con, store.Org(id=oid, name=record.name, name_en=record.name, kind="foreign",
-                                           country=record.country, lei=record.lei, reg_no=record.registered_as))
+    return store.upsert_org(con, store.Org(id=oid, name=name, name_en=name, kind="foreign", country=record.country,
+                                           lei=record.lei, reg_no=record.registered_as))
 
 
 def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) -> tuple[list[str], int]:
@@ -48,7 +51,7 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
                         (lei, record.name if record else None, org["id"]))
             parent, content, url = gleif.parent(lei)
             source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
-            pid = _parent_org(con, parent.record) if parent.record else None
+            pid = org_for_record(con, parent.record) if parent.record else None
             if pid and pid != org["id"]:
                 store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", pid),
                                 source_id=source_id, method="parser")

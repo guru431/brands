@@ -249,11 +249,11 @@ def step_shelf(ctx: Ctx) -> dict:
     return shelf.run(ctx.con, ctx.http, ctx.settings)
 
 
-@step("manufacturers", "связать производителей с этикеток с юрлицами (ЕГРЮЛ + LLM)")
+@step("manufacturers", "связать производителей с этикеток с юрлицами (ЕГРЮЛ, для латиницы — GLEIF; LLM)")
 def step_manufacturers(ctx: Ctx) -> dict:
     from brands.steps import manufacturers
 
-    return manufacturers.run(ctx.con, ctx.egrul, ctx.llm, ctx.settings)
+    return manufacturers.run(ctx.con, ctx.egrul, ctx.llm, ctx.settings, gleif=ctx.gleif)
 
 
 @step("owners", "пройти вверх по учредителям российских юрлиц (выписки ЕГРЮЛ)")

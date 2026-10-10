@@ -8,12 +8,18 @@ from collections.abc import Collection
 
 from brands import clock, store
 from brands.db import tx
+from brands.http import FetchError
 from brands.llm import LlmError, choose_candidate
 from brands.norm import org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
+from brands.sources.gleif import LeiRecord, latin_name, name_key
+from brands.steps import foreign
 
 CONTEXT = ("Производитель безалкогольных напитков или пива; название взято с этикетки товара в «Магните». "
            "ОКВЭД 11.07 — производство безалкогольных напитков и минеральных вод, 11.05 — пива, 10.32 — соков.")
+FOREIGN_CONTEXT = ("Зарубежный производитель напитков с этикетки товара в «Магните»; в ЕГРЮЛ не найден. "
+                   "Бренды этого производителя на полке: {brands}.")
+_LATIN = re.compile(r"[A-Za-z]")
 RETRY_DAYS = 30
 MAX_CANDIDATES = 10
 # Поиск ЕГРЮЛ ОКВЭД не отдаёт: его берём из выписки, но только у лучших кандидатов — каждая выписка ~6 запросов.
@@ -111,6 +117,41 @@ def resolve_name(egrul, llm, raw: str, min_conf: float,
     return active[index], confidence, "llm"
 
 
+def has_latin(raw: str) -> bool:
+    """В GLEIF идут только названия с латиницей: кириллическое («Меркурий») совпало бы с фирмами СНГ."""
+    return bool(_LATIN.search(raw))
+
+
+def shelf_brands(con: sqlite3.Connection, name_norm: str, limit: int = 10) -> list[str]:
+    return [r[0] for r in con.execute(
+        "SELECT DISTINCT b.name FROM shelf_item s JOIN brand b ON b.id = s.brand_id WHERE s.manufacturer_norm = ? "
+        "ORDER BY b.name LIMIT ?", (name_norm, limit))]
+
+
+def gleif_candidates(gleif, raw: str) -> list[LeiRecord]:
+    """Записи GLEIF, у которых одно из названий без юридической формы совпало с этикеткой; только действующие юрлица.
+    Выданный LEI предпочтительнее просроченного (австралийская «The Coca-Cola Company» с LAPSED — не американская)."""
+    key = name_key(raw)
+    if not key:
+        return []
+    hits = [r for r in gleif.search(raw)
+            if r.entity_status == "ACTIVE" and key in {name_key(n) for n in r.names or (r.name,)}]
+    return [r for r in hits if r.lei_status == "ISSUED"] or [r for r in hits if r.lei_status == "LAPSED"]
+
+
+def resolve_foreign(gleif, llm, raw: str, brands: list[str], min_conf: float) -> tuple[LeiRecord | None, float]:
+    candidates = gleif_candidates(gleif, raw)
+    if not candidates or llm is None:
+        return None, 0.0
+    lines = [f"{latin_name(r)} | {r.country or '-'} | LEI {'выдан' if r.lei_status == 'ISSUED' else 'просрочен'}"
+             for r in candidates]
+    index, confidence = choose_candidate(llm, query=raw, context=FOREIGN_CONTEXT.format(brands=", ".join(brands) or "-"),
+                                         candidates=lines)
+    if index is None or confidence < min_conf:
+        return None, confidence
+    return candidates[index], confidence
+
+
 def _save_org(con: sqlite3.Connection, c: OrgCandidate) -> str:
     return store.upsert_org(con, store.Org(id=store.ru_org_id(c.inn), name=c.name_short or c.name_full, kind="ru",
                                            country="RU", inn=c.inn, ogrn=c.ogrn, okved=c.okved))
@@ -143,8 +184,9 @@ def link_brands(con: sqlite3.Connection) -> int:
     return created
 
 
-def run(con: sqlite3.Connection, egrul, llm, settings) -> dict[str, int]:
-    counts = {"resolved": 0, "unresolved": 0, "errors": 0, "claims": 0, "stopped": 0}
+def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, int]:
+    """gleif — клиент GLEIF для названий с латиницей, не найденных в ЕГРЮЛ; None — только ЕГРЮЛ."""
+    counts = {"resolved": 0, "unresolved": 0, "errors": 0, "claims": 0, "stopped": 0, "foreign": 0}
     retailer_inns = {inn for inns in settings.retailer_inns.values() for inn in inns}
     pending = con.execute(
         "SELECT name_norm, raw_name FROM manufacturer_name WHERE status = 'pending' "
@@ -156,20 +198,30 @@ def run(con: sqlite3.Connection, egrul, llm, settings) -> dict[str, int]:
                 _mark(con, row["name_norm"], None, "unresolved", None, None)
             counts["unresolved"] += 1
             continue
+        record = None
         try:
             candidate, confidence, method = resolve_name(egrul, llm, row["raw_name"], settings.llm_min_confidence,
                                                          retailer_inns)
+            if candidate is None and gleif is not None and has_latin(row["raw_name"]):
+                record, foreign_conf = resolve_foreign(gleif, llm, row["raw_name"], shelf_brands(con, row["name_norm"]),
+                                                       settings.llm_min_confidence)
+                if record is not None:
+                    confidence, method = foreign_conf, "llm"
         except EgrulLimit:
             counts["stopped"] = 1
             break
-        except (EgrulError, LlmError):
+        except (EgrulError, LlmError, FetchError):
             # отказ — не повод повторять каждую ночь (спецификация 4.3): следующая попытка через RETRY_DAYS
             with tx(con):
                 _mark(con, row["name_norm"], None, "unresolved", None, None)
             counts["errors"] += 1
             continue
         with tx(con):
-            if candidate is None:
+            if record is not None:
+                _mark(con, row["name_norm"], foreign.org_for_record(con, record), "resolved", confidence, method)
+                counts["resolved"] += 1
+                counts["foreign"] += 1
+            elif candidate is None:
                 _mark(con, row["name_norm"], None, "unresolved", confidence, method)
                 counts["unresolved"] += 1
             else:
