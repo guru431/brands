@@ -544,9 +544,7 @@ def home_page(d: Data, base: str) -> dict:
 def companies_page(d: Data, base: str) -> dict:
     """Все владельцы по убыванию доли всей полки; владельцы без товаров — следом, по числу брендов."""
     ranked = market.ranking(d)
-    rest = sorted((ref for ref in d.groups if ref in d.orgs and ref not in ranked),
-                  key=lambda ref: (-len(d.groups[ref]["brands"]), d.name(ref).casefold(), ref))
-    rows = [owner_card(d, ref) for ref in ranked + rest]
+    rows = [owner_card(d, ref) for ref in market.all_owners(d)]
     return {"path": "/companies/", "title": "Компании: у кого сколько полки" if ranked else "Компании",
             "description": "Владельцы брендов с полок магазинов по доле полки: сколько товаров стоит за каждой группой.",
             "rows": rows, "market": bool(ranked), "total_label": text.plural(len(rows), OWNERS),

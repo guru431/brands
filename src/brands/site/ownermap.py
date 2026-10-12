@@ -1,0 +1,140 @@
+"""Карта владельцев: деревья всех групп на одном листе и поле брендов без владельца. Раскладка и SVG — при сборке
+(спецификация 2026-10-13-brands-owner-map-design)."""
+from __future__ import annotations
+
+from markupsafe import Markup, escape
+
+from brands.site import market, text, tree
+from brands.site.data import Data
+
+PAD, GAP_X, GAP_Y = 24, 40, 28          # поля листа; зазоры между деревьями
+MIN_WIDTH, RATIO, STEP = 1100, 1.5, 50  # лист не уже; пропорция, к которой подбирается ширина; точность подбора
+HIT = 8                                 # подложка дерева шире его: подсветка группы при наведении
+PILL_GAP, TITLE_H = 8, 44               # поле «без владельца»: зазор между плашками, высота заголовка
+BRANDS = ("бренд", "бренда", "брендов")
+
+
+def _items(d: Data, brand_id: str) -> int:
+    return sum(d.brands[brand_id]["shelf"].values())
+
+
+def group(d: Data, ref: str) -> dict | None:
+    """Дерево группы для карты: схема группы, а когда её нет (звено цепочки пропало из выгрузки) — владелец с
+    марками напрямую. Владелец ведёт на страницу группы; note — его доля всей полки. Марок нет — None."""
+    root = tree.group_tree(d, ref)
+    if root is None:
+        ids = sorted((b for b in d.groups.get(ref, {"brands": []})["brands"] if b in d.brands),
+                     key=lambda b: (-_items(d, b), d.brands[b]["name"].casefold(), b))
+        if not ids:
+            return None
+        root = {"name": d.name(ref), "kind": "top",
+                "children": [{"name": d.brands[b]["name"], "url": d.brand_url(b), "kind": "brand", "children": []}
+                             for b in ids]}
+    own = market.owner_items(d, ref)
+    return {**root, "url": d.group_url(ref),
+            "note": text.share(market.pct(own, market.market(d).total)) if own else ""}
+
+
+def pack(boxes: list[dict], width: int) -> float:
+    """Расставляет прямоугольники (w, h) на листе шириной width: пишет им x, y, возвращает нижний край последнего
+    ряда. Первый из оставшихся открывает ряд и задаёт его высоту; справа — колонки: колонку открывает первый, кто
+    помещается по ширине, под ним встают следующие, пока хватает высоты ряда."""
+    rest, y, bottom = list(boxes), PAD, PAD
+    while rest:
+        first, rest = rest[0], rest[1:]
+        first["x"], first["y"] = PAD, y
+        x, row_h = PAD + first["w"] + GAP_X, first["h"]
+        while rest:
+            column, cy = [], y
+            for b in rest:
+                if x + b["w"] <= width - PAD and cy + b["h"] <= y + row_h:
+                    b["x"], b["y"] = x, cy
+                    cy += b["h"] + GAP_Y
+                    column.append(b)
+            if not column:
+                break
+            taken = {id(b) for b in column}
+            rest = [b for b in rest if id(b) not in taken]
+            x += max(b["w"] for b in column) + GAP_X
+        bottom = y + row_h
+        y = bottom + GAP_Y
+    return bottom
+
+
+def _lost(d: Data) -> list[dict]:
+    """Плашки брендов без владельца: по убыванию числа товаров, затем по названию."""
+    brands = sorted((b for b in d.brands.values() if not b["tops"]),
+                    key=lambda b: (-_items(d, b["id"]), b["name"].casefold(), b["id"]))
+    pills = []
+    for b in brands:
+        label, width = tree.fit(b["name"])
+        pills.append({"name": b["name"], "label": label, "w": width, "kind": "lost", "url": d.brand_url(b["id"])})
+    return pills
+
+
+def _wrap(pills: list[dict], width: int, top: float) -> float:
+    """Расставляет плашки строками внутри поля, которое начинается на высоте top; возвращает нижний край поля."""
+    left, right = 2 * PAD, width - 2 * PAD
+    x, y = left, top + TITLE_H
+    for p in pills:
+        if x > left and x + p["w"] > right:
+            x, y = left, y + tree.HEIGHT + PILL_GAP
+        p["x"], p["y"] = x, y
+        x += p["w"] + PILL_GAP
+    return y + tree.HEIGHT + PAD
+
+
+def sheet(d: Data) -> dict:
+    """Лист карты: деревья групп с местами, плашки поля «без владельца», размеры. Та же выгрузка — тот же лист."""
+    trees = []
+    for rank, ref in enumerate(market.all_owners(d)):
+        root = group(d, ref)
+        if root:
+            body, w, h = tree.draw(root)
+            trees.append({"ref": ref, "root": root, "body": body, "w": w, "h": h, "rank": rank})
+    trees.sort(key=lambda t: (-t["h"], t["rank"]))
+    pills = _lost(d)
+
+    def layout(width: int) -> tuple[float, float]:
+        """Расставляет деревья и плашки на листе этой ширины; возвращает верх поля «без владельца» и высоту листа."""
+        bottom = pack(trees, width)
+        if not pills:
+            return bottom, bottom + PAD
+        top = bottom + GAP_Y if trees else PAD
+        return top, _wrap(pills, width, top) + PAD
+
+    low = max([MIN_WIDTH] + [t["w"] + 2 * PAD for t in trees])
+    width = low
+    field_top, height = layout(width)
+    if trees and width / height < RATIO:
+        high = max(low, sum(t["w"] + GAP_X for t in trees) + 2 * PAD)  # все деревья в один ряд
+        while high - low > STEP:
+            mid = (low + high) // 2
+            if mid / layout(mid)[1] >= RATIO:
+                high = mid
+            else:
+                low = mid
+        width = high
+        field_top, height = layout(width)
+    return {"trees": trees, "lost": pills, "field_top": field_top, "width": width, "height": height,
+            "shares": any(t["root"]["note"] for t in trees)}
+
+
+def svg(sheet: dict) -> Markup:
+    """Лист карты: дерево группы — <g class="grp"> с подложкой, поле «без владельца» — <g class="lost">.
+    --w — натуральная ширина листа: на узком экране карта показывается в этом размере (site.css)."""
+    parts = []
+    for t in sheet["trees"]:
+        parts.append(f'<g class="grp" transform="translate({t["x"]:g} {t["y"]:g})">'
+                     f'<rect class="hit" x="{-HIT}" y="{-HIT}" width="{t["w"] + 2 * HIT:g}" '
+                     f'height="{t["h"] + 2 * HIT:g}" rx="10"/>{t["body"]}</g>')
+    pills, width, height = sheet["lost"], sheet["width"], sheet["height"]
+    if pills:
+        top = sheet["field_top"]
+        title = f"Владелец не установлен — {text.plural(len(pills), BRANDS)}"
+        parts.append(f'<g class="lost"><rect class="field" x="{PAD}" y="{top:g}" width="{width - 2 * PAD:g}" '
+                     f'height="{height - PAD - top:g}" rx="14"/>'
+                     f'<text class="field-title" x="{2 * PAD}" y="{top + TITLE_H / 2:g}">{escape(title)}</text>'
+                     f'{"".join(tree.pill(p) for p in pills)}</g>')
+    return Markup(f'<svg class="tree map" aria-label="Карта владельцев" width="{width:g}" height="{height:g}" '
+                  f'viewBox="0 0 {width:g} {height:g}" style="--w:{width:g}px">{"".join(parts)}</svg>')

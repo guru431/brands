@@ -111,6 +111,15 @@ def ranking(d: Data) -> list[str]:
     return d.memo["ranking"]
 
 
+def all_owners(d: Data) -> list[str]:
+    """Все владельцы групп: по убыванию товаров всей полки, затем владельцы без товаров — по числу брендов и
+    названию. Порядок страницы «Компании» и карты владельцев."""
+    ranked = ranking(d)
+    rest = sorted((ref for ref in d.groups if ref in d.orgs and ref not in ranked),
+                  key=lambda ref: (-len(d.groups[ref]["brands"]), d.name(ref).casefold(), ref))
+    return ranked + rest
+
+
 def owner_niches(d: Data, ref: str) -> list[dict]:
     """Ниши владельца: его строка в нише и число владельцев в ней; по убыванию доли, затем в порядке ниш."""
     out = []
