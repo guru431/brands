@@ -41,7 +41,7 @@ class FetchError(RuntimeError):
 
 
 class RobotsDenied(FetchError):
-    """robots.txt сайта запрещает адрес — не сбой сети: повтор не поможет."""
+    """robots.txt сайта запрещает адрес или сам недоступен — в этом запуске адрес не запрашивается."""
 
 
 def extra_ca(cache_dir: Path, fetch: Callable[[str], bytes] | None = None) -> bytes:
@@ -109,7 +109,8 @@ class Http:
         self._sleep = sleep
         self._monotonic = monotonic
         self._last: dict[str, float] = {}
-        self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        # хост → правила; None — запретов нет (robots.txt не найден); строка — robots.txt недоступен, причина
+        self._robots: dict[str, urllib.robotparser.RobotFileParser | str | None] = {}
         # С подменённым транспортом (тесты) TLS не участвует — сертификат не качаем.
         verify = ssl_context(cache_dir) if transport is None else True
         self._client = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
@@ -197,13 +198,18 @@ class Http:
             parser = None
             try:
                 resp = self._request("GET", f"{parts.scheme}://{parts.netloc}/robots.txt")
-            except FetchError:
-                resp = None
-            if resp is not None and resp.status_code == 200:
-                parser = urllib.robotparser.RobotFileParser()
-                parser.parse(resp.text.splitlines())
+            except FetchError as exc:
+                # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой сети) — сайт считается закрытым целиком;
+                # «запретов нет» — только при 4xx. Следующий запуск спросит robots.txt заново.
+                parser = str(exc)
+            else:
+                if resp.status_code == 200:
+                    parser = urllib.robotparser.RobotFileParser()
+                    parser.parse(resp.text.splitlines())
             self._robots[host] = parser
         parser = self._robots[host]
+        if isinstance(parser, str):
+            raise RobotsDenied(f"robots.txt недоступен, {url} не запрашивается ({parser})")
         return True if parser is None else parser.can_fetch(ROBOTS_AGENT, url)
 
     def _cache_paths(self, url: str) -> tuple[Path, Path]:
