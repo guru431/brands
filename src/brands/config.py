@@ -159,6 +159,8 @@ def _display_names(raw: dict) -> Mapping[str, str]:
     for key, value in raw.items():
         if not (isinstance(value, str) and value.strip()):
             raise ValueError(f"display_names.{key}: название — непустая строка")
+        if key.startswith("org:") or ":" not in key:
+            raise ValueError(f"display_names.{key}: ключ — id юрлица без «org:», например ru:7705034202")
     return MappingProxyType({str(k): v.strip() for k, v in raw.items()})
 
 

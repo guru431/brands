@@ -60,6 +60,15 @@ def heat(value: float) -> str:
     return next((cls for limit, cls in HEAT if value <= limit), "h5")
 
 
+def heat_legend() -> list[tuple[str, str]]:
+    """Подписи шкалы матрицы — из тех же порогов, что и heat()."""
+    out, low = [], None
+    for limit, cls in HEAT:
+        out.append((cls, f"до {limit}%" if low is None else f"{low}–{limit}%"))
+        low = limit
+    return out + [("h5", f"больше {low}%")]
+
+
 def ru_date(iso: str | None) -> str:
     if not iso:
         return ""

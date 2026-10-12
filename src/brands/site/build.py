@@ -14,7 +14,7 @@ from brands.fsutil import replace_dir
 from brands.site import explore, pages
 from brands.site.data import Data
 from brands.site.search import search_index
-from brands.site.text import plural, ru_date
+from brands.site.text import heat_legend, plural, ru_date
 
 HERE = Path(__file__).parent
 STATIC_PAGES = (("/methodology/", "methodology.html", "Методология"), ("/data/", "data.html", "Открытые данные"),
@@ -23,8 +23,10 @@ RSS_ITEMS = 100
 
 
 def _env() -> Environment:
-    return Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, trim_blocks=True,
-                       lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
+    env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, trim_blocks=True,
+                      lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
+    env.globals["heat_legend"] = heat_legend()  # шкала матрицы — из порогов text.HEAT, а не из текста шаблона
+    return env
 
 
 def _json(data) -> str:

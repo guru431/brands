@@ -103,7 +103,7 @@
     </tbody>
   </table>
 </div>
-<p class="legend"><span>Доля полки в нише:</span><span><i class="h1"></i>до 5%</span><span><i class="h2"></i>5–10%</span><span><i class="h3"></i>10–20%</span><span><i class="h4"></i>20–35%</span><span><i class="h5"></i>больше 35%</span></p>
+<p class="legend"><span>Доля полки в нише:</span>{% for cls, label in heat_legend %}<span><i class="{{ cls }}"></i>{{ label }}</span>{% endfor %}</p>
 {{ share_note() }}
 {% endmacro %}
 

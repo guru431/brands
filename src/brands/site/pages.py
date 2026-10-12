@@ -19,6 +19,7 @@ BRANDS = ("бренд", "бренда", "брендов")
 ITEMS = ("товар", "товара", "товаров")
 OWNERS = ("владелец", "владельца", "владельцев")
 NICHES = ("ниша", "ниши", "ниш")
+ITEMS_IN_CATALOG = ("товар в каталоге", "товара в каталоге", "товаров в каталоге")
 
 
 def org_link(d: Data, ref: str) -> dict:
@@ -359,8 +360,7 @@ def group_page(d: Data, ref: str, base: str) -> dict:
         "stats": [_stat(card["brands_n"], BRANDS), {"value": card["share"], "label": "всей полки"},
                   {"value": str(card["niches_n"]),
                    "label": f"{card['niches_label'].split(' ', 1)[1]} из {len(market.market(d).niches)}"},
-                  _stat(round(market.owner_items(d, ref)), ("товар в каталоге", "товара в каталоге",
-                                                            "товаров в каталоге"))],
+                  _stat(round(market.owner_items(d, ref)), ITEMS_IN_CATALOG)],
         "niches": [{"niche": {"name": d.categories[n["niche"]]["name"], "url": d.category_url(n["niche"])},
                     "brands": [{**brand_link(d, b), "items": _count(k)} for b, k in n["brands"]],
                     "share": text.share(n["share"]), "bar": round(market.pct(n["share"], lead), 1),
@@ -504,8 +504,7 @@ def home_page(d: Data, base: str) -> dict:
         "stats": [_stat(len(d.brands), ("бренд на полке", "бренда на полке", "брендов на полке")),
                   _stat(len(d.groups), OWNERS),
                   _stat(len(d.orgs), ("компания в цепочках", "компании в цепочках", "компаний в цепочках")),
-                  _stat(round(market.market(d).total), ("товар в каталоге", "товара в каталоге",
-                                                         "товаров в каталоге"))],
+                  _stat(round(market.market(d).total), ITEMS_IN_CATALOG)],
         "sections": [s for s in sections if s["matrix"]],
         "collections": [{"id": key, "name": name, "cards": found[:6]} for key, name, found in collections if found],
         "niche_groups": [{"section": {"name": c["name"], "url": d.category_url(c["id"])},
