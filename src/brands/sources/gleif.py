@@ -6,6 +6,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from brands.http import FetchError, Http
+from brands.norm import latin_lookalikes
 
 API = "https://api.gleif.org/api/v1"
 PERSON_REASONS = {"NATURAL_PERSONS"}  # NO_KNOWN_PERSON — контролирующего лица нет, это не «физлица»
@@ -28,14 +29,6 @@ class LeiRecord:
 class Parent:
     record: LeiRecord | None
     exception: str | None
-
-
-# ЕГРЮЛ пишет иностранные рег. номера кириллицей, похожей на латиницу («СНЕ-106.839.680», «НЕ 333642»).
-_LOOKALIKES = str.maketrans("АВЕКМНОРСТХУавекмнорстху", "ABEKMHOPCTXYabekmhopctxy")
-
-
-def latin_lookalikes(text: str) -> str:
-    return text.translate(_LOOKALIKES)
 
 
 def _record(item: dict) -> LeiRecord:
@@ -92,6 +85,19 @@ def latin_name(record: LeiRecord) -> str:
     return next((n for n in (record.name, *record.names) if _is_latin(n)), record.name)
 
 
+def _data(fetched, what: str, *, missing_ok: bool = False):
+    """Разобранный ответ GLEIF. Не-200 и не-JSON (страница обслуживания с кодом 200) — FetchError: это сбой
+    источника, шаг повторит запрос, а не запишет «данных нет». missing_ok — 404 значит «такой записи нет» (None)."""
+    if missing_ok and fetched.status == 404:
+        return None
+    if fetched.status != 200:
+        raise FetchError(f"GLEIF: HTTP {fetched.status} на {what}", status=fetched.status)
+    try:
+        return fetched.json()
+    except ValueError as exc:
+        raise FetchError(f"GLEIF: не JSON на {what}", status=200, body=fetched.content[:200]) from exc
+
+
 class Gleif:
     def __init__(self, http: Http):
         self.http = http
@@ -107,7 +113,7 @@ class Gleif:
         else:
             raise ValueError("нужен рег. номер или название")
         fetched = self.http.get(f"{API}/lei-records", params=params, robots=False)
-        records = parse_records(fetched.json()) if fetched.status == 200 else []
+        records = parse_records(_data(fetched, f"поиск записи «{reg_no or name}»"))
         return (records[0] if len(records) == 1 else None), fetched.content, fetched.url
 
     def search(self, name: str) -> list[LeiRecord]:
@@ -116,26 +122,19 @@ class Gleif:
         found: dict[str, LeiRecord] = {}
         for key in ("filter[entity.legalName]", "filter[fulltext]"):
             fetched = self.http.get(f"{API}/lei-records", params={key: name, "page[size]": 50}, robots=False)
-            if fetched.status != 200:
-                raise FetchError(f"GLEIF: HTTP {fetched.status} на поиск «{name}»", status=fetched.status)
-            try:
-                data = fetched.json()
-            except ValueError as exc:  # страница обслуживания с кодом 200 — тоже сбой источника
-                raise FetchError(f"GLEIF: не JSON на поиск «{name}»", status=200, body=fetched.content[:200]) from exc
-            for record in parse_records(data):
+            for record in parse_records(_data(fetched, f"поиск «{name}»")):
                 found.setdefault(record.lei, record)
         return list(found.values())
 
     def parent(self, lei: str) -> tuple[Parent, bytes, str]:
+        """Родитель или причина, по которой его нет. 404 на оба запроса — у записи нет ни того, ни другого;
+        любой другой не-200 — FetchError, а не «дальше не прослежено»."""
         url = f"{API}/lei-records/{lei}/direct-parent"
         fetched = self.http.get(url, robots=False)
-        if fetched.status == 200:
-            records = parse_records(fetched.json())
-            if records:
-                return Parent(records[0], None), fetched.content, url
+        records = parse_records(_data(fetched, f"родителя {lei}", missing_ok=True) or {})
+        if records:
+            return Parent(records[0], None), fetched.content, url
         ex_url = f"{url}-reporting-exception"
         exception = self.http.get(ex_url, robots=False)
-        if exception.status == 200:
-            reason = ((exception.json().get("data") or {}).get("attributes") or {}).get("reason")
-            return Parent(None, reason), exception.content, ex_url
-        return Parent(None, None), exception.content, ex_url
+        data = _data(exception, f"исключение {lei}", missing_ok=True) or {}
+        return Parent(None, ((data.get("data") or {}).get("attributes") or {}).get("reason")), exception.content, ex_url

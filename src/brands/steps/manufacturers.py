@@ -12,7 +12,7 @@ from brands.config import Profile
 from brands.db import tx
 from brands.http import FetchError
 from brands.llm import LlmError, choose_candidate
-from brands.norm import match_key, org_query
+from brands.norm import org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
 from brands.sources.gleif import LeiRecord, is_person, latin_name, name_key
 from brands.steps import foreign
@@ -20,6 +20,9 @@ from brands.steps import foreign
 FOREIGN_CONTEXT = ("Зарубежный производитель с этикетки товара в «Магните» (разделы: {sections}); в ЕГРЮЛ не найден. "
                    "Бренды этого производителя на полке: {brands}.")
 _LATIN = re.compile(r"[A-Za-z]")
+_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
+# LEI действует: выдан или переводится к другому оператору (перевод на действие кода не влияет).
+VALID_LEI = ("ISSUED", "PENDING_TRANSFER", "PENDING_ARCHIVAL")
 RETRY_DAYS = 30
 MAX_CANDIDATES = 10
 # Поиск ЕГРЮЛ ОКВЭД не отдаёт: его берём из выписки, но только у лучших кандидатов — каждая выписка ~6 запросов.
@@ -42,10 +45,19 @@ def search_query(raw: str) -> str:
 
 def search_queries(raw: str, profiles: Sequence[Profile], common: Mapping[str, str]) -> list[str]:
     """Запросы к поиску по очереди: сырой и по одному на профиль раздела с раскрытыми сокращениями этикетки
-    («Балтика ПК» → «балтика пивоваренная компания»); словарь профиля дополняет общий и перекрывает его. Повторы и
-    запросы короче MIN_QUERY отбрасываются."""
+    («Балтика ПК» → «балтика пивоваренная компания»); словарь профиля дополняет общий и перекрывает его. Название
+    целиком из сокращений («МК») не раскрывается: голое «молочный комбинат» — не название, а единственное такое
+    юрлицо с подходящим ОКВЭД принялось бы без LLM; целые названия-сокращения («МПК») — из full_names профиля.
+    Повторы и запросы короче MIN_QUERY отбрасываются."""
     query = search_query(raw)
-    expanded = (" ".join({**common, **p.abbreviations}.get(w, w) for w in query.split()) for p in profiles)
+    words = query.split()
+    expanded = []
+    for p in profiles:
+        table = {**common, **p.abbreviations}
+        if query in p.full_names:
+            expanded.append(p.full_names[query])
+        elif any(w not in table for w in words):
+            expanded.append(" ".join(table.get(w, w) for w in words))
     return [q for q in dict.fromkeys((query, *expanded)) if len(q) >= MIN_QUERY]
 
 
@@ -145,13 +157,14 @@ def shelf_brands(con: sqlite3.Connection, name_norm: str, limit: int = 10) -> li
 
 def gleif_candidates(gleif, raw: str) -> list[LeiRecord]:
     """Записи GLEIF, у которых одно из названий без юридической формы совпало с этикеткой; только действующие юрлица.
-    Выданный LEI предпочтительнее просроченного (австралийская «The Coca-Cola Company» с LAPSED — не американская)."""
+    Действующий LEI предпочтительнее просроченного (австралийская «The Coca-Cola Company» с LAPSED — не американская).
+    Название с кириллицей не ищется: ключ её выбрасывает, и «Lotte Рус» совпало бы с любой Lotte."""
     key = name_key(raw)
-    if not key:
+    if not key or _CYRILLIC.search(raw):
         return []
     hits = [r for r in gleif.search(raw) if r.entity_status == "ACTIVE" and not is_person(r)
             and key in {name_key(n) for n in r.names or (r.name,)}]
-    return [r for r in hits if r.lei_status == "ISSUED"] or [r for r in hits if r.lei_status == "LAPSED"]
+    return [r for r in hits if r.lei_status in VALID_LEI] or [r for r in hits if r.lei_status == "LAPSED"]
 
 
 def resolve_foreign(gleif, llm, raw: str, brands: list[str], min_conf: float,
@@ -159,7 +172,7 @@ def resolve_foreign(gleif, llm, raw: str, brands: list[str], min_conf: float,
     candidates = gleif_candidates(gleif, raw)
     if not candidates or llm is None:
         return None, 0.0
-    lines = [f"{latin_name(r)} | {r.country or '-'} | LEI {'выдан' if r.lei_status == 'ISSUED' else 'просрочен'}"
+    lines = [f"{latin_name(r)} | {r.country or '-'} | LEI {'выдан' if r.lei_status in VALID_LEI else 'просрочен'}"
              for r in candidates]
     context = FOREIGN_CONTEXT.format(sections=", ".join(p.name for p in profiles), brands=", ".join(brands) or "-")
     index, confidence = choose_candidate(llm, query=raw, context=context, candidates=lines)
@@ -174,9 +187,11 @@ def _save_org(con: sqlite3.Connection, c: OrgCandidate) -> str:
 
 
 def exact_org(con: sqlite3.Connection, egrul, name: str) -> str | None:
-    """Владелец со страницы (шаг gaps): только дословное совпадение названия без ОПФ — так его сверяет recheck."""
+    """Владелец со страницы (шаг gaps) или из пояснений ГИР БО (шаг girbo): только дословное совпадение названия без
+    ОПФ — так его сверяет recheck — и только единственное во всей выдаче поиска по точному наименованию: выдача,
+    не уместившаяся на странице, совпадением не считается."""
     query = org_query(name)
-    candidates, _ = egrul.search(query)
+    candidates = egrul.search_exact(query) or []
     exact = [c for c in candidates if c.active and query in (org_query(c.name_short), org_query(c.name_full))]
     return _save_org(con, exact[0]) if len(exact) == 1 else None
 
@@ -189,13 +204,14 @@ def _mark(con, name_norm: str, org_id: str | None, status: str, confidence: floa
 def link_brands(con: sqlite3.Connection, label_errors: Collection[tuple[str, str]] = ()) -> int:
     """label_errors — пары (производитель, бренд) из settings.label_errors: ошибки карточек, звена не будет."""
     rows = con.execute(
-        "SELECT s.brand_id, s.brand_raw, s.manufacturer_norm, s.source_id, m.org_id, m.method, m.confidence "
+        "SELECT s.brand_id, s.manufacturer_norm, s.source_id, m.org_id, m.method, m.confidence "
         "FROM shelf_item s JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm "
         "WHERE m.status = 'resolved'").fetchall()
+    banned = store.label_error_brands(con, label_errors)
     created = 0
     with tx(con):
         for r in rows:
-            if (r["manufacturer_norm"], match_key(r["brand_raw"])) in label_errors:
+            if (r["manufacturer_norm"], r["brand_id"]) in banned:
                 continue
             if store.add_claim(con, subject=store.ref("brand", r["brand_id"]), relation="manufacturer",
                                obj=store.ref("org", r["org_id"]), source_id=r["source_id"], method=r["method"],
@@ -227,7 +243,7 @@ def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, 
             if candidate is None and not namesakes and gleif is not None and has_latin(row["raw_name"]):
                 record, foreign_conf = resolve_foreign(gleif, llm, row["raw_name"], shelf_brands(con, row["name_norm"]),
                                                        settings.llm_min_confidence, profiles)
-                if record is not None:
+                if record is not None or foreign_conf > confidence:  # и у отвергнутой записи: видно, как близко к порогу
                     confidence, method = foreign_conf, "llm"
         except EgrulLimit:
             counts["stopped"] = 1

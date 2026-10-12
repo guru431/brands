@@ -20,6 +20,16 @@ _TRANSLIT = {
 }
 
 
+# Иностранные рег. номера приходят буквами трёх алфавитов: ЕГРЮЛ пишет их кириллицей, похожей на латиницу
+# («СНЕ-106.839.680», «НЕ 333642»), GLEIF кипрские — греческими («ΗΕ243380»).
+_LOOKALIKES = str.maketrans("АВЕКМНОРСТХУавекмнорстху" "ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ",
+                            "ABEKMHOPCTXYabekmhopctxy" "ABEZHIKMNOPTYX")
+
+
+def latin_lookalikes(text: str) -> str:
+    return text.translate(_LOOKALIKES)
+
+
 def norm_name(s: str) -> str:
     s = unicodedata.normalize("NFKC", s or "").lower().replace("ё", "е")
     s = _MARKS_RE.sub("", s)

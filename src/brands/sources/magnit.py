@@ -11,6 +11,8 @@ from brands.persons import is_individual
 BASE = "https://magnit.ru"
 _PRODUCT_RE = re.compile(r'href="(/product/\d+-[^"?#]+)')
 _LDJSON_RE = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
+_NUXT_RE = re.compile(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', re.S)
+_NUXT_REFS = ("Ref", "ShallowRef", "Reactive", "ShallowReactive")
 # Поля Product, которые читает parse_product; отзывы (review — с именами авторов), цены и остальное не хранятся.
 _KEEP = ("@context", "@type", "@id", "name", "sku", "url", "brand", "manufacturer")
 INDIVIDUAL = "индивидуальный предприниматель"
@@ -26,8 +28,27 @@ class ShelfProduct:
 
 
 def category_url(path: str, *, shop: str, shop_type: str, page: int) -> str:
+    """Параметр shopCode магазин не выбирает (это делает cookie, см. shop_cookie): он нужен, чтобы у каталога каждого
+    магазина был свой адрес — и своя запись в дисковом кеше."""
     url = f"{BASE}/catalog/{path}?shopCode={shop}&shopType={shop_type}"
     return url if page == 1 else f"{url}&page={page}"
+
+
+def page_shop(html: str) -> str | None:
+    """Магазин, для которого magnit.ru собрал страницу категории: goodsShopCode в данных приложения (__NUXT_DATA__ —
+    плоский массив: словари ссылаются на элементы по номеру, значения завёрнуты в ["Ref", номер]). Данных нет или
+    форма другая — None."""
+    m = _NUXT_RE.search(html)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+        value = data[next(item for item in data if isinstance(item, dict) and "goodsShopCode" in item)["goodsShopCode"]]
+        while isinstance(value, list) and len(value) == 2 and value[0] in _NUXT_REFS:
+            value = data[value[1]]
+    except (ValueError, TypeError, IndexError, StopIteration):
+        return None
+    return value if isinstance(value, str) else None
 
 
 def shop_cookie(shop: str) -> dict[str, str]:

@@ -124,6 +124,8 @@ def _press(con, claim, ctx):
     except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей со страницы
         return UNAVAILABLE, f"LLM: {type(exc).__name__}"
     target = con.execute("SELECT name, name_en FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
+    if claim["relation"] == "owner" and target is None:  # сравнить не с чем — это не опровержение
+        return UNAVAILABLE, "юрлица-владельца нет в базе"
     # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
     keys = {match_key(org_query(n)) for n in (target or ()) if n}
     for x in extracted:
@@ -141,13 +143,14 @@ def _press(con, claim, ctx):
 
 
 def _girbo_confirms(claim: dict, target, holders) -> bool:
-    """Тот же конец цепочки или тот же акционер: по ИНН из цитаты либо по названию без ОПФ, как при сборе."""
+    """Эти записи дали бы то же звено при сборе (girbo.write): тот же конец цепочки по тем же правилам ролей или
+    тот же прямой акционер — по ИНН из цитаты либо по названию без ОПФ."""
     if claim["relation"] == "chain_end":
-        code = claim["object"][4:]  # end:persons — записи о людях (object_type person), end:state / end:fund — те же
-        return any(h.object_type == ("person" if code == "persons" else code) for h in holders)
+        return claim["object"][4:] in {code for code, _, _ in girbo.chain_ends(holders)}
     keys = {match_key(org_query(n)) for n in (target["name"], target["name_en"]) if n}
-    return any(h.object_type == "company" and ((target["inn"] and girbo.quoted_inn(h) == target["inn"])
-                                               or match_key(org_query(h.object_name)) in keys) for h in holders)
+    return any(h.role == "direct" and h.object_type == "company"
+               and ((target["inn"] and girbo.quoted_inn(h) == target["inn"])
+                    or match_key(org_query(h.object_name)) in keys) for h in holders)
 
 
 def _girbo(con, claim, ctx):
@@ -165,7 +168,9 @@ def _girbo(con, claim, ctx):
         return UNAVAILABLE, f"пояснения ГИР БО: {exc}"
     except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей
         return UNAVAILABLE, f"LLM: {type(exc).__name__}"
-    accepted = [h for h in found or [] if girbo.accept(h, text)]
+    if found is None:  # при сборе слова о владельцах в этом документе были: не прочитался текст, а не изменился
+        return UNAVAILABLE, "в тексте пояснений ГИР БО нет слов о владельцах — документ не прочитан"
+    accepted = [h for h in found if girbo.accept(h, text)]
     if _girbo_confirms(claim, target, accepted):
         return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"
     return REFUTED, "пояснения ГИР БО больше этого не подтверждают"

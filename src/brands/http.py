@@ -17,6 +17,7 @@ import certifi
 import httpx
 
 from brands import clock
+from brands.fsutil import write_atomic
 
 USER_AGENT = "ktovladeet-bot/0.1 (+https://ktovladeet.ru/about/)"
 ROBOTS_AGENT = "ktovladeet-bot"
@@ -223,7 +224,7 @@ class Http:
     def _cache_write(self, fetched: Fetched) -> None:
         meta_path, body_path = self._cache_paths(fetched.url)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
-        body_path.write_bytes(fetched.content)
-        meta_path.write_text(json.dumps({"url": fetched.url, "status": fetched.status,
-                                         "content_type": fetched.content_type, "fetched_at": fetched.fetched_at}),
-                             encoding="utf-8")
+        write_atomic(body_path, fetched.content)
+        write_atomic(meta_path, json.dumps({"url": fetched.url, "status": fetched.status,
+                                            "content_type": fetched.content_type,
+                                            "fetched_at": fetched.fetched_at}).encode("utf-8"))

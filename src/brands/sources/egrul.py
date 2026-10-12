@@ -336,6 +336,17 @@ def parse_search(rows: list[dict]) -> list[OrgCandidate]:
     return out
 
 
+def fits_page(rows: list[dict]) -> bool:
+    """Выдача целиком на странице: в первой строке tot — сколько найдено всего (страница — 20 строк). Счётчика нет —
+    полноту не проверить, ответ «нет»."""
+    if not rows:
+        return True
+    try:
+        return int(rows[0]["tot"]) <= len(rows)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def search_bytes(rows: list[dict]) -> bytes:
     """Копия поиска — только юрлица: строка ИП (k="fl") — это ФИО и ИНН физлица."""
     return json.dumps([{k: r[k] for k in _SEARCH_KEEP if k in r} for r in rows if r.get("k") == "ul"],
@@ -395,16 +406,18 @@ class Egrul:
         except FetchError as exc:
             raise self._down(str(exc)) from exc
 
-    def _rows(self, query: str, region: str = "") -> list[dict]:
+    def _rows(self, query: str, region: str = "", *, exact: bool = False) -> list[dict]:
         if self.used >= self.limit:
             raise EgrulLimit(f"достигнут лимит {self.limit} запросов к ЕГРЮЛ за запуск")
         self.used += 1
         if not self._session:  # cookie сессии; httpx.Client хранит её сам
             self._get("index.html")
             self._session = True
+        form = {"vyp3CaptchaToken": "", "page": "", "query": query, "region": region, "PreventChromeAutocomplete": ""}
+        if exact:
+            form["nameEq"] = "on"  # флажок «точное соответствие наименования» формы поиска
         try:
-            posted = self.http.post_form(f"{BASE}/", {"vyp3CaptchaToken": "", "page": "", "query": query,
-                                                       "region": region, "PreventChromeAutocomplete": ""})
+            posted = self.http.post_form(f"{BASE}/", form)
         except FetchError as exc:
             raise self._down(str(exc)) from exc
         token = self._json(posted).get("t")
@@ -416,6 +429,15 @@ class Egrul:
         rows = self._rows(query, region)
         self.failures = 0
         return parse_search(rows), search_bytes(rows)
+
+    def search_exact(self, query: str) -> list[OrgCandidate] | None:
+        """Юрлица, в наименовании которых запрос стоит дословно. Обычный поиск ищет по любому слову и отдаёт первые
+        20 строк из тысяч (проба 2026-10-12: «нарт инвест» — 57 тыс. строк, с флажком — две), так что единственное
+        точное совпадение на его первой странице — ещё не единственное в реестре. None — и эта выдача не
+        уместилась на странице: за ней могут быть другие одноимённые."""
+        rows = self._rows(query, exact=True)
+        self.failures = 0
+        return parse_search(rows) if fits_page(rows) else None
 
     def company(self, inn: str) -> tuple[CompanyCard, bytes]:
         card = parse_extract(self.extract_text(inn), inn)
@@ -436,5 +458,9 @@ class Egrul:
         pdf = self._get(f"vyp-download/{token}")
         if pdf.status != 200 or not pdf.content.startswith(b"%PDF"):
             raise self._down(f"выписка по ИНН {inn}: HTTP {pdf.status}, не PDF")
+        try:
+            text = self.pdf_to_text(pdf.content)
+        except EgrulError as exc:  # «%PDF» в начале, а файл не разбирается (оборванная загрузка) — тоже сбой сервиса
+            raise self._down(str(exc)) from exc
         self.failures = 0
-        return self.pdf_to_text(pdf.content)
+        return text

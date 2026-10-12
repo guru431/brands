@@ -72,13 +72,18 @@ class Girbo:
         return None
 
     def latest_report(self, org_id: int) -> Report | None:
-        """Годовой отчёт с наибольшим периодом; годовых отчётов нет — None."""
+        """Годовой отчёт с наибольшим периодом; годовых отчётов нет — None. Список отчётов без поля typeCorrections
+        или с типом не числом — другая форма ответа: это ошибка источника, а не «отчётов нет»."""
         data = self._json(f"{BASE}/nbo/organizations/{org_id}/bfo/")
         best = None
         try:
+            if not isinstance(data, list):
+                raise TypeError("не список")
             for bfo in data:
-                for tc in bfo.get("typeCorrections") or []:
-                    if tc.get("type") != ANNUAL:
+                for tc in bfo["typeCorrections"]:
+                    if not isinstance(tc["type"], int):
+                        raise TypeError("type не число")
+                    if tc["type"] != ANNUAL:
                         continue
                     corr = tc["correction"]
                     clarification = corr.get("clarification") or {}
@@ -90,8 +95,9 @@ class Girbo:
         return best
 
     def download(self, url: str) -> bytes:
-        """PDF пояснений: сервер отдаёт application/octet-stream — проверяется сигнатура."""
+        """PDF пояснений: сервер отдаёт application/octet-stream — проверяется сигнатура (перед ней допустимы
+        служебные байты: по стандарту она лежит в первых 1024 байтах файла)."""
         content = self._get(url).content
-        if not content.startswith(b"%PDF"):
+        if b"%PDF" not in content[:1024]:
             raise GirboError(f"{url}: не PDF")
         return content

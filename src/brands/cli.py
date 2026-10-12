@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 from collections.abc import Callable
 from pathlib import Path
 
@@ -98,9 +99,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _terminate(signum, frame) -> None:
+    """SIGTERM (systemctl stop, таймаут юнита) — обычный выход: with и finally выполняются, временный каталог с PDF
+    пояснений ГИР БО удаляется. От SIGKILL и OOM защищает PrivateTmp юнитов."""
+    raise SystemExit(128 + signum)
+
+
 def main(argv: list[str] | None = None) -> int:
     if not os.environ.get("BRANDS_NO_DOTENV"):
         load_env_file(config.ROOT / ".env")
+    signal.signal(signal.SIGTERM, _terminate)
     args = build_parser().parse_args(argv)
     fn = _COMMANDS[args.cmd][0]
     ctx = Ctx(config.load())
@@ -298,8 +306,12 @@ def cmd_girbo_notes(ctx: Ctx, args) -> int:
     from brands.sources.girbo import GirboError
     from brands.steps import girbo
 
+    name = None
+    if ctx.settings.db_path.is_file():  # базы нет (example.invalid) — команда её не создаёт
+        row = ctx.con.execute("SELECT name FROM org WHERE inn = ?", (args.inn,)).fetchone()
+        name = row["name"] if row else None
     try:
-        lines = girbo.describe(ctx.girbo, ctx.llm, ctx.settings, args.inn)
+        lines = girbo.describe(ctx.girbo, ctx.llm, ctx.settings, args.inn, name)
     except (GirboError, ocr.OcrError) as exc:
         print(f"{args.inn}: {exc}", file=sys.stderr)
         return 1

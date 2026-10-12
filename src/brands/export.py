@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from brands import clock, resolve
+from brands.fsutil import replace_dir
 from brands.norm import is_generic, norm_name, translit
 
 INDEX_LEVELS = {"registry", "company_report"}
@@ -303,7 +304,6 @@ def run(con: sqlite3.Connection, settings, out_dir: Path | None = None) -> dict[
     for name in JSON_FILES:
         _write_json(tmp / f"{name}.json", data[name])
     _write_dataset(tmp / "dataset", data)
-    shutil.rmtree(out, ignore_errors=True)
-    tmp.rename(out)
+    replace_dir(tmp, out)
     return {"build": build_id, "brands": len(data["brands"]), "orgs": len(data["orgs"]),
             "sources": len(data["sources"])}

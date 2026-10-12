@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brands import clock
-from brands.norm import match_key, slugify
+from brands.norm import latin_lookalikes, match_key, slugify
 from brands.persons import is_person_inn
 
 SOURCE_KINDS = ("registry", "company_report", "press", "retailer")
@@ -51,11 +51,16 @@ def ru_org_id(inn: str) -> str:
     return f"ru:{inn}"
 
 
+def _reg_key(reg_no: str) -> str:
+    """Рег. номер для сравнения и для id: без пробелов, похожие кириллические и греческие буквы — латиницей."""
+    return re.sub(r"\s+", "", latin_lookalikes(reg_no))
+
+
 def foreign_org_id(*, country: str | None, reg_no: str | None = None, lei: str | None = None,
                    name: str | None = None) -> str:
     cc = (country or "ZZ").upper()
     if reg_no:
-        return f"xx:{cc}:{re.sub(r'\s+', '', reg_no)}"
+        return f"xx:{cc}:{_reg_key(reg_no)}"
     if lei:
         return f"lei:{lei}"
     if name and match_key(name):
@@ -130,6 +135,16 @@ def upsert_org(con: sqlite3.Connection, org: Org) -> str:
     return org.id
 
 
+def find_foreign_org(con: sqlite3.Connection, country: str | None, reg_no: str | None) -> str | None:
+    """Иностранное юрлицо с тем же рег. номером в той же стране, какими бы буквами номер ни был записан: у юрлиц,
+    заведённых до приведения номера к латинице, id остаётся прежним (с кириллицей или греческими буквами)."""
+    if not reg_no:
+        return None
+    rows = con.execute("SELECT id, reg_no FROM org WHERE kind = 'foreign' AND reg_no IS NOT NULL AND country IS ? "
+                       "ORDER BY id", (country,))
+    return next((row["id"] for row in rows if _reg_key(row["reg_no"]) == _reg_key(reg_no)), None)
+
+
 def find_org_by_name(con: sqlite3.Connection, name: str, country: str | None) -> str | None:
     key = match_key(name)
     if not key:
@@ -163,6 +178,17 @@ def upsert_brand(con: sqlite3.Connection, name: str, category_id: str) -> str:
         con.execute("INSERT INTO brand_alias(alias_norm, brand_id) VALUES (?, ?)", (key, brand_id))
     con.execute("INSERT OR IGNORE INTO brand_category(brand_id, category_id) VALUES (?, ?)", (brand_id, category_id))
     return brand_id
+
+
+def label_error_brands(con: sqlite3.Connection, label_errors) -> set[tuple[str, str]]:
+    """Пары (производитель с этикетки, id бренда) из [magnit] label_errors. Бренд из конфига находится по brand_alias:
+    запрет действует на бренд, каким бы написанием его ни назвала карточка."""
+    pairs = set()
+    for maker, alias in label_errors:
+        row = con.execute("SELECT brand_id FROM brand_alias WHERE alias_norm = ?", (alias,)).fetchone()
+        if row:
+            pairs.add((maker, row["brand_id"]))
+    return pairs
 
 
 def meta_get(con: sqlite3.Connection, key: str) -> str | None:

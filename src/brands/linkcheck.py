@@ -5,6 +5,7 @@ import sqlite3
 
 from brands import store
 from brands.http import FetchError, Http
+from brands.sources.girbo import PUBLISHER as GIRBO
 
 WAYBACK = "https://archive.org/wayback/available"
 
@@ -21,13 +22,14 @@ def _snapshot(http: Http, url: str) -> str | None:
 
 
 def _batch(con: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
-    """Следующие `limit` источников по кругу: продолжаем после последнего проверенного id."""
+    """Следующие `limit` источников по кругу: продолжаем после последнего проверенного id. Пояснения ГИР БО не
+    проверяются: проверка — это полная загрузка PDF до 18 МБ с сайта ФНС, а адрес документа там постоянный."""
     query = ("SELECT id, url FROM source WHERE kind IN ('press', 'company_report') AND link_status != 'archived' "
-             "AND id {} ? ORDER BY id LIMIT ?")
+             "AND publisher != ? AND id {} ? ORDER BY id LIMIT ?")
     after = int(store.meta_get(con, "linkcheck_after_id") or 0)
-    rows = con.execute(query.format(">"), (after, limit)).fetchall()
+    rows = con.execute(query.format(">"), (GIRBO, after, limit)).fetchall()
     if len(rows) < limit:
-        rows += con.execute(query.format("<="), (after, limit - len(rows))).fetchall()
+        rows += con.execute(query.format("<="), (GIRBO, after, limit - len(rows))).fetchall()
     return rows
 
 

@@ -18,11 +18,16 @@ def _due_ids(con: sqlite3.Connection, max_age_days: int) -> list[str]:
 
 def org_for_record(con: sqlite3.Connection, record: LeiRecord) -> str:
     """Юрлицо по записи GLEIF — родитель (шаг foreign) или производитель с этикетки (шаг manufacturers): уже
-    известное по LEI или новое. Название — латиницей (latin_name): юридическое бывает на языке страны."""
+    известное по LEI или по рег. номеру (участник из выписки ЕГРЮЛ, LEI у него ещё нет) либо новое. Название —
+    латиницей (latin_name): юридическое бывает на языке страны."""
     row = con.execute("SELECT id FROM org WHERE lei = ?", (record.lei,)).fetchone()
     if row:
         return row["id"]
     name = latin_name(record)
+    known = store.find_foreign_org(con, record.country, record.registered_as)
+    if known:  # название из выписки не трогаем — как в check_org
+        con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) WHERE id = ?", (record.lei, name, known))
+        return known
     oid = store.foreign_org_id(country=record.country, reg_no=record.registered_as, lei=record.lei)
     return store.upsert_org(con, store.Org(id=oid, name=name, name_en=name, kind="foreign", country=record.country,
                                            lei=record.lei, reg_no=record.registered_as))
@@ -50,7 +55,7 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
                             source_id=source_id, method="parser")
         else:
             con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) WHERE id = ?",
-                        (lei, record.name if record else None, org["id"]))
+                        (lei, latin_name(record) if record else None, org["id"]))
             parent, content, url = gleif.parent(lei)
             source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
             person = parent.record is not None and is_person(parent.record)  # родитель — предприниматель
@@ -68,11 +73,11 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
     return discovered, source_id
 
 
-def run(con: sqlite3.Connection, gleif, settings, *, max_age_days: int = 7) -> dict[str, int]:
+def run(con: sqlite3.Connection, gleif, settings, *, max_age_days: int = 7, max_orgs: int = 1000) -> dict[str, int]:
     counts = {"checked": 0, "found": 0, "parents": 0, "errors": 0}
     queue = _due_ids(con, max_age_days)
     seen: set[str] = set()
-    while queue:
+    while queue and counts["checked"] < max_orgs:
         org_id = queue.pop(0)
         if org_id in seen:
             continue

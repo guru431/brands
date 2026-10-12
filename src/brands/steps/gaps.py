@@ -6,7 +6,8 @@ import sqlite3
 
 from brands import clock, pagetext, store
 from brands.db import tx
-from brands.evidence import mentions_any, names_in_full, quote_ref, registrable_domain, verify_quote
+from brands.evidence import (mentions_any, names_every_word, names_in_full, quote_ref, registrable_domain,
+                             verify_quote)
 from brands.http import FetchError, RobotsDenied
 from brands.llm import MAX_TEXT, ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
 from brands.owner_pages import OwnerPage, by_org
@@ -68,7 +69,7 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
     if claim.relation == "owner" and claim.object_type == "company":
         if claim.object_country != "RU" and not foreign_holder_is_org(claim.object_name):
             return False  # нет признака юрлица — возможно, человек (спецификация, 3.6)
-        return bool(claim.object_name) and verify_quote(claim.quote, text, mentions=[claim.object_name])
+        return bool(claim.object_name) and names_every_word(claim.quote, claim.object_name)
     return True
 
 
@@ -81,11 +82,9 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
         return bool(store.add_claim(con, subject=subject, relation="chain_end", obj=f"end:{claim.object_type}",
                                     source_id=source_id, method="llm", quote=ref, share_exact=claim.share))
     if claim.object_country == "RU":
-        try:
+        try:  # сбой ЕГРЮЛ (EgrulError, капча — EgrulLimit) идёт выше: это не «юрлицо не нашлось»
             target = resolve_ru(claim.object_name) if resolve_ru else None
-        except EgrulLimit:
-            raise  # капча или лимит — не «не нашли»: шаг останавливается, юрлицо остаётся в очереди
-        except (EgrulError, store.StoreError):  # не нашли или кандидат с испорченным ИНН — связи нет
+        except store.StoreError:  # кандидат с испорченным ИНН — связи нет
             target = None
     else:
         target = store.find_org_by_name(con, claim.object_name, claim.object_country)
@@ -127,11 +126,17 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
     accepted = [c for c in extracted if accept(c, text, names, own_site=page.own_site)]
     counts["rejected"] += len(extracted) - len(accepted)
     if accepted:
-        with tx(con):  # копия страницы не сохраняется: в source — адрес и sha256 текста
-            source_id = store.add_source(con, url=page.url, kind=page.kind, publisher=registrable_domain(page.url),
-                                         content=text.encode("utf-8"))
-            for claim in accepted:
-                counts["claims"] += int(_write(con, org, claim, source_id, resolve_ru))
+        try:
+            with tx(con):  # копия страницы не сохраняется: в source — адрес и sha256 текста
+                source_id = store.add_source(con, url=page.url, kind=page.kind,
+                                             publisher=registrable_domain(page.url), content=text.encode("utf-8"))
+                written = sum(int(_write(con, org, claim, source_id, resolve_ru)) for claim in accepted)
+        except EgrulLimit:
+            raise  # капча или лимит: шаг останавливается, юрлицо остаётся в очереди
+        except EgrulError:  # ЕГРЮЛ недоступен — страница не прочитана, юрлицо перепроверится в следующий запуск
+            counts["errors"] += 1
+            return False
+        counts["claims"] += written
     return True
 
 

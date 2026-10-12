@@ -1,6 +1,7 @@
 """Выкладка собранного сайта на example.invalid: rsync поверх SSH; на example.invalid ключ ограничен rrsync каталогом сайта."""
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -12,8 +13,8 @@ def command(site: SiteSettings, key_path: str) -> list[str]:
     """Права задаются явно (каталоги 755, файлы 644): Apache на example.invalid читает файлы как www-data.
     IdentitiesOnly: ключ из ssh-agent не подменяет ключ выкладки, ограниченный на example.invalid rrsync.
     --delete-delay: лишнее удаляется после переименования новых файлов (--delay-updates), а не до него."""
-    ssh = (f"ssh -i {key_path} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 "
-           f"-o StrictHostKeyChecking=accept-new")
+    ssh = (f"ssh -i {shlex.quote(key_path)} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes "
+           f"-o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new")
     return ["rsync", "-rltp", "--chmod=D755,F644", "--delete-delay", "--delay-updates", "-e", ssh,
             f"{site.out_dir.as_posix()}/", site.publish_target]
 

@@ -33,7 +33,8 @@ def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_i
         if f.restricted:
             continue
         cc = countries.to_iso(f.country_raw)
-        oid = store.foreign_org_id(country=cc, reg_no=f.reg_no, name=f.name)
+        oid = (store.find_foreign_org(con, cc, f.reg_no)
+               or store.foreign_org_id(country=cc, reg_no=f.reg_no, name=f.name))
         store.upsert_org(con, store.Org(id=oid, name=f.name or oid, kind="foreign", country=cc,
                                         country_raw=f.country_raw, reg_no=f.reg_no))
         store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", oid), source_id=source_id,

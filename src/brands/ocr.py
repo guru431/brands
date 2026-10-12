@@ -9,8 +9,11 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from brands import clock
+
 MIN_LAYER = 50       # текстовый слой короче — страница считается сканом
 PAGE_TIMEOUT = 120   # секунд на отрисовку и на распознавание страницы
+STALE_HOURS = 4      # временный каталог старше — остаток убитого запуска: дольше не живёт ни один юнит
 
 
 class OcrError(RuntimeError):
@@ -45,13 +48,27 @@ def _recognize(path: Path, number: int, run) -> str:
                    capture_output=True, timeout=PAGE_TIMEOUT)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
         raise OcrError(f"страница {number}: {type(exc).__name__}") from exc
+    finally:
+        Path(f"{stem}.png").unlink(missing_ok=True)  # картинка не ждёт конца документа: на tmpfs это память
     return done.stdout.decode("utf-8", errors="replace")
+
+
+def sweep() -> None:
+    """Временные каталоги прошлых запусков, убитых посреди документа (SIGKILL, OOM): в них PDF пояснений с ФИО.
+    Свежий каталог не трогается — рядом может идти другой запуск."""
+    for folder in Path(tempfile.gettempdir()).glob("girbo-*"):
+        try:
+            if clock.now().timestamp() - folder.stat().st_mtime > STALE_HOURS * 3600:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:  # каталог уже убрал его хозяин
+            continue
 
 
 def page_texts(pdf: bytes, *, max_pages: int, workers: int, run=None) -> tuple[list[str], int]:
     """Текст каждой страницы по порядку и число распознанных; страниц больше max_pages — TooLong.
     run — запуск команды (subprocess.run), в тестах подменяется."""
     run = run or _run
+    sweep()
     texts = layer_texts(pdf)
     if len(texts) > max_pages:
         raise TooLong(f"{len(texts)} стр. при пределе {max_pages}")
@@ -70,7 +87,8 @@ def page_texts(pdf: bytes, *, max_pages: int, workers: int, run=None) -> tuple[l
 
 
 def tools_missing(run=None) -> list[str]:
-    """Чего не хватает для распознавания (строка ocr= в check-config): tesseract, его язык rus, pdftoppm."""
+    """Чего не хватает для распознавания (строка ocr= в check-config): tesseract, его язык rus и данные osd
+    (без них не работает автоповорот --psm 1), pdftoppm."""
     run = run or _run
     missing = [tool for tool in ("tesseract", "pdftoppm") if shutil.which(tool) is None]
     if "tesseract" not in missing:
@@ -81,4 +99,6 @@ def tools_missing(run=None) -> list[str]:
             langs = []
         if "rus" not in langs:
             missing.append("язык rus для tesseract")
+        if "osd" not in langs:
+            missing.append("данные osd для tesseract (автоповорот)")
     return missing

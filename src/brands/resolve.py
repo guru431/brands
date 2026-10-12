@@ -8,9 +8,8 @@ from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 
-from brands import clock
+from brands import clock, store
 from brands.db import tx
-from brands.norm import match_key
 
 LEVEL_RANK = {"registry": 3, "company_report": 2, "press": 1, "unconfirmed": 0}
 KIND_LEVEL = {"registry": "registry", "company_report": "company_report", "retailer": "company_report",
@@ -162,10 +161,11 @@ def shelf_makers(con: sqlite3.Connection,
     множество. Строка из label_errors (ошибка карточки) производителя не называет: звено, опубликованное до записи
     пары в конфиг, становится устаревшим."""
     makers: dict[str, set[str]] = defaultdict(set)
-    for brand_id, org_id, maker_norm, brand_raw in con.execute(
-            "SELECT s.brand_id, m.org_id, s.manufacturer_norm, s.brand_raw FROM shelf_item s "
+    banned = store.label_error_brands(con, label_errors)
+    for brand_id, org_id, maker_norm in con.execute(
+            "SELECT s.brand_id, m.org_id, s.manufacturer_norm FROM shelf_item s "
             "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved'"):
-        named = org_id and (maker_norm, match_key(brand_raw)) not in label_errors
+        named = org_id and (maker_norm, brand_id) not in banned
         makers[f"brand:{brand_id}"] |= {f"org:{org_id}"} if named else set()
     return {brand: frozenset(orgs) for brand, orgs in makers.items()}
 

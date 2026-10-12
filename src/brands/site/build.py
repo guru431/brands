@@ -10,6 +10,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from brands.config import SiteSettings
+from brands.fsutil import replace_dir
 from brands.site import explore, pages
 from brands.site.data import Data
 from brands.site.search import search_index
@@ -109,7 +110,6 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     w.text("sitemap.xml", "/sitemap.xml", urls=sorted(w.sitemap))
     w.file("/search.json", _json(search_index(d)))
 
-    shutil.rmtree(out, ignore_errors=True)
-    tmp.rename(out)
+    replace_dir(tmp, out)
     return {"pages": w.pages, "brands": len(d.brands), "indexable": len(w.sitemap), "public": int(site.public),
             "explore_kb": round(len(explore_json.encode("utf-8")) / 1024)}

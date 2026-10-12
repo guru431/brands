@@ -51,7 +51,13 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                 if fetched.status != 200:
                     counts["errors"] += page == 1  # первая страница категории недоступна — ошибка источника
                     break
-                fresh = [p for p in magnit.parse_category(fetched.text()) if p not in seen]
+                html = fetched.text()
+                if magnit.page_shop(html) != shop:
+                    # cookie не сработала (редирект её сбросил, сайт сменил механизм, в кеше страница без cookie):
+                    # это каталог магазина по умолчанию — полка тихо свелась бы к одному магазину
+                    counts["errors"] += 1
+                    break
+                fresh = [p for p in magnit.parse_category(html) if p not in seen]
                 if not fresh:
                     break
                 seen.update(fresh)

@@ -47,6 +47,14 @@ def mentions_any(text: str, names) -> bool:
     return False
 
 
+def names_every_word(quote: str, name: str) -> bool:
+    """В цитате есть каждое значимое слово названия: одно общее слово с чужим названием («ООО «Продукты Севера»» и
+    цитата о «…Продукты Питания») не в счёт. Не дословно — в прессе названия пишут без формы и в другом порядке.
+    Название без значимых слов не проверяется — как в verify_quote."""
+    q = normalize_text(quote)
+    return all(t in q for t in mention_tokens(name))
+
+
 def names_in_full(quote: str, names) -> bool:
     """Цитата называет юрлицо полностью (без ОПФ): одно общее слово с материнской компанией не в счёт."""
     q = match_key(quote)

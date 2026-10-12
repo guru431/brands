@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -27,8 +28,8 @@ EDGE_ID = re.compile(r"[0-9a-f]{16}")
 
 def pull_command(site: SiteSettings, key_path: str, inbox: Path) -> list[str]:
     """--remove-source-files: забранное удаляется на example.invalid; --exclude='.*' — соль, счётчики и недописанные файлы."""
-    ssh = (f"ssh -i {key_path} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 "
-           f"-o StrictHostKeyChecking=accept-new")
+    ssh = (f"ssh -i {shlex.quote(key_path)} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes "
+           f"-o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new")
     return ["rsync", "-rt", "--remove-source-files", "--exclude=.*", "-e", ssh, site.reports_source,
             f"{inbox.as_posix()}/"]
 
@@ -117,7 +118,12 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
     inbox, bad, outbox = (settings.reports_dir / name for name in ("inbox", "bad", "outbox"))
     inbox.mkdir(parents=True, exist_ok=True)
     outbox.mkdir(parents=True, exist_ok=True)
-    runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)
+    try:
+        runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)
+    except (subprocess.SubprocessError, OSError) as exc:
+        # example.invalid недоступен: забранное раньше и строки в outbox всё равно разбираются и уходят владельцу
+        print(f"reports: rsync не забрал жалобы: {type(exc).__name__}: {exc}", file=sys.stderr)
+        counts["errors"] += 1
     keys = edge_keys(con)
     for path in sorted(inbox.glob("*.json")):
         try:

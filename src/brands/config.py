@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
-from brands.norm import match_key, org_query
+from brands.norm import match_key, norm_name, org_query
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = ROOT / "config" / "brands.toml"
@@ -26,12 +28,14 @@ class Category:
 @dataclass(frozen=True)
 class Profile:
     """Профиль раздела верхнего уровня для шага manufacturers (спецификация 2А, раздел 3): префиксы ОКВЭД, при которых
-    точное совпадение принимается без LLM, подсказка LLM и сокращения этикеток раздела."""
+    точное совпадение принимается без LLM, подсказка LLM и сокращения этикеток раздела. abbreviations — слова внутри
+    названия («Балтика ПК»), full_names — названия, которые этикетка пишет одним сокращением («МПК»)."""
     id: str
     name: str
     okved: tuple[str, ...]
     context: str
-    abbreviations: dict[str, str]
+    abbreviations: Mapping[str, str]
+    full_names: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -94,10 +98,17 @@ def _path(env: str, value: str) -> Path:
 
 
 def _abbreviations(raw: dict, where: str) -> dict[str, str]:
-    """Сокращения сравниваются со словами org_query — в нижнем регистре."""
-    if not all(isinstance(v, str) and v for v in raw.values()):
-        raise ValueError(f"{where}: раскрытие сокращения — непустая строка")
-    return {k.lower(): v.lower() for k, v in raw.items()}
+    """Сокращения сравниваются со словами org_query: ключ и раскрытие приводятся так же (нижний регистр, «е» вместо
+    «ё»). Ключ — одно слово: раскрытие идёт по словам названия."""
+    out = {}
+    for key, value in raw.items():
+        if not (isinstance(value, str) and value):
+            raise ValueError(f"{where}: раскрытие сокращения — непустая строка")
+        short = norm_name(key)
+        if len(short.split()) != 1:
+            raise ValueError(f"{where}: сокращение {key!r} — одно слово")
+        out[short] = norm_name(value)
+    return out
 
 
 def _check_tree(categories: dict[str, Category]) -> None:
@@ -124,8 +135,10 @@ def _profiles(raw: dict, categories: dict[str, Category]) -> dict[str, Profile]:
             raise ValueError(f"profiles.{cid}: okved — непустой список непустых строк")
         if not (isinstance(context, str) and context.strip()):
             raise ValueError(f"profiles.{cid}: пустой context")
-        profiles[cid] = Profile(cid, categories[cid].name, tuple(okved), context,
-                                _abbreviations(p.get("abbreviations", {}), f"profiles.{cid}"))
+        profiles[cid] = Profile(
+            cid, categories[cid].name, tuple(okved), context,
+            MappingProxyType(_abbreviations(p.get("abbreviations", {}), f"profiles.{cid}")),
+            MappingProxyType(_abbreviations(p.get("full_names", {}), f"profiles.{cid}.full_names")))
     return profiles
 
 
