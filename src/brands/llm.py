@@ -27,6 +27,17 @@ EXTRACT_SYSTEM = (
     '"object_type": "company|person|state|fund", "object_country": "ISO-код страны или null", '
     '"share": <процент или null>, "date": "YYYY-MM-DD или null", "quote": ""}]}.'
 )
+SHAREHOLDERS_SYSTEM = (
+    "Ты читаешь фрагменты пояснений к годовой бухгалтерской отчётности компании-субъекта; в тексте она называется "
+    "«Общество». Найди её владельцев: role=direct — непосредственные акционеры (участники) субъекта или его основное "
+    "общество; role=ultimate — сторона, обладающая конечным контролем, или бенефициарные владельцы. Дочерние общества "
+    "субъекта, аудитор, регистратор и прочие связанные стороны — не владельцы. Для каждого владельца — дословная цитата "
+    "из текста (одно-два предложения без изменений). Если владелец — человек, укажи object_type=person, а object_name "
+    "оставь пустым. ИНН указывай, только если он написан в тексте. Ничего не додумывай. Ответ — только JSON вида "
+    '{"holders": [{"role": "direct|ultimate", "object_type": "company|person|state|fund", "object_name": "", '
+    '"object_country": "ISO-код страны или null", "object_inn": "10 цифр или null", "share": <процент или null>, '
+    '"quote": ""}]}.'
+)
 
 
 class LlmError(RuntimeError):
@@ -143,6 +154,44 @@ def extract_ownership(llm, *, subject: str, text: str) -> list[ExtractedClaim]:
             object_country=country if re.fullmatch(r"[A-Z]{2}", country) else None,
             share=float(share) if _is_number(share) and 0 <= share <= 100 else None,
             date=date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else None,
+            quote=_str(item.get("quote")),
+        ))
+    return out
+
+
+@dataclass(frozen=True)
+class Holder:
+    """Владелец из пояснений ГИР БО (этап 2Б): direct — акционер или основное общество, ultimate — конечный контроль."""
+    role: str
+    object_type: str
+    object_name: str
+    object_country: str | None
+    object_inn: str | None
+    share: float | None
+    quote: str
+
+
+def extract_shareholders(llm, *, subject: str, text: str) -> list[Holder]:
+    obj = llm.ask_json(system=SHAREHOLDERS_SYSTEM, user=f"Субъект: {subject}\n\nТекст:\n{text[:MAX_TEXT]}")
+    raw = obj.get("holders")
+    if not isinstance(raw, list):
+        raise LlmBadOutput("в ответе нет списка holders")
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        role, kind = item.get("role"), item.get("object_type")
+        if role not in ("direct", "ultimate") or kind not in ("company", "person", "state", "fund"):
+            continue
+        share, inn = item.get("share"), _str(item.get("object_inn"))
+        country = _str(item.get("object_country")).upper()
+        out.append(Holder(
+            role=role,
+            object_type=kind,
+            object_name="" if kind == "person" else _str(item.get("object_name")),  # имя человека не храним
+            object_country=country if re.fullmatch(r"[A-Z]{2}", country) else None,
+            object_inn=inn if kind != "person" and re.fullmatch(r"\d{10}", inn) else None,
+            share=float(share) if _is_number(share) and 0 <= share <= 100 else None,
             quote=_str(item.get("quote")),
         ))
     return out
