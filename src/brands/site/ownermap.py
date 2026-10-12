@@ -18,18 +18,26 @@ def _items(d: Data, brand_id: str) -> int:
     return sum(d.brands[brand_id]["shelf"].values())
 
 
+def _brand_urls(node: dict) -> set[str]:
+    """Адреса марок, которые стоят в дереве."""
+    if node["kind"] == "brand":
+        return {node["url"]}
+    return {url for child in node["children"] for url in _brand_urls(child)}
+
+
 def group(d: Data, ref: str) -> dict | None:
-    """Дерево группы для карты: схема группы, а когда её нет (звено цепочки пропало из выгрузки) — владелец с
-    марками напрямую. Владелец ведёт на страницу группы; note — его доля всей полки. Марок нет — None."""
-    root = tree.group_tree(d, ref)
-    if root is None:
-        ids = sorted((b for b in d.groups.get(ref, {"brands": []})["brands"] if b in d.brands),
-                     key=lambda b: (-_items(d, b), d.brands[b]["name"].casefold(), b))
-        if not ids:
-            return None
-        root = {"name": d.name(ref), "kind": "top",
-                "children": [{"name": d.brands[b]["name"], "url": d.brand_url(b), "kind": "brand", "children": []}
-                             for b in ids]}
+    """Дерево группы для карты: схема группы; марки, до которых схема не дошла (звено цепочки пропало из выгрузки),
+    стоят под владельцем напрямую — на карте есть каждая марка группы. Владелец ведёт на страницу группы; note — его
+    доля всей полки. Марок нет — None."""
+    root = tree.group_tree(d, ref) or {"name": d.name(ref), "kind": "top", "children": []}
+    placed = _brand_urls(root)
+    ids = sorted((b for b in d.groups.get(ref, {"brands": []})["brands"]
+                  if b in d.brands and d.brand_url(b) not in placed),
+                 key=lambda b: (-_items(d, b), d.brands[b]["name"].casefold(), b))
+    root["children"] += [{"name": d.brands[b]["name"], "url": d.brand_url(b), "kind": "brand", "children": []}
+                         for b in ids]
+    if not root["children"]:
+        return None
     own = market.owner_items(d, ref)
     return {**root, "url": d.group_url(ref),
             "note": text.share(market.pct(own, market.market(d).total)) if own else ""}
@@ -85,14 +93,18 @@ def _wrap(pills: list[dict], width: int, top: float) -> float:
 
 
 def sheet(d: Data) -> dict:
-    """Лист карты: деревья групп с местами, плашки поля «без владельца», размеры. Та же выгрузка — тот же лист."""
-    trees = []
+    """Лист карты: деревья групп с местами, плашки поля «без владельца», размеры. Та же выгрузка — тот же лист.
+    missing — марки с владельцем, которых нет ни в одном дереве (владельца нет среди юрлиц выгрузки): на карте их
+    нет, число идёт в итоги шага site."""
+    trees, placed = [], set()
     for rank, ref in enumerate(market.all_owners(d)):
         root = group(d, ref)
         if root:
+            placed |= _brand_urls(root)
             body, w, h = tree.draw(root)
             trees.append({"ref": ref, "root": root, "body": body, "w": w, "h": h, "rank": rank})
     trees.sort(key=lambda t: (-t["h"], t["rank"]))
+    missing = sum(1 for b in d.brands.values() if b["tops"] and d.brand_url(b["id"]) not in placed)
     pills = _lost(d)
 
     def layout(width: int) -> tuple[float, float]:
@@ -117,7 +129,7 @@ def sheet(d: Data) -> dict:
         width = high
         field_top, height = layout(width)
     return {"trees": trees, "lost": pills, "field_top": field_top, "width": width, "height": height,
-            "shares": any(t["root"]["note"] for t in trees)}
+            "shares": any(t["root"]["note"] for t in trees), "missing": missing}
 
 
 def svg(sheet: dict) -> Markup:

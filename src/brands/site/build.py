@@ -132,4 +132,4 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     replace_dir(tmp, out)
     return {"pages": w.pages, "brands": len(d.brands), "indexable": len(w.sitemap), "public": int(site.public),
             "explore_kb": round(len(explore_json.encode("utf-8")) / 1024),
-            "map_kb": round(len(owner_map["map"].encode("utf-8")) / 1024)}
+            "map_kb": round(len(owner_map["map"].encode("utf-8")) / 1024), "map_missing": owner_map["missing"]}
