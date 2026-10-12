@@ -64,15 +64,33 @@ def group_tree(d: Data, top: str, highlight: str | None = None) -> dict | None:
     return root if root["children"] else None
 
 
-def svg(root: dict) -> Markup:
-    """Дерево слева направо: столбец на уровень, строка на лист. Узлам дописываются label, w, x, y."""
+def fit(name: str) -> tuple[str, int]:
+    """Подпись плашки (не длиннее MAX_LABEL знаков) и ширина плашки под неё."""
+    label = name if len(name) <= MAX_LABEL else name[:MAX_LABEL - 1] + "…"
+    return label, min(MAX_WIDTH, round(7.6 * len(label) + 26))
+
+
+def pill(n: dict) -> str:
+    """Плашка узла со ссылкой: нужны name, label, kind, url, x, y, w. note (доля владельца на карте) стоит в плашке
+    после названия."""
+    radius = 14 if n["kind"] in ("brand", "hl", "lost") else 7
+    note = f'<tspan class="note" dx="8">{escape(n["note"])}</tspan>' if n.get("note") else ""
+    body = (f'<g class="n-{n["kind"]}"><title>{escape(n["name"])}</title>'
+            f'<rect x="{n["x"]:g}" y="{n["y"]:g}" width="{n["w"]}" height="{HEIGHT}" rx="{radius}"/>'
+            f'<text x="{n["x"] + 13:g}" y="{n["y"] + HEIGHT / 2:g}">{escape(n["label"])}{note}</text></g>')
+    return f'<a href="{escape(n["url"])}">{body}</a>' if n["url"] else body
+
+
+def draw(root: dict) -> tuple[str, float, float]:
+    """Дерево слева направо: столбец на уровень, строка на лист. Возвращает разметку без <svg>, ширину и высоту;
+    узлам дописываются label, w, x, y."""
     widths: dict[int, int] = defaultdict(int)
     cursor = [0]
 
     def measure(n: dict, depth: int) -> None:
-        name = n["name"]
-        n["label"] = name if len(name) <= MAX_LABEL else name[:MAX_LABEL - 1] + "…"
-        n["w"] = min(MAX_WIDTH, round(7.6 * len(n["label"]) + 26))
+        n["label"], n["w"] = fit(n["name"])
+        if n.get("note"):
+            n["w"] += round(7.6 * (len(n["note"]) + 1))
         widths[depth] = max(widths[depth], n["w"])
         for child in n["children"]:
             measure(child, depth + 1)
@@ -90,23 +108,25 @@ def svg(root: dict) -> Markup:
     parts: list[str] = []
     right = [0]
 
-    def draw(n: dict) -> None:
+    def node(n: dict) -> None:
         right[0] = max(right[0], n["x"] + n["w"])
         for child in n["children"]:
             x1, y1, x2, y2 = n["x"] + n["w"], n["y"] + HEIGHT / 2, child["x"], child["y"] + HEIGHT / 2
             mid = (x1 + x2) / 2
             parts.append(f'<path class="link" d="M{x1:g} {y1:g}C{mid:g} {y1:g} {mid:g} {y2:g} {x2:g} {y2:g}"/>')
         for child in n["children"]:
-            draw(child)
-        radius = 14 if n["kind"] in ("brand", "hl") else 7
-        body = (f'<g class="n-{n["kind"]}"><title>{escape(n["name"])}</title>'
-                f'<rect x="{n["x"]:g}" y="{n["y"]:g}" width="{n["w"]}" height="{HEIGHT}" rx="{radius}"/>'
-                f'<text x="{n["x"] + 13:g}" y="{n["y"] + HEIGHT / 2:g}">{escape(n["label"])}</text></g>')
-        parts.append(f'<a href="{escape(n["url"])}">{body}</a>' if n["url"] else body)
+            node(child)
+        parts.append(pill(n))
 
     measure(root, 0)
     place(root, 0)
-    draw(root)
-    width, height = right[0] + 2, max(cursor[0] - ROW + HEIGHT, HEIGHT) + 2
+    node(root)
+    return "".join(parts), right[0], max(cursor[0] - ROW + HEIGHT, HEIGHT)
+
+
+def svg(root: dict) -> Markup:
+    """Схема группы — готовый SVG для страниц группы и бренда."""
+    body, width, height = draw(root)
+    width, height = width + 2, height + 2
     return Markup(f'<svg class="tree" aria-label="Схема группы" width="{width:g}" height="{height:g}" '
-                  f'viewBox="-1 -1 {width:g} {height:g}">{"".join(parts)}</svg>')
+                  f'viewBox="-1 -1 {width:g} {height:g}">{body}</svg>')
