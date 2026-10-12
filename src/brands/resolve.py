@@ -18,6 +18,8 @@ KIND_LEVEL = {"registry": "registry", "company_report": "company_report", "retai
 OWNERSHIP = ("owner", "chain_end")
 SNAPSHOT = (*OWNERSHIP, "holder")  # отношения, у которых реестр присылает снимок целиком
 FILLABLE = {"end:ao_not_disclosed", "end:foreign_untraced", "end:not_researched"}
+# Пояснения ГИР БО: годовой документ — снимок, как выписка реестра; старше позапрошлого года не действуют (2Б, 6.1).
+SNAPSHOT_PUBLISHERS = frozenset({"bo.nalog.gov.ru"})
 MAX_DEPTH = 20
 
 
@@ -58,7 +60,7 @@ def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[
     subject — только утверждения о нём (для current_claims этого достаточно: снимок реестра — по субъекту)."""
     where, params = ("WHERE c.subject = ?", (subject,)) if subject else ("", ())
     rows = con.execute(
-        "SELECT c.*, s.kind AS source_kind, s.publisher, s.retrieved_at, "
+        "SELECT c.*, s.kind AS source_kind, s.publisher, s.retrieved_at, s.published_at, "
         "(SELECT k.result FROM claim_check k WHERE k.claim_id = c.id AND k.checked_at >= s.retrieved_at "
         "ORDER BY k.id DESC LIMIT 1) AS check_result "
         f"FROM claim c JOIN source s ON s.id = c.source_id {where}", params)
@@ -66,17 +68,20 @@ def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[
 
 
 def current_claims(claims: list[dict]) -> list[dict]:
-    """По реестрам — только последний снимок пары (субъект, издатель); прежние снимки остаются историей."""
-    def registry_ownership(c):
-        return c["source_kind"] == "registry" and c["relation"] in SNAPSHOT
+    """По реестрам и пояснениям ГИР БО — только последний снимок пары (субъект, издатель); прежние снимки остаются
+    историей. Пояснения за период раньше позапрошлого года не публикуются: АО возвращается к концу из реестра."""
+    def snapshot(c):
+        return c["relation"] in SNAPSHOT and (c["source_kind"] == "registry" or c["publisher"] in SNAPSHOT_PUBLISHERS)
 
+    expired = f"{clock.today().year - 2}-12-31"
+    claims = [c for c in claims
+              if not (c["publisher"] in SNAPSHOT_PUBLISHERS and (c.get("published_at") or "") < expired)]
     latest: dict[tuple[str, str], str] = {}
     for c in claims:
-        if registry_ownership(c):
+        if snapshot(c):
             key = (c["subject"], c["publisher"])
             latest[key] = max(latest.get(key, ""), c["retrieved_at"])
-    return [c for c in claims
-            if not registry_ownership(c) or c["retrieved_at"] == latest[(c["subject"], c["publisher"])]]
+    return [c for c in claims if not snapshot(c) or c["retrieved_at"] == latest[(c["subject"], c["publisher"])]]
 
 
 def _level(evidence: list[dict]) -> str:
