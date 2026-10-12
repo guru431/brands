@@ -21,7 +21,8 @@ END_LABELS = {
     "not_researched": "Не исследовано",
 }
 TM_STATUS = {"active": "действует", "expired": "не действует"}
-PUBLISHERS = {"egrul": "ЕГРЮЛ", "gleif": "GLEIF", "rospatent": "Роспатент", "magnit.ru": "Магнит"}
+PUBLISHERS = {"egrul": "ЕГРЮЛ", "gleif": "GLEIF", "rospatent": "Роспатент", "magnit.ru": "Магнит",
+              "bo.nalog.gov.ru": "ГИР БО (пояснения к отчётности)"}
 _COUNTRY_OVERRIDES = {"RU": "Россия", "US": "США", "GB": "Великобритания", "AE": "ОАЭ",
                       "VG": "Британские Виргинские острова", "KR": "Республика Корея", "MD": "Молдова",
                       "ZZ": "страна не указана"}
