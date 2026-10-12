@@ -103,7 +103,7 @@ class Data:
         """Подпись для ссылки; сущность, которой уже нет в выгрузке (снятая связь), подписывается своим id."""
         kind, _, rest = ref.partition(":")
         if kind == "org" and ref in self.orgs:
-            return self.orgs[ref]["name"]
+            return self.orgs[ref].get("display") or self.orgs[ref]["name"]
         if kind == "brand" and rest in self.brands:
             return self.brands[rest]["name"]
         if kind == "tm":

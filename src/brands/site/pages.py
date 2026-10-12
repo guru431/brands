@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from brands.site import text
+from brands.site import market, text, tree
 from brands.site.data import Data
 
 RELATIONS = {"owner": "владелец", "holder": "правообладатель", "manufacturer": "производитель",
@@ -15,6 +15,10 @@ NOT_RESEARCHED = {"kind": "end", "ref": None, "label": text.STEP_KINDS["end"],
 STEP_RELATION = {"trademark": "uses_trademark", "holder": "holder", "manufacturer": "manufacturer",
                  "owner": "owner", "end": "chain_end"}
 JOINT_END = {**NOT_RESEARCHED, "name": "Контролирующего участника нет — совместное владение"}
+BRANDS = ("бренд", "бренда", "брендов")
+ITEMS = ("товар", "товара", "товаров")
+OWNERS = ("владелец", "владельца", "владельцев")
+NICHES = ("ниша", "ниши", "ниш")
 
 
 def org_link(d: Data, ref: str) -> dict:
@@ -27,6 +31,82 @@ def brand_link(d: Data, brand_id: str) -> dict:
 
 def _by_name(d: Data, brand_ids) -> list[str]:
     return sorted(brand_ids, key=lambda b: (d.brands[b]["name"].casefold(), b))
+
+
+def _stat(n: int, forms: tuple[str, str, str]) -> dict:
+    """Цифра блока: число и подпись в нужном падеже."""
+    value, label = text.plural(n, forms).split(" ", 1)
+    return {"value": value, "label": label}
+
+
+def _count(items: float) -> int | float:
+    """Число товаров: целое, а у бренда, поделённого между владельцами, — с одним знаком."""
+    return int(items) if items == int(items) else round(items, 1)
+
+
+def owner_sub(d: Data, ref: str) -> str:
+    """Строка под названием владельца: страна и короткая подпись конца цепочки."""
+    org = d.orgs.get(ref, {})
+    end = next((text.END_SHORT[e["code"]] for e in org.get("ends", []) if e["code"] in text.END_SHORT), "")
+    return " · ".join(part for part in (text.country_name(org.get("country")), end) if part)
+
+
+def owner_card(d: Data, ref: str) -> dict:
+    """Владелец для подборок, списков и шапки группы: место, доля всей полки, бренды и ниши."""
+    key = ("owner_card", ref)
+    if key not in d.memo:
+        ranked = market.ranking(d)
+        items = market.owner_items(d, ref)
+        lead = market.owner_items(d, ranked[0]) if ranked else 0
+        brand_ids = [b for b, _ in market.owner_brands(d, ref)]  # сначала бренды с товарами, по их убыванию
+        group = d.groups.get(ref, {"brands": []})
+        brand_ids += [b for b in _by_name(d, [b for b in group["brands"] if b in d.brands]) if b not in brand_ids]
+        niches = market.owner_niches(d, ref)
+        d.memo[key] = {
+            "name": d.name(ref), "url": d.group_url(ref), "sub": owner_sub(d, ref),
+            "foreign": d.orgs.get(ref, {}).get("kind") == "foreign",
+            "private": any(d.brands[b]["kind"] == "private_label" for b in brand_ids),
+            "rank": ranked.index(ref) + 1 if ref in ranked else len(ranked) + 1,
+            "share": text.share(market.pct(items, market.market(d).total)),
+            "bar": round(market.pct(items, lead), 1),
+            "brands_n": len(brand_ids), "brands_label": text.plural(len(brand_ids), BRANDS),
+            "niches_n": len(niches), "niches_label": text.plural(len(niches), NICHES),
+            "brands": [brand_link(d, b) for b in brand_ids],
+        }
+    return d.memo[key]
+
+
+def matrix_view(d: Data, section_id: str) -> dict | None:
+    """Матрица раздела для шаблона: клетка — текст доли и ступень шкалы; пустая клетка — без текста."""
+    mx = market.matrix(d, section_id)
+    if mx is None:
+        return None
+
+    def cells(values: list[float], colored: bool) -> list[dict]:
+        return [{"text": text.share(v) if v > 0 else "", "heat": text.heat(v) if colored else ""} for v in values]
+
+    rows = []
+    for r in mx["rows"]:
+        card = owner_card(d, r["ref"])
+        country = text.country_name(d.orgs.get(r["ref"], {}).get("country"))
+        rows.append({"name": card["name"], "url": card["url"],
+                     "sub": " · ".join(part for part in (country, card["brands_label"]) if part),
+                     "cells": cells(r["cells"], True), "share": text.share(r["share"])})
+    return {"niches": [{"name": d.categories[n]["name"], "url": d.category_url(n)} for n in mx["niches"]],
+            "rows": rows,
+            "unknown": {"cells": cells(mx["unknown"]["cells"], False), "share": text.share(mx["unknown"]["share"])}}
+
+
+def niche_tile(d: Data, niche: str) -> dict:
+    """Плитка ниши: полоса «лидер — второй — третий — остальные — без владельца» и три первых владельца."""
+    table, lost = market.rows(d, niche), market.unknown(d, niche)
+    top3 = sum(r["share"] for r in table[:3])
+    brands_n = sum(1 for b in d.brands.values() if b["shelf"].get(niche))
+    return {"name": d.categories[niche]["name"], "url": d.category_url(niche),
+            "meta": f"{text.plural(brands_n, BRANDS)} · {text.plural(round(market.whole(d, niche)), ITEMS)}",
+            "split": [round(r["share"], 1) for r in table[:3]] + [round(max(0.0, 100 - top3 - lost["share"]), 1)],
+            "unknown": round(lost["share"], 1),
+            "leaders": [{"name": d.name(r["ref"]), "share": text.share(r["share"])} for r in table[:3]]}
 
 
 def source_view(d: Data, source_id: int) -> dict:
@@ -104,7 +184,7 @@ def category_groups(d: Data, category_id: str) -> list[tuple[str, list[str]]]:
 
 
 def _category_groups(d: Data, category_id: str) -> list[tuple[str, list[str]]]:
-    ids = d.category_ids(category_id)
+    ids = market.category_ids(d, category_id)
     by_top: dict[str, set[str]] = defaultdict(set)
     for b in d.brands.values():
         if set(b["categories"]) & ids:
@@ -139,8 +219,21 @@ def _competitors(d: Data, brand: dict, limit: int = 5) -> list[dict]:
     return out
 
 
+def _niche_rivals(d: Data, niche: str, limit: int = 6) -> dict:
+    """Владельцы ниши для блока на карточке бренда: до трёх брендов названиями и доля."""
+    return {"niche": d.categories[niche]["name"], "url": d.category_url(niche),
+            "rows": [{"name": d.name(r["ref"]), "url": d.group_url(r["ref"]),
+                      "brands": ", ".join(d.brands[b]["name"] for b, _ in r["brands"][:3]),
+                      "share": text.share(r["share"])} for r in market.rows(d, niche)[:limit]]}
+
+
 def brand_page(d: Data, brand: dict, base: str) -> dict:
     path = d.brand_url(brand["id"])
+    tops = [t for t in brand["tops"] if t in d.orgs]
+    order = {n: i for i, n in enumerate(market.market(d).niches)}
+    # ниши бренда: по убыванию его товаров, при равенстве — в порядке ниш; первая — главная
+    on_shelf = sorted(((n, k) for n, k in brand["shelf"].items() if n in order), key=lambda x: (-x[1], order[x[0]]))
+    scheme = tree.group_tree(d, tops[0], brand["id"]) if tops else None
     owners = [{**org_link(d, t), "country": text.country_name(d.orgs.get(t, {}).get("country"))}
               for t in brand["tops"]]
     jsonld = [{"@context": "https://schema.org", "@type": "Brand", "name": brand["name"], "url": base + path}]
@@ -159,6 +252,12 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
         "chains": [chain_view(d, c, f"brand:{brand['id']}") for c in brand["chains"]],
         "unconfirmed": unconfirmed_view(d, brand),
         "makers": [org_link(d, m) for m in brand["manufacturers"]],
+        "owner": owner_card(d, tops[0]) if tops else None,
+        "shelf": [{"niche": {"name": d.categories[n]["name"], "url": d.category_url(n)},
+                   "items": f"{text.plural(k, ITEMS)} из {round(market.whole(d, n))}",
+                   "share": text.share(market.pct(k, market.whole(d, n)))} for n, k in on_shelf],
+        "rivals": _niche_rivals(d, on_shelf[0][0]) if on_shelf else None,
+        "scheme": tree.svg(scheme) if scheme else "", "scheme_tree": scheme,
         "same_owner": _same_owner(d, brand),
         "competitors": _competitors(d, brand),
         # только смены: первое появление владельца в данных (before пуст) — не смена и не дата сделки
@@ -172,7 +271,8 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
 
 def company_page(d: Data, org: dict, base: str) -> dict:
     ref, path = org["id"], d.org_url(org["id"])
-    details = [("Страна", text.country_name(org["country"])), ("ИНН", org["inn"]), ("ОГРН", org["ogrn"]),
+    details = [("В реестре", org["name"] if org["name"] != d.name(ref) else ""),
+               ("Страна", text.country_name(org["country"])), ("ИНН", org["inn"]), ("ОГРН", org["ogrn"]),
                ("LEI", org["lei"]), ("Статус", "ликвидировано" if org["status"] == "liquidated" else "действует")]
     owners = [{**org_link(d, o["ref"]), "share": text.pct(o["share"]), "level": o["level"],
                "level_label": text.LEVELS[o["level"]], "since": text.ru_date(o["since"]),
@@ -188,8 +288,8 @@ def company_page(d: Data, org: dict, base: str) -> dict:
     if parents:
         jsonld["parentOrganization"] = parents
     return {
-        "path": path, "title": org["name"], "org": org,
-        "description": f"{org['name']}: владельцы, дочерние компании, товарные знаки и бренды.",
+        "path": path, "title": d.name(ref), "org": org,
+        "description": f"{d.name(ref)}: владельцы, дочерние компании, товарные знаки и бренды.",
         "details": [(k, v) for k, v in details if v],
         "group": {"name": org["name"], "url": d.group_url(ref)} if ref in d.groups else None,
         "owners": owners,
@@ -233,9 +333,30 @@ def group_page(d: Data, ref: str, base: str) -> dict:
     # категория, которой больше нет в конфиге, пропускается: её страница не собирается
     categories = sorted((c for c in group["by_category"] if c in d.categories),
                         key=lambda c: (d.categories[c]["name"], c))
+    card, niches, ranked = owner_card(d, ref), market.owner_niches(d, ref), market.ranking(d)
+    lead = niches[0]["share"] if niches else 0.0
+    seen, rivals = {ref}, []  # соседи: первые владельцы трёх главных ниш группы
+    for n in niches[:3]:
+        for r in market.rows(d, n["niche"])[:4]:
+            if r["ref"] not in seen:
+                seen.add(r["ref"])
+                rivals.append(r["ref"])
+    scheme = tree.group_tree(d, ref)
     return {
-        "path": d.group_url(ref), "title": f"{org['name']}: бренды и компании группы", "org": org,
-        "description": f"Бренды и компании группы {org['name']}.",
+        "path": d.group_url(ref), "title": f"{d.name(ref)}: бренды и компании группы", "org": org,
+        "description": f"Бренды и компании группы {d.name(ref)}.",
+        "card": card, "registry": org["name"] if org["name"] != d.name(ref) else "",
+        "stats": [_stat(card["brands_n"], BRANDS), {"value": card["share"], "label": "всей полки"},
+                  {"value": str(card["niches_n"]),
+                   "label": f"{card['niches_label'].split(' ', 1)[1]} из {len(market.market(d).niches)}"},
+                  _stat(round(market.owner_items(d, ref)), ("товар в каталоге", "товара в каталоге",
+                                                            "товаров в каталоге"))],
+        "niches": [{"niche": {"name": d.categories[n["niche"]]["name"], "url": d.category_url(n["niche"])},
+                    "brands": [{**brand_link(d, b), "items": _count(k)} for b, k in n["brands"]],
+                    "share": text.share(n["share"]), "bar": round(market.pct(n["share"], lead), 1),
+                    "pos": f"№ {n['pos']} из {n['of']}"} for n in niches],
+        "rivals": [owner_card(d, r) for r in sorted(rivals, key=ranked.index)[:6]],
+        "scheme": tree.svg(scheme) if scheme else "", "scheme_tree": scheme,
         "company": org_link(d, ref), "total": text.plural(len(group["brands"]), ("бренд", "бренда", "брендов")),
         "by_category": [{"category": {"name": d.categories[c]["name"], "url": d.category_url(c)},
                          "brands": [brand_link(d, b) for b in _by_name(d, group["by_category"][c])]}
@@ -247,8 +368,26 @@ def group_page(d: Data, ref: str, base: str) -> dict:
 
 def category_page(d: Data, category_id: str, base: str) -> dict:
     cat = d.categories[category_id]
-    ids = d.category_ids(category_id)
+    ids = market.category_ids(d, category_id)
     brands = [b for b in d.brands.values() if set(b["categories"]) & ids]
+    section = any(c["parent"] == category_id for c in d.categories.values())  # раздел: у категории есть ниши
+    table, lost = market.rows(d, category_id), market.unknown(d, category_id)
+    lead = max(table[0]["share"] if table else 0.0, lost["share"])  # самая длинная полоса — на всю дорожку
+    shelf = None
+    if market.whole(d, category_id):
+        owners_label = text.plural(len(table), OWNERS).split(" ", 1)[1]
+        shelf = {
+            "stats": [{"value": text.share(table[0]["share"]) if table else "—",
+                       "label": f"у лидера — {d.name(table[0]['ref'])}" if table else "у лидера"},
+                      {"value": text.share(sum(r["share"] for r in table[:3])), "label": "у трёх крупнейших владельцев"},
+                      {"value": str(len(table)), "label": f"{owners_label} {'в разделе' if section else 'в нише'}"},
+                      {"value": text.share(lost["share"]), "label": "владелец не установлен"}],
+            "rows": [{"name": d.name(r["ref"]), "url": d.group_url(r["ref"]),
+                      "brands": [brand_link(d, b) for b, _ in r["brands"]], "share": text.share(r["share"]),
+                      "bar": round(market.pct(r["share"], lead), 1),
+                      "items": text.plural(round(r["items"]), ITEMS)} for r in table],
+            "unknown": {"brands": [brand_link(d, b) for b, _ in lost["brands"]], "share": text.share(lost["share"]),
+                        "bar": round(market.pct(lost["share"], lead), 1)} if lost["items"] else None}
     rows = category_groups(d, category_id)
     unknown = sorted(b["id"] for b in brands if not b["tops"])
     concentration = ""
@@ -270,6 +409,8 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
                     "brands": [brand_link(d, b) for b in ids_]} for top, ids_ in rows],
         "unknown": [brand_link(d, b) for b in _by_name(d, unknown)],
         "concentration": concentration,
+        "market": shelf, "matrix": matrix_view(d, category_id) if section else None,
+        "niches": [niche_tile(d, n) for n in market.niches_of(d, category_id)] if section else [],
         "jsonld": [], "indexable": True, "lastmod": d.built,
     }
 
@@ -337,11 +478,29 @@ def home_page(d: Data, base: str) -> dict:
                       key=lambda b: (-_chain_length(b), b["name"].casefold(), b["id"]))[:5]
 
     def count(category_id: str) -> int:
-        ids = d.category_ids(category_id)
+        ids = market.category_ids(d, category_id)
         return sum(1 for b in d.brands.values() if set(b["categories"]) & ids)
 
     roots = [c for c in d.categories.values() if not c["parent"]]
+    cards = [owner_card(d, ref) for ref in market.ranking(d)]
+    sections = [{"id": c["id"], "name": c["name"], "url": d.category_url(c["id"]), "matrix": matrix_view(d, c["id"])}
+                for c in roots]
+    collections = [("top", "Крупнейшие по полке", cards),
+                   ("foreign", "Международные группы", [c for c in cards if c["foreign"]]),
+                   ("ru", "Российские компании", [c for c in cards if not c["foreign"]]),
+                   ("private", "Марки сетей", [c for c in cards if c["private"]])]
     return {
+        "market": bool(cards),
+        "stats": [_stat(len(d.brands), ("бренд на полке", "бренда на полке", "брендов на полке")),
+                  _stat(len(d.groups), OWNERS),
+                  _stat(len(d.orgs), ("компания в цепочках", "компании в цепочках", "компаний в цепочках")),
+                  _stat(round(market.market(d).total), ("товар в каталоге", "товара в каталоге",
+                                                         "товаров в каталоге"))],
+        "sections": [s for s in sections if s["matrix"]],
+        "collections": [{"id": key, "name": name, "cards": found[:6]} for key, name, found in collections if found],
+        "niche_groups": [{"section": {"name": c["name"], "url": d.category_url(c["id"])},
+                          "niches": [niche_tile(d, n) for n in market.niches_of(d, c["id"])]}
+                         for c in roots if market.niches_of(d, c["id"])],
         "path": "/", "title": "Кому принадлежат бренды с полок магазинов",  # « — Кто владеет» добавляет base.html
         "description": "Цепочки владения брендами с полок российских сетей: от бренда до верхнего владельца, "
                        "с источником и датой у каждого звена.",
@@ -353,3 +512,15 @@ def home_page(d: Data, base: str) -> dict:
         "jsonld": [{"@context": "https://schema.org", "@type": "WebSite", "name": "Кто владеет", "url": base + "/"}],
         "indexable": True, "lastmod": d.built,
     }
+
+
+def companies_page(d: Data, base: str) -> dict:
+    """Все владельцы по убыванию доли всей полки; владельцы без товаров — следом, по числу брендов."""
+    ranked = market.ranking(d)
+    rest = sorted((ref for ref in d.groups if ref in d.orgs and ref not in ranked),
+                  key=lambda ref: (-len(d.groups[ref]["brands"]), d.name(ref).casefold(), ref))
+    rows = [owner_card(d, ref) for ref in ranked + rest]
+    return {"path": "/companies/", "title": "Компании: у кого сколько полки",
+            "description": "Владельцы брендов с полок магазинов по доле полки: сколько товаров стоит за каждой группой.",
+            "rows": rows, "market": bool(ranked), "total_label": text.plural(len(rows), OWNERS),
+            "jsonld": [], "indexable": True, "lastmod": d.built}

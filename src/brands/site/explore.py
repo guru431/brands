@@ -33,7 +33,7 @@ def _object(e: dict) -> str:
 
 def _org(d: Data, ref: str) -> dict:
     org = d.orgs[ref]
-    return {"n": org["name"], "c": org["country"] or "", "u": d.org_url(ref), "s": org["slug"], "g": org["top"],
+    return {"n": d.name(ref), "c": org["country"] or "", "u": d.org_url(ref), "s": org["slug"], "g": org["top"],
             "x": org["status"] == "liquidated", "i": org["inn"] or ""}
 
 

@@ -19,11 +19,12 @@ def search_index(d: Data) -> list[dict]:
                      "s": ", ".join(d.categories[c]["name"] for c in b["categories"] if c in d.categories)})
     for ref in sorted(d.orgs):
         org = d.orgs[ref]
-        variants = _variants(org["name"], org["name_en"])
-        docs.append({"id": f"o:{org['slug']}", "t": "o", "n": org["name"], "a": variants, "i": org["inn"] or "",
+        name = d.name(ref)  # читаемое написание; реестровое — среди написаний для поиска
+        variants = _variants(name, org["name"], org["name_en"])
+        docs.append({"id": f"o:{org['slug']}", "t": "o", "n": name, "a": variants, "i": org["inn"] or "",
                      "u": d.org_url(ref), "s": text.country_name(org["country"])})
         if ref in d.groups:
-            docs.append({"id": f"g:{org['slug']}", "t": "g", "n": org["name"], "a": variants, "i": "",
+            docs.append({"id": f"g:{org['slug']}", "t": "g", "n": name, "a": variants, "i": "",
                          "u": d.group_url(ref),
                          "s": text.plural(len(d.groups[ref]["brands"]), ("бренд", "бренда", "брендов"))})
     return docs
