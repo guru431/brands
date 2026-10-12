@@ -118,7 +118,17 @@ def source_view(d: Data, source_id: int) -> dict:
 
 
 def _sources(d: Data, ids) -> list[dict]:
-    return [source_view(d, sid) for sid in ids if sid in d.sources]
+    """Источники звена. Одинаковые по издателю и дате (карточки «Магнита» одного дня) показываются одной ссылкой —
+    первой; все источники остаются в датасете."""
+    seen, out = set(), []
+    for sid in ids:
+        if sid in d.sources:
+            view = source_view(d, sid)
+            key = (view["publisher"], view["date"], view["archived"])
+            if key not in seen:
+                seen.add(key)
+                out.append(view)
+    return out
 
 
 def step_view(d: Data, step: dict, top_country: str | None) -> dict:

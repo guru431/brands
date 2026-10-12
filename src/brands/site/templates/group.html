@@ -1,25 +1,104 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links %}
+{% from "_macros.html" import link, links, bar, kpis, scheme_view, share_note %}
 {% block main %}
 <article class="wide">
-  <h1>{{ title }}</h1>
-  <p>Верхнее юрлицо группы: {{ link(company) }}. В группе {{ total }}.
-    <a href="/explore/#owner={{ org.slug }}">Бренды группы в режиме изучения</a></p>
-  {% for block in by_category %}
-  <section>
-    <h2>{{ link(block.category) }}</h2>
-    <p>{{ links(block.brands) }}</p>
-  </section>
-  {% endfor %}
-  {% if tree %}
-  <section>
-    <h2>Дочерние компании</h2>
-    <ul class="tree">
-      {% for node in tree recursive %}
-      <li>{{ link(node) }}{% if node.share %} <span class="share">{{ node.share }}</span>{% endif %}
-        {% if node.children %}<ul>{{ loop(node.children) }}</ul>{% endif %}</li>
-      {% endfor %}
-    </ul>
+  <p class="crumbs"><a href="/companies/">Компании</a> / {{ card.name }}</p>
+  <div class="pagehead">
+    <h1>{{ card.name }}</h1>
+    {% if card.sub %}<p class="sub">{{ card.sub }}</p>{% endif %}
+    <p class="tags">
+      {% if niches %}<span class="tag">№ {{ card.rank }} по доле полки</span>{% endif %}
+      {% if registry %}<span class="tag">в реестре: {{ registry }}</span>{% endif %}
+    </p>
+    <p class="muted">Верхнее юрлицо группы: {{ link(company) }}. В группе {{ total }}.
+      <a href="/explore/#owner={{ org.slug }}">Бренды группы в режиме изучения</a></p>
+  </div>
+  {% if niches %}
+  {{ kpis(stats) }}
+  {% endif %}
+
+  <div class="cols block tight">
+    <div class="stack">
+      {% if niches %}
+      <section class="panel pad">
+        <div class="head"><div><h2>Где сильна</h2><p>Доля полки группы в каждой нише и её место среди владельцев.</p></div></div>
+        <div class="rows">
+          {% for n in niches %}
+          <div class="rowline">
+            <div class="name">{{ link(n.niche) }}<small>{% for b in n.brands %}{{ b.name }}{% if not loop.last %}, {% endif %}{% endfor %}</small></div>
+            {{ bar(n.bar) }}
+            <div class="val">{{ n.share }}<span class="pos">{{ n.pos }}</span></div>
+          </div>
+          {% endfor %}
+        </div>
+        {{ share_note() }}
+      </section>
+      <section class="panel pad">
+        <div class="head"><div><h2>Все марки группы</h2><p>{{ total }} на полке; число у марки — сколько её товаров в каталоге.</p></div></div>
+        <div class="byniche">
+          {% for n in niches %}
+          <div>
+            <h3>{{ link(n.niche) }}<span>{{ n.share }} полки ниши</span></h3>
+            <p class="chips">{% for b in n.brands %}<a class="chip" href="{{ b.url }}">{{ b.name }} <span class="n">{{ b["items"] }}</span></a>{% endfor %}</p>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+      {% else %}
+      <section class="panel pad">
+        <div class="head"><div><h2>Все марки группы</h2></div></div>
+        <div class="byniche">
+          {% for block in by_category %}
+          <div>
+            <h3>{{ link(block.category) }}</h3>
+            <p class="chips">{% for b in block.brands %}<a class="chip" href="{{ b.url }}">{{ b.name }}</a>{% endfor %}</p>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+      {% endif %}
+    </div>
+
+    <aside class="stack">
+      {% if rivals %}
+      <section class="panel pad">
+        <h3>Соседи по нишам</h3>
+        <p class="muted small">Другие владельцы в тех же нишах и их доля всей полки</p>
+        <div class="rows">
+          {% for r in rivals %}
+          <div class="rowline two">
+            <div class="name">{{ link(r) }}<small>{{ r.brands_label }}</small></div>
+            <div class="val">{{ r.share }}</div>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+      {% endif %}
+      {% if tree %}
+      <section class="panel pad">
+        <h3>Дочерние компании</h3>
+        <ul class="tree">
+          {% for node in tree recursive %}
+          <li>{{ link(node) }}{% if node.share %} <span class="share">{{ node.share }}</span>{% endif %}
+            {% if node.children %}<ul>{{ loop(node.children) }}</ul>{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+      <section class="panel pad">
+        <h3>Откуда данные</h3>
+        <p class="small muted">Владельцы — по выпискам ЕГРЮЛ и GLEIF, производители — с этикеток в каталоге «Магнита».
+          У каждого звена на странице бренда указаны источник и дата. Подробнее — в <a href="/methodology/">методологии</a>.</p>
+      </section>
+    </aside>
+  </div>
+
+  {% if scheme %}
+  <section class="block tight">
+    <div class="panel pad">
+      <div class="head"><div><h2>Устройство группы</h2><p>Верхний владелец, компании группы и марки, которые они выпускают.</p></div></div>
+      {{ scheme_view(scheme, scheme_tree) }}
+    </div>
   </section>
   {% endif %}
 </article>

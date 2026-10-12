@@ -17,13 +17,18 @@ WORDS = {"THE": "The", "AND": "and", "OF": "of", "И": "и", "НА": "на", "Д
          "ЛЕС": "Лес", "САД": "Сад", "ЮГ": "Юг", "ДОН": "Дон"}
 
 
-def _run(match: re.Match) -> str:
-    word = match.group()
+def _word(word: str, short_is_abbreviation: bool) -> str:
     if word in WORDS:
         return WORDS[word]
-    if word in KEEP or len(word) <= 3 or not VOWELS.intersection(word):
+    if word in KEEP or not VOWELS.intersection(word) or (short_is_abbreviation and len(word) <= 3):
         return word
     return word[0] + word[1:].lower()
+
+
+def _token(token: str) -> str:
+    """Слово между пробелами. Три буквы и меньше — сокращение (ТД, РУС), но не внутри слова через дефис (ЭКО-ЛАБ)."""
+    alone = len(_RUN_RE.findall(token)) == 1
+    return _RUN_RE.sub(lambda m: _word(m.group(), alone), token)
 
 
 def org_display(name: str, org_id: str = "", overrides: Mapping[str, str] | None = None) -> str:
@@ -40,5 +45,5 @@ def org_display(name: str, org_id: str = "", overrides: Mapping[str, str] | None
     form, rest = (match.group(1), text[match.end():].strip()) if match else ("", text)
     if not rest.isupper():
         return text
-    rest = _RUN_RE.sub(_run, " ".join(_QUOTES_RE.sub(" ", rest).split()))
+    rest = " ".join(_token(token) for token in _QUOTES_RE.sub(" ", rest).split())
     return f"{form} «{rest}»" if form else rest

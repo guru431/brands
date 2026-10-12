@@ -47,3 +47,79 @@
   {{ report(s) }}
 </li>
 {% endmacro %}
+
+{# --- сайт 3: поиск, цифры, доли полки, владельцы, ниши, схема группы --- #}
+
+{% macro search_form(placeholder="Бренд, компания или ИНН") %}
+<form class="search" role="search" action="/" method="get" autocomplete="off">
+  <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg>
+  <label class="sr" for="q">Поиск бренда, компании или ИНН</label>
+  <input id="q" name="q" type="search" placeholder="{{ placeholder }}" role="combobox"
+         aria-expanded="false" aria-controls="q-results" aria-autocomplete="list">
+  <ul id="q-results" class="results" role="listbox" hidden></ul>
+  <noscript><p class="hint">Поиск работает с JavaScript. Без него — <a href="/explore/">все бренды</a> и <a href="/companies/">компании</a>.</p></noscript>
+</form>
+{% endmacro %}
+
+{% macro kpis(items) %}
+<div class="kpis">
+  {% for s in items %}
+  <div class="kpi"><b>{{ s.value }}</b><span>{{ s.label }}</span></div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro bar(width, rest=False) %}<span class="bar{% if rest %} rest{% endif %}"><i style="width: {{ width }}%"></i></span>{% endmacro %}
+
+{% macro share_note() %}<p class="share-note"><b>Доля полки</b> — доля товаров в каталоге «Магнита», а не доля продаж.</p>{% endmacro %}
+
+{% macro owner_card(c) %}
+<a class="panel co"{% if c.url %} href="{{ c.url }}"{% endif %}>
+  <div>
+    <div class="rank">№ {{ c.rank }} по доле полки</div>
+    <h4>{{ c.name }}</h4>
+    {% if c.sub %}<div class="muted small">{{ c.sub }}</div>{% endif %}
+  </div>
+  <div class="facts">
+    <div><b>{{ c.share }}</b><span>всей полки</span></div>
+    <div><b>{{ c.brands_n }}</b><span>{{ c.brands_label.split(" ", 1)[1] }}</span></div>
+    <div><b>{{ c.niches_n }}</b><span>{{ c.niches_label.split(" ", 1)[1] }}</span></div>
+  </div>
+  {{ bar(c.bar) }}
+  <div class="chips">{% for b in c.brands[:4] %}<span class="chip">{{ b.name }}</span>{% endfor %}{% if c.brands|length > 4 %}<span class="chip"><span class="n">+{{ c.brands|length - 4 }}</span></span>{% endif %}</div>
+</a>
+{% endmacro %}
+
+{% macro matrix_table(mx) %}
+<div class="matrix-wrap">
+  <table class="matrix">
+    <colgroup><col class="c-name">{% for n in mx.niches %}<col>{% endfor %}<col class="c-all"></colgroup>
+    <thead><tr><th></th>{% for n in mx.niches %}<th scope="col">{{ link(n) }}</th>{% endfor %}<th scope="col" class="all">Весь раздел</th></tr></thead>
+    <tbody>
+      {% for r in mx.rows %}
+      <tr><th scope="row" class="row">{{ link(r) }}{% if r.sub %}<small>{{ r.sub }}</small>{% endif %}</th>{% for c in r.cells %}<td{% if c.heat %} class="{{ c.heat }}"{% endif %}>{{ c.text }}</td>{% endfor %}<td class="all">{{ r.share }}</td></tr>
+      {% endfor %}
+      <tr class="rest"><th scope="row" class="row">Владелец не установлен</th>{% for c in mx.unknown.cells %}<td>{{ c.text }}</td>{% endfor %}<td class="all">{{ mx.unknown.share }}</td></tr>
+    </tbody>
+  </table>
+</div>
+<p class="legend"><span>Доля полки в нише:</span><span><i class="h1"></i>до 5%</span><span><i class="h2"></i>5–10%</span><span><i class="h3"></i>10–20%</span><span><i class="h4"></i>20–35%</span><span><i class="h5"></i>больше 35%</span></p>
+{{ share_note() }}
+{% endmacro %}
+
+{% macro niche_tile(n) %}
+<a class="panel niche" href="{{ n.url }}">
+  <div><h4>{{ n.name }}</h4><div class="meta">{{ n.meta }}</div></div>
+  <div class="split" aria-hidden="true">{% for v in n.split %}{% if v > 0 %}<i{% if loop.first and n.leaders %} class="lead"{% endif %} style="flex: {{ v }}"></i>{% endif %}{% endfor %}{% if n.unknown > 0 %}<i class="unknown" style="flex: {{ n.unknown }}"></i>{% endif %}</div>
+  <ol>{% for l in n.leaders %}<li><span>{{ l.name }}</span><span class="v">{{ l.share }}</span></li>{% endfor %}</ol>
+</a>
+{% endmacro %}
+
+{% macro scheme_view(svg, tree) %}
+<div class="tree-wrap">{{ svg }}</div>
+<ul class="tree-list">
+  {% for node in [tree] recursive %}
+  <li class="t-{{ node.kind }}">{{ link(node) }}{% if node.children %}<ul>{{ loop(node.children) }}</ul>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endmacro %}

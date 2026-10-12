@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block main %}
-<article class="wide">
-  <h1>{{ title }}</h1>
-  <p>Что поменялось в данных после каждой ночной сборки. <a href="/changes/rss.xml">RSS</a></p>
+<article class="wide changes">
+  <h1 class="page-title">{{ title }}</h1>
+  <p class="lead">Что поменялось в данных после каждой ночной сборки. <a href="/changes/rss.xml">RSS</a></p>
   {% for day in days %}
-  <section>
+  <section class="panel pad block tight">
     <h2>{{ day.date }}</h2>
     <ul class="plain">
       {% for item in day["items"] %}

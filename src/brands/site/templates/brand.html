@@ -1,83 +1,139 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, report, step %}
+{% from "_macros.html" import link, links, report, step, scheme_view, share_note %}
 {% block main %}
 <article class="card" data-graph="/brand/{{ brand.id }}/graph.json" data-slug="{{ brand.id }}">
-  {% if categories %}
-  <p class="crumbs">{{ links(categories) }}</p>
-  {% endif %}
-  <h1>{{ title }}</h1>
-  <p class="answer">
-    {% if answer.owners %}
-    Верхний владелец:
-    {% for o in answer.owners %}{{ link(o) }}{% if o.country %} ({{ o.country }}){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.
-    {% else %}
-    Владелец не установлен.
-    {% endif %}
-  </p>
-  <p class="tags">
-    {% if answer.as_of %}<span class="asof">По данным на {{ answer.as_of }}</span>{% endif %}
-    {% if answer.stale %}<span class="tag stale">устарело</span>{% endif %}
-    {% if answer.by_maker %}<span class="tag">по производителю</span>{% endif %}
-    {% if answer.joint %}<span class="tag">совместное владение</span>{% endif %}
-    {% if private_label %}<span class="tag">собственная марка сети: {{ private_label|join(", ") }}</span>{% endif %}
-  </p>
+  <p class="crumbs">{% if categories %}{{ links(categories) }} / {% endif %}{{ brand.name }}</p>
+  <div class="pagehead">
+    <h1>{{ title }}</h1>
+  </div>
 
-  {% for chain in chains %}
-  <ol class="chain">
-    {% for s in chain.steps %}{{ step(s) }}{% endfor %}
-  </ol>
-  {% if chain.joint %}
-  <p class="joint">Совместное владение: {% for o in chain.joint %}{{ link(o) }}{% if o.share %} {{ o.share }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
-  {% endif %}
-  {% else %}
-  <p class="empty">Цепочка владения пока не построена.</p>
-  {% endfor %}
-  <p class="chain-actions" hidden></p>
+  <div class="cols block tight">
+    <div class="stack">
+      <section class="panel answer-box">
+        <div class="q">Верхний владелец</div>
+        <p class="answer">
+          {% if answer.owners %}
+          {% for o in answer.owners %}{{ link(o) }}{% if o.country and answer.owners|length > 1 %} <span class="share">({{ o.country }})</span>{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
+          {% else %}
+          Владелец не установлен
+          {% endif %}
+        </p>
+        {% if owner %}
+        <p class="meta">{% if owner.sub %}{{ owner.sub }} · {% endif %}{% if owner.url %}<a href="{{ owner.url }}">все марки владельца — {{ owner.brands_n }}</a>{% else %}{{ owner.brands_label }}{% endif %}</p>
+        {% endif %}
+        <p class="tags">
+          {% if answer.as_of %}<span class="tag asof">По данным на {{ answer.as_of }}</span>{% endif %}
+          {% if answer.stale %}<span class="tag stale">устарело</span>{% endif %}
+          {% if answer.by_maker %}<span class="tag">по производителю</span>{% endif %}
+          {% if answer.joint %}<span class="tag">совместное владение</span>{% endif %}
+          {% if private_label %}<span class="tag">собственная марка сети: {{ private_label|join(", ") }}</span>{% endif %}
+        </p>
+      </section>
 
-  {% if unconfirmed %}
-  <section class="unconfirmed">
-    <h2>Не подтверждено</h2>
-    <ul>
-      {% for u in unconfirmed %}
-      <li class="dashed">{% if u.what_url %}<a href="{{ u.what_url }}"{% if not u.what_url.startswith('/') %} rel="nofollow noopener"{% endif %}>{{ u.what }}</a>{% else %}{{ u.what }}{% endif %} — {{ u.relation }}:
-        {% if u.who_url %}<a href="{{ u.who_url }}">{{ u.who }}</a>{% else %}{{ u.who }}{% endif %}
-        {{ report(u) }}</li>
+      <section class="panel pad">
+        <div class="head"><div><h2>Цепочка владения</h2><p>От марки вверх — до последнего известного владельца; у каждого звена источник и дата.</p></div></div>
+        {% for chain in chains %}
+        <ol class="chain">
+          {% for s in chain.steps %}{{ step(s) }}{% endfor %}
+        </ol>
+        {% if chain.joint %}
+        <p class="joint">Совместное владение: {% for o in chain.joint %}{{ link(o) }}{% if o.share %} {{ o.share }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+        {% endif %}
+        {% else %}
+        <p class="empty">Цепочка владения пока не построена.</p>
+        {% endfor %}
+        <p class="chain-actions" hidden></p>
+      </section>
+
+      {% if unconfirmed %}
+      <section class="panel pad unconfirmed">
+        <div class="head"><div><h2>Не подтверждено</h2><p>Связи из одного источника: показаны для сведения и владельца не определяют.</p></div></div>
+        <ul>
+          {% for u in unconfirmed %}
+          <li class="dashed">{% if u.what_url %}<a href="{{ u.what_url }}"{% if not u.what_url.startswith('/') %} rel="nofollow noopener"{% endif %}>{{ u.what }}</a>{% else %}{{ u.what }}{% endif %} — {{ u.relation }}:
+            {% if u.who_url %}<a href="{{ u.who_url }}">{{ u.who }}</a>{% else %}{{ u.who }}{% endif %}
+            {{ report(u) }}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+
+      {% if history %}
+      <section class="panel pad">
+        <div class="head"><div><h2>История смен владельца</h2><p>Дата — когда смена появилась в данных сайта, а не дата сделки.</p></div></div>
+        <ul class="plain">
+          {% for h in history %}
+          <li>{{ h.date }}: {% if h.after %}{{ links(h.after) }}{% else %}не установлен{% endif %}{% if h.before %} (до этого — {{ links(h.before) }}){% endif %}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+    </div>
+
+    <aside class="stack">
+      {% if shelf %}
+      <section class="panel pad">
+        <h3>На полке</h3>
+        <div class="rows">
+          {% for x in shelf %}
+          <div class="rowline two">
+            <div class="name">{{ link(x.niche) }}<small>{{ x["items"] }}</small></div>
+            <div class="val">{{ x.share }}</div>
+          </div>
+          {% endfor %}
+        </div>
+        {{ share_note() }}
+      </section>
+      {% endif %}
+
+      {% if makers %}
+      <section class="panel pad">
+        <h3>Производит</h3>
+        <p>{{ links(makers) }}</p>
+      </section>
+      {% endif %}
+
+      {% for block in same_owner %}
+      <section class="panel pad">
+        <h3>Ещё у владельца {{ link(block.group) }}</h3>
+        <p class="chips">{% for b in block.brands %}<a class="chip" href="{{ b.url }}">{{ b.name }}</a>{% endfor %}</p>
+        {% if block.total > block.brands|length + 1 %}<p class="small muted">{% if block.group.url %}<a href="{{ block.group.url }}">все {{ block.total }}</a>{% else %}всего {{ block.total }}{% endif %}</p>{% endif %}
+      </section>
       {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
 
-  {% if makers %}
-  <p>Производит: {{ links(makers) }}</p>
-  {% endif %}
-
-  {% for block in same_owner %}
-  <section>
-    <h2>Ещё у владельца {{ link(block.group) }}</h2>
-    <p>{{ links(block.brands) }}{% if block.total > block.brands|length + 1 %} · {% if block.group.url %}<a href="{{ block.group.url }}">все {{ block.total }}</a>{% else %}всего {{ block.total }}{% endif %}{% endif %}</p>
-  </section>
-  {% endfor %}
-
-  {% for block in competitors %}
-  <section>
-    <h2>Конкуренты в категории {{ link(block.category) }}</h2>
-    <ul class="plain">
-      {% for g in block.groups %}
-      <li>{{ link(g.group) }}: {{ links(g.brands) }}{% if g.total > g.brands|length %} и ещё {{ g.total - g.brands|length }}{% endif %}</li>
+      {% if rivals and rivals.rows %}
+      <section class="panel pad">
+        <h3>Владельцы в нише «<a href="{{ rivals.url }}">{{ rivals.niche }}</a>»</h3>
+        <div class="rows">
+          {% for r in rivals.rows %}
+          <div class="rowline two">
+            <div class="name">{{ link(r) }}<small>{{ r.brands }}</small></div>
+            <div class="val">{{ r.share }}</div>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+      {% else %}
+      {% for block in competitors %}
+      <section class="panel pad">
+        <h3>Конкуренты в категории {{ link(block.category) }}</h3>
+        <ul class="plain">
+          {% for g in block.groups %}
+          <li>{{ link(g.group) }}: {{ links(g.brands) }}{% if g.total > g.brands|length %} и ещё {{ g.total - g.brands|length }}{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </section>
       {% endfor %}
-    </ul>
-  </section>
-  {% endfor %}
+      {% endif %}
+    </aside>
+  </div>
 
-  {% if history %}
-  <section>
-    <h2>История смен владельца</h2>
-    <p class="muted">Дата — когда смена появилась в данных сайта, а не дата сделки.</p>
-    <ul class="plain">
-      {% for h in history %}
-      <li>{{ h.date }}: {% if h.after %}{{ links(h.after) }}{% else %}не установлен{% endif %}{% if h.before %} (до этого — {{ links(h.before) }}){% endif %}</li>
-      {% endfor %}
-    </ul>
+  {% if scheme %}
+  <section class="block tight">
+    <div class="panel pad">
+      <div class="head"><div><h2>Место в группе</h2><p>Все компании и марки владельца; «{{ brand.name }}» выделен.</p></div></div>
+      {{ scheme_view(scheme, scheme_tree) }}
+    </div>
   </section>
   {% endif %}
 

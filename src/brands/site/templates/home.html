@@ -1,21 +1,70 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links %}
+{% from "_macros.html" import link, links, search_form, kpis, matrix_table, owner_card, niche_tile, share_note %}
+{% set hero = true %}
 {% block main %}
-<article class="wide">
-  <h1>Кому принадлежат бренды с полок магазинов</h1>
-  <p class="lead">Введите название бренда в поле поиска — покажем цепочку владения до верхнего юрлица или группы,
-    с источником и датой у каждого звена.</p>
-  {% if examples %}
-  <section>
-    <h2>Например</h2>
-    <ul class="plain">
-      {% for e in examples %}
-      <li>{{ link(e) }}{% if e.owners %} — {{ e.owners }}{% endif %}</li>
-      {% endfor %}
-    </ul>
+<section class="hero">
+  <div class="wrap">
+    <h1>{{ title }}</h1>
+    <p class="lead">От марки на этикетке — до верхнего владельца. По ЕГРЮЛ, GLEIF и данным с упаковки, с источником и
+      датой у каждого звена.</p>
+    {{ search_form("Название бренда, компании или ИНН") }}
+    {% if examples %}
+    <p class="chips"><span class="muted small">Например:</span>{% for e in examples %}<a class="chip" href="{{ e.url }}"{% if e.owners %} title="{{ e.owners }}"{% endif %}>{{ e.name }}</a>{% endfor %}</p>
+    {% endif %}
+    {% if market %}
+    {{ kpis(stats) }}
+    {% endif %}
+  </div>
+</section>
+
+<div class="wrap">
+  {% if market %}
+  <section class="block" id="matrix" data-tabs>
+    <div class="head">
+      <div><h2>Кто где преобладает</h2>
+        <p>Десять крупнейших владельцев раздела и их доля полки в каждой нише. Цвет клетки показывает долю — шкала под
+          таблицей.</p></div>
+      <a class="more" href="/companies/">Все компании →</a>
+    </div>
+    {% for s in sections %}
+    <div data-pane>
+      <h3 class="pane-title"><a href="{{ s.url }}">{{ s.name }}</a></h3>
+      <div class="panel pad">{{ matrix_table(s.matrix) }}</div>
+    </div>
+    {% endfor %}
   </section>
-  {% endif %}
-  <section id="categories">
+
+  <section class="block" id="owners" data-tabs>
+    <div class="head">
+      <div><h2>Крупные владельцы</h2><p>Подборки групп: сколько брендов и какая часть полки стоит за каждой.</p></div>
+      <a class="more" href="/companies/">Все компании →</a>
+    </div>
+    {% for c in collections %}
+    <div data-pane>
+      <h3 class="pane-title">{{ c.name }}</h3>
+      <div class="grid">
+        {% for card in c.cards %}{{ owner_card(card) }}{% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+    {{ share_note() }}
+  </section>
+
+  <section class="block" id="niches">
+    <div class="head">
+      <div><h2>Ниши</h2><p>Кто занимает полку в каждой нише: лидер, два следующих владельца, остальные и товары
+        без установленного владельца.</p></div>
+    </div>
+    {% for g in niche_groups %}
+    {% if niche_groups|length > 1 %}<h3 class="section-title">{{ link(g.section) }}</h3>{% endif %}
+    <div class="niches">
+      {% for n in g.niches %}{{ niche_tile(n) }}{% endfor %}
+    </div>
+    {% endfor %}
+    {{ share_note() }}
+  </section>
+  {% else %}
+  <section class="block" id="categories">
     <h2>Категории</h2>
     <ul class="plain">
       {% for c in categories %}
@@ -30,16 +79,22 @@
     </ul>
     <p><a href="/explore/">Все бренды в режиме изучения</a> · <a href="/compare/">Сравнить два бренда</a></p>
   </section>
+  {% endif %}
+
   {% if recent %}
-  <section>
-    <h2>Последние изменения</h2>
-    <ul class="plain">
-      {% for r in recent %}
-      <li><span class="muted">{{ r.date }}</span> {% if r.url %}<a href="{{ r.url }}">{{ r.text }}</a>{% else %}{{ r.text }}{% endif %}</li>
-      {% endfor %}
-    </ul>
-    <p><a href="/changes/">Все изменения</a></p>
+  <section class="block">
+    <div class="head">
+      <div><h2>Последние изменения</h2></div>
+      <a class="more" href="/changes/">Все изменения →</a>
+    </div>
+    <div class="panel pad">
+      <ul class="plain">
+        {% for r in recent %}
+        <li><span class="muted">{{ r.date }}</span> {% if r.url %}<a href="{{ r.url }}">{{ r.text }}</a>{% else %}{{ r.text }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </div>
   </section>
   {% endif %}
-</article>
+</div>
 {% endblock %}

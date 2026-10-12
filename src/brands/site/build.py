@@ -77,6 +77,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     w = _Writer(d, site, tmp)
 
     w.page("home.html", pages.home_page(d, site.base_url))
+    w.page("companies.html", pages.companies_page(d, site.base_url))
     for brand in d.brands.values():
         w.page("brand.html", pages.brand_page(d, brand, site.base_url))
         w.file(f"/brand/{brand['id']}/graph.json", _json(explore.brand_graph(d, brand)))
