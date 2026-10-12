@@ -187,3 +187,11 @@ CREATE TABLE IF NOT EXISTS step_run (
     status TEXT CHECK (status IS NULL OR status IN ('ok', 'partial', 'failed')),
     message TEXT
 );
+-- Пояснения ГИР БО (шаг girbo, этап 2Б): когда юрлицо проверено, какой годовой период прочитан и итог последней
+-- проверки. Отдельная таблица, а не столбцы org: миграций нет, CREATE TABLE IF NOT EXISTS добавит её и в боевую базу.
+CREATE TABLE IF NOT EXISTS girbo_check (
+    org_id TEXT PRIMARY KEY REFERENCES org(id),
+    checked_at TEXT NOT NULL,
+    period TEXT,
+    outcome TEXT
+);

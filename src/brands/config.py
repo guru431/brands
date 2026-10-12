@@ -47,6 +47,15 @@ class SiteSettings:
 
 
 @dataclass(frozen=True)
+class GirboSettings:
+    """Шаг girbo — пояснения ГИР БО (спецификация 2026-10-11-brands-stage2b-girbo, раздел 7)."""
+    max_orgs: int
+    max_pages: int
+    ocr_workers: int
+    recheck_days: int
+
+
+@dataclass(frozen=True)
 class Settings:
     db_path: Path
     cache_dir: Path
@@ -75,6 +84,7 @@ class Settings:
     stale_days: int
     gaps_max_orgs: int
     trademark_web_confirm: bool
+    girbo: GirboSettings
     site: SiteSettings
 
 
@@ -119,6 +129,17 @@ def _profiles(raw: dict, categories: dict[str, Category]) -> dict[str, Profile]:
     return profiles
 
 
+def _girbo(raw: dict) -> GirboSettings:
+    values = {}
+    for key in ("max_orgs", "max_pages", "ocr_workers", "recheck_days"):
+        value = raw.get(key)
+        # bool — подкласс int: «true» в конфиге не должно стать единицей
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"girbo.{key}: нужно целое число не меньше 1, а не {value!r}")
+        values[key] = value
+    return GirboSettings(**values)
+
+
 def load(path: Path | None = None) -> Settings:
     cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -156,6 +177,7 @@ def load(path: Path | None = None) -> Settings:
         stale_days=int(rules["stale_days"]),
         gaps_max_orgs=int(rules["gaps_max_orgs"]),
         trademark_web_confirm=bool(rules["trademark_web_confirm"]),
+        girbo=_girbo(data.get("girbo", {})),
         site=SiteSettings(
             base_url=site["base_url"].rstrip("/"),
             public=bool(site["public"]),
