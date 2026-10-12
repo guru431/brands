@@ -79,7 +79,7 @@ def _retailer(con, claim, ctx):
         return UNAVAILABLE, "карточки товара больше нет в данных полки"
     counts = {"products": 0, "skipped": 0, "brands_new": 0}
     shelf.read_product(con, ctx.http, ctx.settings, ctx.settings.magnit_shops[0], urlsplit(url).path,
-                       item["category_id"], counts, max_age_days=0)
+                       item["category_id"], counts, max_age_days=0, on_shelf=False)
     if not counts["products"]:
         return UNAVAILABLE, "карточка товара не открылась"
     now = con.execute("SELECT manufacturer_norm FROM shelf_item WHERE retailer = ? AND sku = ?",

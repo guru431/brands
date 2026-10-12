@@ -47,7 +47,8 @@ RECHECKED_SQL = ("SELECT c.subject, c.relation, c.object, MAX(k.checked_at) FROM
                  "JOIN claim c ON c.id = k.claim_id WHERE k.result = 'confirmed' "
                  "GROUP BY c.subject, c.relation, c.object")
 # Дата данных — последняя принятая сборка с изменениями, а без изменений — первая принятая: ночная сборка на тех же
-# данных её не сдвигает, и сайт собирается в те же байты.
+# данных её не сдвигает, и сайт собирается в те же байты. Наблюдение полки новее этой сборки сдвигает дату к себе
+# (collect): товары читаются из живой shelf_item, и обход меняет доли без записи в журнале изменений.
 DATA_DATE_SQL = ("SELECT substr(created_at, 1, 10) FROM build WHERE id = COALESCE("
                  "(SELECT MAX(c.build_id) FROM change_log c JOIN build b ON b.id = c.build_id AND b.status = 'ok' "
                  "WHERE c.build_id <= ?), (SELECT MIN(id) FROM build WHERE status = 'ok'))")
@@ -185,7 +186,9 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "private_label_of": private_label_of,
             "aliases": [a[0] for a in con.execute("SELECT alias_norm FROM brand_alias WHERE brand_id = ? ORDER BY 1",
                                                   (row["id"],))],
-            "categories": [c[0] for c in con.execute(
+            # ниши бренда — те, где стоят его свежие товары: по ним же считаются доли. brand_category помнит все
+            # ниши, где бренд когда-либо видели, — она в ход идёт, только когда свежих товаров у бренда нет вовсе
+            "categories": sorted(shelf[row["id"]]) if row["id"] in shelf else [c[0] for c in con.execute(
                 "SELECT category_id FROM brand_category WHERE brand_id = ? ORDER BY 1", (row["id"],))],
             "retailers": sorted({e.object.split(":", 1)[1] for e in own if e.relation == "sold_in"}),
             "shelf": shelf.get(row["id"], {}),
@@ -259,9 +262,10 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
 
     rechecked = {f"{s}|{r}|{o}": at[:10] for s, r, o, at in con.execute(RECHECKED_SQL)}
     build = con.execute("SELECT created_at FROM build WHERE id = ?", (build_id,)).fetchone()
+    data_date = con.execute(DATA_DATE_SQL, (build_id,)).fetchone()[0]
     return {
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
-                 "contract": CONTRACT, "data_date": con.execute(DATA_DATE_SQL, (build_id,)).fetchone()[0],
+                 "contract": CONTRACT, "data_date": max(data_date, latest[:10]) if latest else data_date,
                  "stale_days": settings.stale_days, "shelf_fresh_days": SHELF_FRESH_DAYS,
                  "license": "CC BY 4.0", "attribution": ATTRIBUTION, "retailers": settings.retailer_names,
                  "counts": {"brands": len(brands), "orgs": len(orgs), "edges": len(edges)}},

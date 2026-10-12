@@ -70,8 +70,10 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
 
 
 def read_product(con, http, settings, shop: str, path: str, category_id: str, counts: dict, *,
-                 max_age_days: float = 25) -> None:
+                 max_age_days: float = 25, on_shelf: bool = True) -> None:
     """Карточка товара → бренд, производитель, строка shelf_item; max_age_days=0 — без кеша (перепроверка).
+    on_shelf=False — карточку открыли по адресу, а не нашли в разделе каталога (перепроверка): дата, когда товар
+    видели на полке, остаётся прежней — по ней считается срок свежести полки (export.SHELF_FRESH_DAYS).
     От карточки остаётся только JSON-LD Product (magnit.product_only): отзывы с именами авторов не хранятся."""
     try:
         fetched = http.get(magnit.product_url(path, shop=shop, shop_type=settings.magnit_shop_type),
@@ -91,8 +93,11 @@ def read_product(con, http, settings, shop: str, path: str, category_id: str, co
         source_id = store.add_source(con, url=item.url or magnit.BASE + path, kind="retailer", publisher="magnit.ru",
                                      content=fetched.content)
         maker_norm = org_query(maker) if maker and maker != INDIVIDUAL else None  # ИП в ЕГРЮЛ не ищем
+        seen = None if on_shelf else con.execute("SELECT observed_at FROM shelf_item WHERE retailer = 'magnit' "
+                                                 "AND sku = ?", (item.sku,)).fetchone()
         con.execute(_UPSERT_ITEM, (item.sku, item.name, item.brand, maker, maker_norm, category_id,
-                                   item.url or magnit.BASE + path, source_id, brand_id, clock.now_iso()))
+                                   item.url or magnit.BASE + path, source_id, brand_id,
+                                   seen[0] if seen else clock.now_iso()))
         store.add_claim(con, subject=store.ref("brand", brand_id), relation="sold_in", obj="retailer:magnit",
                         source_id=source_id, method="parser")
         if maker_norm:
