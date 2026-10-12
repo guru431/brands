@@ -22,15 +22,18 @@
     view.scrollLeft = 0;
     view.scrollTop = 0;
   }
-  /* Новая ширина карты; точка панели (cx, cy) остаётся на месте. Пределы — от «вся карта» до двух натуральных. */
+  /* Новая ширина карты; точка листа под точкой панели (cx, cy) остаётся на месте. Пределы — от «вся карта» до двух
+     натуральных. Приближенная карта начинается от поля панели, вписанная стоит по центру панели. */
   function zoom(next, cx, cy) {
-    var old = width();
+    var old = width(), pad = MARGIN / 2;
+    var left = view.classList.contains("zoomed") ? pad : (view.clientWidth - old) / 2;
     next = Math.round(Math.min(2 * W, next));
     if (next <= fitWidth()) { fit(); return; }
+    var dx = view.scrollLeft + cx - left, dy = view.scrollTop + cy - pad;  // от угла листа до точки
     view.classList.add("zoomed");
     svg.style.width = next + "px";
-    view.scrollLeft = (view.scrollLeft + cx) * next / old - cx;
-    view.scrollTop = (view.scrollTop + cy) * next / old - cy;
+    view.scrollLeft = dx * next / old - (cx - pad);
+    view.scrollTop = dy * next / old - (cy - pad);
   }
 
   var buttons = tools.querySelectorAll("button");
