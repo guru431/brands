@@ -5,17 +5,23 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from brands import store
+from brands import clock, ocr, store
+from brands.db import tx
 from brands.evidence import quote_ref, verify_quote
-from brands.llm import MAX_TEXT, Holder
+from brands.llm import MAX_TEXT, Holder, LlmBadOutput, LlmError, extract_shareholders
+from brands.norm import norm_name, org_query
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
+from brands.sources.girbo import PUBLISHER, GirboError, usable
 
 # Слова, рядом с которыми в пояснениях пишут о владельцах (спецификация, 4.3).
 KEYWORDS = re.compile(r"акционер|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар"
                       r"|связанн\w*\s+сторон|уставн\w*\s+капитал", re.IGNORECASE)
 WINDOW = 1500
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
+TARGET_END = "end:ao_not_disclosed"
+COUNTS = ("orgs", "documents", "ocr_pages", "claims", "rejected", "unresolved", "ultimate_only", "not_found",
+          "no_notes", "stale", "too_long", "no_mentions", "no_holders", "bad_output", "unchanged", "errors", "stopped")
 
 
 def fragments(text: str) -> str:
@@ -113,3 +119,142 @@ def write(con: sqlite3.Connection, org_id: str, holders: list[Holder], source_id
             written += claim("chain_end", "end:persons", people[0], None)
         counts["ultimate_only"] += len(ultimate) - len(people)
     return written
+
+
+def target_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
+    """АО с концом ao_not_disclosed из реестра и без владельца из реестра; давно проверенные — первыми."""
+    return con.execute(
+        "SELECT DISTINCT o.id, o.name, o.inn, g.checked_at AS girbo_checked_at, g.period AS girbo_period FROM org o "
+        "JOIN claim c ON c.subject = 'org:' || o.id AND c.relation = 'chain_end' AND c.object = ? "
+        "JOIN source s ON s.id = c.source_id AND s.kind = 'registry' "
+        "LEFT JOIN girbo_check g ON g.org_id = o.id "
+        "WHERE o.kind = 'ru' AND NOT EXISTS (SELECT 1 FROM claim c2 JOIN source s2 ON s2.id = c2.source_id "
+        "WHERE c2.subject = c.subject AND c2.relation = 'owner' AND s2.kind = 'registry') "
+        "ORDER BY girbo_checked_at IS NOT NULL, girbo_checked_at, o.id", (TARGET_END,)).fetchall()
+
+
+def _mark(con: sqlite3.Connection, org_id: str, period: int | None, outcome: str | None) -> None:
+    """Юрлицо проверено. period или outcome None — прежнее значение остаётся (тот же период уже прочитан)."""
+    with tx(con):
+        con.execute(
+            "INSERT INTO girbo_check(org_id, checked_at, period, outcome) VALUES (?, ?, ?, ?) ON CONFLICT(org_id) DO "
+            "UPDATE SET checked_at = excluded.checked_at, period = COALESCE(excluded.period, girbo_check.period), "
+            "outcome = COALESCE(excluded.outcome, girbo_check.outcome)",
+            (org_id, clock.now_iso(), None if period is None else str(period), outcome))
+
+
+def read_text(girbo, url: str, settings) -> tuple[str, bytes, int]:
+    """Полный текст пояснений (слой + распознавание), байты PDF (для sha256 источника) и число распознанных страниц.
+    На диск — только картинки во временном каталоге ocr."""
+    pdf = girbo.download(url)
+    texts, scanned = ocr.page_texts(pdf, max_pages=settings.girbo.max_pages, workers=settings.girbo.ocr_workers)
+    return "\n".join(texts), pdf, scanned
+
+
+def extract(llm, subject: str, text: str) -> list[Holder] | None:
+    """Записи LLM по фрагментам документа; упоминаний владельцев нет — None (LLM не вызывается)."""
+    part = fragments(text)
+    return extract_shareholders(llm, subject=subject, text=part) if part else None
+
+
+def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -> None:
+    """Одно юрлицо; итог — в girbo_check.outcome и счётчиках. Сбой источника, распознавания или шлюза LLM —
+    исключение: юрлицо не отмечается и попадёт в следующий запуск."""
+    def done(outcome: str, period: int | None = None) -> None:
+        counts[outcome] += 1
+        _mark(con, org["id"], period, outcome)
+
+    gid = girbo.org_id(org["inn"])
+    if gid is None:
+        return done("not_found")
+    report = girbo.latest_report(gid)
+    if report is None:
+        return done("no_notes")
+    if not usable(report.period, clock.today()):
+        return done("stale")
+    if org["girbo_period"] == str(report.period):
+        counts["unchanged"] += 1
+        return _mark(con, org["id"], report.period, None)
+    if not report.has_notes:
+        return done("no_notes", report.period)
+    try:
+        text, pdf, scanned = read_text(girbo, report.notes_url, settings)
+    except ocr.TooLong:
+        return done("too_long", report.period)
+    counts["documents"] += 1
+    counts["ocr_pages"] += scanned
+    try:
+        found = extract(llm, org["name"], text)
+    except LlmBadOutput:  # ответ не по схеме — документ прочитан, как в gaps; сбой шлюза (LlmError) — выше, без отметки
+        return done("bad_output", report.period)
+    if found is None:
+        return done("no_mentions", report.period)
+    if not found:
+        return done("no_holders", report.period)
+    accepted = [h for h in found if accept(h, text)]
+    counts["rejected"] += len(found) - len(accepted)
+    written = 0
+    if accepted:
+        with tx(con):  # копии нет: в source — адрес PDF и sha256 его байтов
+            source_id = store.add_source(con, url=report.notes_url, kind="company_report", publisher=PUBLISHER,
+                                         content=pdf, published_at=report.period_end)
+            written = write(con, org["id"], accepted, source_id, resolve_ru, counts)
+    counts["claims"] += written
+    _mark(con, org["id"], report.period, "claims" if written else "unwritten" if accepted else "rejected")
+
+
+def run(con: sqlite3.Connection, girbo, llm, settings, *, resolve_ru=None) -> dict[str, int]:
+    counts = dict.fromkeys(COUNTS, 0)
+    cutoff = clock.days_ago_iso(settings.girbo.recheck_days)
+    due = [o for o in target_orgs(con) if o["girbo_checked_at"] is None or o["girbo_checked_at"] < cutoff]
+    for org in due[:settings.girbo.max_orgs]:
+        counts["orgs"] += 1
+        try:
+            _check(con, org, girbo, llm, settings, resolve_ru, counts)
+        except EgrulLimit:
+            counts["stopped"] = 1  # юрлицо не отмечено — следующий запуск начнёт с него
+            break
+        except (GirboError, ocr.OcrError, LlmError, store.StoreError):
+            counts["errors"] += 1  # сбой — не «пояснений нет»: юрлицо не отмечено, попадёт в следующий запуск
+    return counts
+
+
+def _shown(holder: Holder) -> str:
+    """Название для вывода girbo-notes: физлицо и «компания» без признака юрлица (возможно, человек) не выводятся."""
+    if holder.object_type == "person":
+        return "физлица"
+    name = holder.object_name
+    if not name:
+        return "-"
+    has_form = org_query(name) != norm_name(name)  # российская ОПФ в названии
+    return name if has_form or foreign_holder_is_org(name) else "(нет признака юрлица — не выводится)"
+
+
+def describe(girbo, llm, settings, inn: str) -> list[str]:
+    """Команда girbo-notes: что шаг увидит в пояснениях юрлица. В базу не пишет; текст документа и имена людей не
+    выводятся."""
+    gid = girbo.org_id(inn)
+    if gid is None:
+        return [f"{inn}: в ГИР БО не найдено"]
+    report = girbo.latest_report(gid)
+    if report is None:
+        return [f"{inn}: организация {gid}, годовых отчётов нет"]
+    fit = "годен" if usable(report.period, clock.today()) else "старше двух лет"
+    lines = [f"{inn}: организация {gid}, период {report.period} ({fit}), "
+             f"пояснения {'есть' if report.has_notes else 'нет'}"]
+    if not report.has_notes:
+        return lines
+    try:
+        text, _, scanned = read_text(girbo, report.notes_url, settings)
+    except ocr.TooLong as exc:
+        return lines + [f"не читается: {exc}"]
+    part = fragments(text)
+    lines.append(f"символов {len(text)}, распознано страниц {scanned}, фрагменты {len(part)} симв.")
+    if not part:
+        return lines + ["упоминаний владельцев нет — LLM не вызывается"]
+    for h in extract_shareholders(llm, subject=f"ИНН {inn}", text=part):
+        share = "-" if h.share is None else f"{h.share:g}%"
+        verdict = "принято" if accept(h, text) else "отвергнуто"
+        lines.append(f"{h.role} · {h.object_type} · {_shown(h)} · {h.object_country or '-'} · "
+                     f"ИНН {quoted_inn(h) or '-'} · {share} · {verdict}")
+    return lines

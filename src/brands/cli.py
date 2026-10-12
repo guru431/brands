@@ -64,6 +64,12 @@ class Ctx:
 
         return self.get("gleif", lambda: Gleif(self.http))
 
+    @property
+    def girbo(self):
+        from brands.sources.girbo import Girbo
+
+        return self.get("girbo", lambda: Girbo(self.http))
+
     def close(self) -> None:
         for value in reversed(list(self._cache.values())):
             close = getattr(value, "close", None)
@@ -274,6 +280,36 @@ def step_foreign(ctx: Ctx) -> dict:
     return foreign.run(ctx.con, ctx.gleif, ctx.settings)
 
 
+@step("girbo", "акционеры АО из пояснений к годовой отчётности в ГИР БО (сканы — Tesseract)")
+def step_girbo(ctx: Ctx) -> dict:
+    from brands.steps import girbo, manufacturers
+
+    return girbo.run(ctx.con, ctx.girbo, ctx.llm, ctx.settings,
+                     resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.egrul, name))
+
+
+@command("girbo-notes", "пояснения ГИР БО по ИНН: период, страницы, записи LLM — без записи в базу",
+         configure=lambda p: p.add_argument("inn"))
+def cmd_girbo_notes(ctx: Ctx, args) -> int:
+    import sys
+
+    from brands import ocr
+    from brands.llm import LlmError
+    from brands.sources.girbo import GirboError
+    from brands.steps import girbo
+
+    try:
+        lines = girbo.describe(ctx.girbo, ctx.llm, ctx.settings, args.inn)
+    except (GirboError, ocr.OcrError) as exc:
+        print(f"{args.inn}: {exc}", file=sys.stderr)
+        return 1
+    except LlmError as exc:  # в сообщении бывает ответ модели — а в нём имена людей
+        print(f"{args.inn}: LLM: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print("\n".join(lines))
+    return 0
+
+
 @step("gaps", "дополнить оборванные цепочки владельцами со страниц из config/owner-pages.toml")
 def step_gaps(ctx: Ctx) -> dict:
     from brands import owner_pages
@@ -351,7 +387,7 @@ def step_recheck(ctx: Ctx) -> dict:
 
 CYCLES = {
     "nightly": ("reports", "recheck", "manufacturers", "owners", "foreign", "resolve", "export", "site", "publish"),
-    "weekly": ("gaps", "linkcheck"),
+    "weekly": ("girbo", "gaps", "linkcheck"),
     "monthly": ("rospatent", "shelf"),
 }
 
