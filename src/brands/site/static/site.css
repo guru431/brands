@@ -93,6 +93,8 @@ p { margin: 0; }
 .top { position: sticky; top: 0; z-index: 30; background: color-mix(in srgb, var(--page) 88%, transparent);
   backdrop-filter: saturate(1.4) blur(10px); border-bottom: 1px solid var(--line); }
 .top .wrap { display: flex; align-items: center; gap: 8px 22px; min-height: 60px; flex-wrap: wrap; }
+/* переход по якорю (/#matrix, /#niches, /methodology/#shelf): заголовок не уходит под прилипающую шапку */
+:target { scroll-margin-top: 76px; }
 .logo { display: inline-flex; align-items: center; gap: 9px; font-weight: 750; font-size: 1.06rem; color: var(--ink);
   letter-spacing: -0.02em; }
 .logo:hover { text-decoration: none; }
@@ -181,11 +183,14 @@ a.chip:hover { border-color: var(--accent); color: var(--accent); text-decoratio
 
 /* Матрица «кто где преобладает» */
 .matrix-wrap { overflow-x: auto; }
-.matrix { border-collapse: separate; border-spacing: 3px; width: 100%; min-width: 760px; table-layout: fixed; }
+/* ширина — по числу ниш (--niches ставит шаблон): столбцу нужно 120px, иначе «Газированные напитки» наезжают на соседа */
+.matrix { border-collapse: separate; border-spacing: 3px; width: 100%; table-layout: fixed; --niche-col: 120px;
+  min-width: max(760px, calc(386px + var(--niches, 5) * var(--niche-col))); }
 .matrix col.c-name { width: 290px; }
 .matrix col.c-all { width: 96px; }
 .matrix th { font-weight: 500; font-size: 0.84rem; color: var(--ink-2); text-align: center; padding: 4px 6px 8px;
   vertical-align: bottom; line-height: 1.25; }
+.matrix thead th { overflow-wrap: anywhere; hyphens: auto; }
 .matrix thead a { color: var(--ink-2); }
 .matrix th.row { text-align: left; font-size: 0.95rem; font-weight: 600; color: var(--ink); padding: 0 14px 0 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; position: sticky; left: 0;
@@ -440,6 +445,7 @@ body.graph-open { overflow: hidden; }
   .grid, .niches { grid-template-columns: repeat(2, 1fr); }
   .cols { grid-template-columns: 1fr; }
   .nav { order: 5; width: 100%; overflow-x: auto; padding-bottom: 8px; }
+  :target { scroll-margin-top: 124px; }
   .foot .wrap { grid-template-columns: 1fr; }
 }
 @media (max-width: 719px) {
@@ -468,6 +474,8 @@ body.graph-open { overflow: hidden; }
   .grid, .niches { grid-template-columns: 1fr; }
   .top .search { order: 4; width: 100%; padding-bottom: 10px; }
   .top .search input { width: 100%; }
+  :target { scroll-margin-top: 180px; }
+  .block:target { scroll-margin-top: 120px; }  /* главная: в шапке нет строки поиска */
   .rowline { grid-template-columns: 1fr auto; gap: 4px 12px; }
   .rowline .bar { grid-column: 1 / -1; grid-row: 2; }
   .head { flex-direction: column; align-items: start; gap: 8px; }
@@ -475,7 +483,7 @@ body.graph-open { overflow: hidden; }
   .block { margin-top: 40px; }
   .pad { padding: 18px 16px; }
   .answer-box { padding: 20px 18px; }
-  .matrix { min-width: 600px; }
+  .matrix { min-width: max(600px, calc(214px + var(--niches, 5) * var(--niche-col))); }
   .matrix col.c-name { width: 150px; }
   .matrix col.c-all { width: 64px; }
   .matrix th.row { white-space: normal; font-size: 0.84rem; padding-right: 8px; }

@@ -20,6 +20,11 @@
       document.head.appendChild(s);
     });
   }
+  /* Версия статики из <html data-assets> (ставит сборка): после выкладки скрипт не берётся из суточного кеша. */
+  function versioned(src) {
+    var v = document.documentElement.getAttribute("data-assets");
+    return v ? src + "?v=" + v : src;
+  }
   function phone() { return window.matchMedia("(max-width: 719px)").matches; }
 
   function close() {
@@ -64,7 +69,7 @@
     opener.setAttribute("aria-expanded", "true");
     shut.focus();
     var mine = layer;  // «открыть — закрыть — открыть»: ответ для закрытой панели не монтируется в новую
-    (window.KvGraph ? Promise.resolve() : script("/static/graph.js"))
+    (window.KvGraph ? Promise.resolve() : script(versioned("/static/graph.js")))
       .then(function () { return window.KvGraph.load(); })
       .then(function () { return window.KvGraph.json(card.dataset.graph); })
       // панель шириной 720 px на ноутбуке (высота 60vh) шире 1,6 × высоты — автовыбор дал бы нечитаемую полосу

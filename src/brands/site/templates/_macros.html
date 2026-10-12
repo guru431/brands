@@ -8,7 +8,7 @@
 {% if items %}
 <span class="src">Источник:
 {% for s in items %}
-{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.url %}</a>{% endif %}{% if s.archived %} (архивная копия){% endif %}{% if not loop.last %}; {% endif %}
+{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.url %}</a>{% endif %}{% if s.more %} и ещё {{ s.more }}{% endif %}{% if s.archived %} (архивная копия){% endif %}{% if not loop.last %}; {% endif %}
 {% endfor %}
 </span>
 {% endif %}
@@ -61,12 +61,13 @@
 </form>
 {% endmacro %}
 
-{% macro kpis(items) %}
+{% macro kpis(items, note=false) %}
 <div class="kpis">
   {% for s in items %}
   <div class="kpi"><b>{{ s.value }}</b><span>{{ s.label }}</span></div>
   {% endfor %}
 </div>
+{% if note %}{{ share_note() }}{% endif %}
 {% endmacro %}
 
 {% macro bar(width, rest=False) %}<span class="bar{% if rest %} rest{% endif %}"><i style="width: {{ width }}%"></i></span>{% endmacro %}
@@ -92,7 +93,7 @@
 
 {% macro matrix_table(mx) %}
 <div class="matrix-wrap">
-  <table class="matrix">
+  <table class="matrix" style="--niches: {{ mx.niches|length }}">
     <colgroup><col class="c-name">{% for n in mx.niches %}<col>{% endfor %}<col class="c-all"></colgroup>
     <thead><tr><th></th>{% for n in mx.niches %}<th scope="col">{{ link(n) }}</th>{% endfor %}<th scope="col" class="all">Весь раздел</th></tr></thead>
     <tbody>

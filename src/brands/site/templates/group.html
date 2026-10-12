@@ -14,7 +14,7 @@
       <a href="/explore/#owner={{ org.slug }}">Бренды группы в режиме изучения</a></p>
   </div>
   {% if niches %}
-  {{ kpis(stats) }}
+  {{ kpis(stats, note=true) }}
   {% endif %}
 
   <div class="cols block tight">
@@ -43,6 +43,7 @@
           </div>
           {% endfor %}
         </div>
+        {{ share_note() }}
       </section>
       {% else %}
       <section class="panel pad">
@@ -72,6 +73,7 @@
           </div>
           {% endfor %}
         </div>
+        {{ share_note() }}
       </section>
       {% endif %}
       {% if tree %}

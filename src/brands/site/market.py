@@ -104,9 +104,11 @@ def owner_brands(d: Data, ref: str) -> list[tuple[str, float]]:
 
 
 def ranking(d: Data) -> list[str]:
-    """Владельцы по убыванию товаров всей полки, затем по названию."""
-    owners = [o for o in market(d).cells if o != UNKNOWN]
-    return sorted(owners, key=lambda o: (-owner_items(d, o), d.name(o).casefold(), o))
+    """Владельцы по убыванию товаров всей полки, затем по названию. Считается раз за сборку."""
+    if "ranking" not in d.memo:
+        owners = [o for o in market(d).cells if o != UNKNOWN]
+        d.memo["ranking"] = sorted(owners, key=lambda o: (-owner_items(d, o), d.name(o).casefold(), o))
+    return d.memo["ranking"]
 
 
 def owner_niches(d: Data, ref: str) -> list[dict]:

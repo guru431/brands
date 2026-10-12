@@ -112,6 +112,7 @@
           </div>
           {% endfor %}
         </div>
+        {{ share_note() }}
       </section>
       {% else %}
       {% for block in competitors %}
@@ -131,7 +132,7 @@
   {% if scheme %}
   <section class="block tight">
     <div class="panel pad">
-      <div class="head"><div><h2>Место в группе</h2><p>Все компании и марки владельца; «{{ brand.name }}» выделен.</p></div></div>
+      <div class="head"><div><h2>Место в группе</h2><p>Путь от владельца до марки «{{ brand.name }}» и соседние марки той же компании.{% if owner.url %} <a href="{{ owner.url }}">Вся группа — {{ owner.brands_label }}</a>{% endif %}</p></div></div>
       {{ scheme_view(scheme, scheme_tree) }}
     </div>
   </section>
@@ -141,5 +142,5 @@
 </article>
 {% endblock %}
 {% block scripts %}
-<script src="/static/card.js" defer></script>
+<script src="/static/card.js?v={{ assets }}" defer></script>
 {% endblock %}

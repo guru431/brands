@@ -50,7 +50,8 @@ def share(value: float) -> str:
     rounded = round(value, 1)
     if value > 0 and rounded < 1:
         return "<1%"
-    return (f"{rounded:.1f}".replace(".", ",") if 0 < rounded < 10 else f"{value:.0f}") + "%"
+    # половина — вверх: f"{10.5:.0f}" дало бы «10» (округление к чётному)
+    return (f"{rounded:.1f}".replace(".", ",") if 0 < rounded < 10 else str(int(value + 0.5))) + "%"
 
 
 def heat(value: float) -> str:
@@ -85,6 +86,18 @@ def plural(n: int, forms: tuple[str, str, str]) -> str:
     else:
         form = forms[2]
     return f"{n} {form}"
+
+
+def number(n: float) -> str:
+    """Число товаров: целое — «3»; у бренда, поделённого между владельцами, — с одним знаком: «0,3»."""
+    tenths = int(n * 10 + 0.5)
+    return str(tenths // 10) if tenths % 10 == 0 else f"{tenths // 10},{tenths % 10}"
+
+
+def amount(n: float, forms: tuple[str, str, str]) -> str:
+    """Число с подписью: «3 товара», а дробное — «0,3 товара» (родительный падеж единственного числа)."""
+    shown = number(n)
+    return f"{shown} {forms[1]}" if "," in shown else plural(int(shown), forms)
 
 
 def country_name(code: str | None) -> str:

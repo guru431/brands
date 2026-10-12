@@ -19,9 +19,11 @@
     sync();
   }
 
+  var tabSets = 0;
   function tabs(box) {
     var panes = box.querySelectorAll("[data-pane]");
     if (panes.length < 2) return;
+    var set = "tabs" + (++tabSets);
     var bar = document.createElement("div");
     bar.className = "tabs";
     bar.setAttribute("role", "tablist");
@@ -39,6 +41,11 @@
         button.type = "button";
         button.className = "tab";
         button.setAttribute("role", "tab");
+        button.id = set + "-tab" + index;
+        if (!panes[index].id) panes[index].id = set + "-pane" + index;
+        button.setAttribute("aria-controls", panes[index].id);
+        panes[index].setAttribute("role", "tabpanel");
+        panes[index].setAttribute("aria-labelledby", button.id);
         button.textContent = title ? title.textContent : String(index + 1);
         button.addEventListener("click", function () { show(index); });
         if (title) title.hidden = true;

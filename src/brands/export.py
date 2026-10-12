@@ -20,7 +20,7 @@ from brands.norm import is_generic, norm_name, translit
 INDEX_LEVELS = {"registry", "company_report"}
 # Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days;
 # 4 — brands[].shelf, orgs[].display (сайт 3). Сайт собирается только на своей версии.
-CONTRACT = 4
+CONTRACT = 5
 JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
 ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
@@ -204,6 +204,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "name_en": row["name_en"], "kind": row["kind"],
             "country": row["country"], "country_raw": row["country_raw"], "inn": row["inn"], "ogrn": row["ogrn"],
             "lei": row["lei"], "status": row["status"], "top": resolve.walk_up(by_subject, ref)[-1],
+            "retailer": retailer_of.get(ref),
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
                         "since": e.valid_from} for e in own if e.relation == "owner"],
             "ends": [{"code": e.object[4:], "share": e.share_exact, "level": e.level, "sources": list(e.source_ids)}

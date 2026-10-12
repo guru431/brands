@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -11,7 +12,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from brands.config import SiteSettings
 from brands.fsutil import replace_dir
-from brands.site import explore, pages
+from brands.site import explore, market, pages
 from brands.site.data import Data
 from brands.site.search import search_index
 from brands.site.text import heat_legend, plural, ru_date
@@ -22,10 +23,21 @@ STATIC_PAGES = (("/methodology/", "methodology.html", "Методология"),
 RSS_ITEMS = 100
 
 
+def assets_version(static: Path) -> str:
+    """Версия статики — хеш всех её файлов. Стоит в адресах стилей и скриптов: браузер кеширует их на сутки
+    (templates/htaccess), а с новым адресом после выкладки берёт новый файл."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in static.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(static).as_posix().encode("utf-8"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
+
+
 def _env() -> Environment:
     env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, trim_blocks=True,
                       lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
     env.globals["heat_legend"] = heat_legend()  # шкала матрицы — из порогов text.HEAT, а не из текста шаблона
+    env.globals["assets"] = assets_version(HERE / "static")
     return env
 
 
@@ -45,6 +57,7 @@ class _Writer:
         self.pages = 0
         self.common = {"site": site, "base": site.base_url, "attribution": d.meta["attribution"],
                        "data_date": ru_date(d.built), "description": "", "jsonld": [],
+                       "has_shelf": bool(market.market(d).total),  # без товаров нет ни матрицы, ни плиток ниш
                        "stale_days": plural(d.meta["stale_days"], ("дня", "дней", "дней"))}
 
     def file(self, path: str, content: str) -> None:

@@ -2,14 +2,14 @@
 {% from "_macros.html" import link, links, bar, kpis, matrix_table, niche_tile, share_note %}
 {% block main %}
 <article class="wide">
-  <p class="crumbs"><a href="/#niches">Ниши</a>{% if parent %} / {{ link(parent) }}{% endif %} / {{ category.name }}</p>
+  <p class="crumbs">{% if has_shelf %}<a href="/#niches">Ниши</a>{% else %}<a href="/#categories">Категории</a>{% endif %}{% if parent %} / {{ link(parent) }}{% endif %} / {{ category.name }}</p>
   <div class="pagehead">
     <h1>{{ title }}</h1>
     <p class="muted"><a href="/explore/#cat={{ category.id }}">Все бренды категории в режиме изучения</a></p>
   </div>
 
   {% if market %}
-  {{ kpis(market.stats) }}
+  {{ kpis(market.stats, note=true) }}
 
   {% if matrix %}
   <section class="block tight">
@@ -49,6 +49,7 @@
     <div class="niches">
       {% for n in niches %}{{ niche_tile(n) }}{% endfor %}
     </div>
+    {{ share_note() }}
   </section>
   {% endif %}
 

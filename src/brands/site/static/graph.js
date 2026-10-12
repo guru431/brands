@@ -3,7 +3,9 @@
 window.KvGraph = (function () {
   "use strict";
   var VENDOR = ["/static/vendor/cytoscape-3.34.3.min.js", "/static/vendor/cytoscape-dagre-4.0.1.min.js"];
-  var CORE = "/static/explore-core.js";
+  // имена файлов vendor содержат версию; своим скриптам её даёт сборка — <html data-assets>
+  var ASSETS = document.documentElement.getAttribute("data-assets");
+  var CORE = "/static/explore-core.js" + (ASSETS ? "?v=" + ASSETS : "");
   // Цвет — группа узла; палитра различима в светлой и тёмной теме, группы сверх неё — серые.
   var PALETTE = ["#3b6fb6", "#c4473a", "#2f8a57", "#8a5cc7", "#c2761b", "#13858f", "#b8467f", "#6b7a1f"];
   var OTHER = "#8a8f98";

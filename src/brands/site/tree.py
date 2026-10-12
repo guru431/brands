@@ -8,10 +8,17 @@ from markupsafe import Markup, escape
 from brands.site.data import Data
 
 ROW, GAP, HEIGHT, MAX_LABEL, MAX_WIDTH = 36, 46, 28, 32, 270
+NEAR = 6  # сколько соседних марок той же компании показывает схема на карточке бренда
+
+
+def _holds_highlight(node: dict) -> bool:
+    return node["kind"] == "hl" or any(_holds_highlight(child) for child in node["children"])
 
 
 def group_tree(d: Data, top: str, highlight: str | None = None) -> dict | None:
-    """Дерево группы; юрлицо без брендов под ним не показывается. Нечего показать — None."""
+    """Дерево группы; юрлицо без брендов под ним не показывается. Нечего показать — None.
+    С highlight (карточка бренда) — только путь от владельца до этой марки и NEAR соседних марок той же компании:
+    вся группа из сотни брендов на каждой карточке — это SVG в тысячи пикселей."""
     if top not in d.orgs:
         return None
     starts: dict[str, list[str]] = defaultdict(list)  # юрлицо → бренды, цепочка которых начинается с него
@@ -23,18 +30,31 @@ def group_tree(d: Data, top: str, highlight: str | None = None) -> dict | None:
     def items(brand_id: str) -> int:
         return sum(d.brands[brand_id]["shelf"].values())
 
+    def parent(ref: str) -> str | None:
+        """Под кем юрлицо стоит в схеме: участник из этой же группы с наибольшей долей (связь из одной статьи не в
+        счёт), при равных долях — первый по названию."""
+        # сам владелец — тоже «из группы»: в цикле A → B → A его собственный top указывает на другое юрлицо
+        inside = [o for o in d.orgs[ref]["owners"] if o["level"] != "unconfirmed"
+                  and (o["ref"] == top or d.orgs.get(o["ref"], {}).get("top") == top)]
+        if not inside:
+            return None
+        return min(inside, key=lambda o: (-(o["share"] or 0), d.name(o["ref"]).casefold(), o["ref"]))["ref"]
+
     def node(ref: str, seen: set[str]) -> dict:
         children = []
         for child in sorted(d.orgs[ref]["children"], key=lambda c: (d.name(c).casefold(), c)):
             org = d.orgs.get(child)
-            edge = next((o for o in (org or {}).get("owners", []) if o["ref"] == ref), None)
-            if child in seen or org is None or org["top"] != top or edge is None or edge["level"] == "unconfirmed":
-                continue  # цикл, пропавшее юрлицо, чужая группа, связь из одной статьи
+            if child in seen or org is None or org["top"] != top or parent(child) != ref:
+                continue  # цикл, пропавшее юрлицо, чужая группа, связь из одной статьи, другой родитель главнее
             seen.add(child)
             sub = node(child, seen)
-            if sub["children"]:
+            if sub["children"] and (highlight is None or _holds_highlight(sub)):
                 children.append(sub)
-        for brand_id in sorted(starts.get(ref, []), key=lambda b: (-items(b), d.brands[b]["name"].casefold(), b)):
+        brands = sorted(starts.get(ref, []), key=lambda b: (-items(b), d.brands[b]["name"].casefold(), b))
+        if highlight is not None:
+            near = [b for b in brands if b != highlight][:NEAR] if highlight in brands else []
+            brands = [b for b in brands if b == highlight or b in near]
+        for brand_id in brands:
             children.append({"name": d.brands[brand_id]["name"], "url": d.brand_url(brand_id),
                              "kind": "hl" if brand_id == highlight else "brand", "children": []})
         return {"name": d.name(ref), "url": d.org_url(ref), "kind": "top" if ref == top else "org",
@@ -88,5 +108,5 @@ def svg(root: dict) -> Markup:
     place(root, 0)
     draw(root)
     width, height = right[0] + 2, max(cursor[0] - ROW + HEIGHT, HEIGHT) + 2
-    return Markup(f'<svg class="tree" role="img" aria-label="Схема группы" width="{width:g}" height="{height:g}" '
+    return Markup(f'<svg class="tree" aria-label="Схема группы" width="{width:g}" height="{height:g}" '
                   f'viewBox="-1 -1 {width:g} {height:g}">{"".join(parts)}</svg>')
