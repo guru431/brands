@@ -5,14 +5,15 @@ from __future__ import annotations
 import sqlite3
 from urllib.parse import urlsplit
 
-from brands import clock, notify, owner_pages, resolve, store
+from brands import clock, notify, ocr, owner_pages, resolve, store
 from brands.db import tx
 from brands.evidence import mentions_any
 from brands.http import FetchError, RobotsDenied
 from brands.llm import LlmError, extract_ownership
 from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit
-from brands.steps import foreign, gaps, owners, reports, shelf
+from brands.sources.girbo import PUBLISHER as GIRBO, GirboError
+from brands.steps import foreign, gaps, girbo, owners, reports, shelf
 
 CONFIRMED, REFUTED, UNAVAILABLE = "confirmed", "refuted", "unavailable"
 
@@ -139,6 +140,37 @@ def _press(con, claim, ctx):
     return REFUTED, "страница больше этого не подтверждает"
 
 
+def _girbo_confirms(claim: dict, target, holders) -> bool:
+    """Тот же конец цепочки или тот же акционер: по ИНН из цитаты либо по названию без ОПФ, как при сборе."""
+    if claim["relation"] == "chain_end":
+        code = claim["object"][4:]  # end:persons — записи о людях (object_type person), end:state / end:fund — те же
+        return any(h.object_type == ("person" if code == "persons" else code) for h in holders)
+    keys = {match_key(org_query(n)) for n in (target["name"], target["name_en"]) if n}
+    return any(h.object_type == "company" and ((target["inn"] and girbo.quoted_inn(h) == target["inn"])
+                                               or match_key(org_query(h.object_name)) in keys) for h in holders)
+
+
+def _girbo(con, claim, ctx):
+    """Пояснения ГИР БО по жалобе (спецификация 2Б, 6.2): тот же документ заново — текст, распознавание, извлечение,
+    приём. Документ не получен или LLM не ответила — звено остаётся."""
+    org = con.execute("SELECT * FROM org WHERE id = ?", (claim["subject"][4:],)).fetchone()
+    target = (con.execute("SELECT name, name_en, inn FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
+              if claim["relation"] == "owner" else None)
+    if org is None or (claim["relation"] == "owner" and target is None):
+        return UNAVAILABLE, "юрлица нет в базе"
+    try:
+        text, _, _ = girbo.read_text(ctx.girbo, _source(con, claim)["url"], ctx.settings)
+        found = girbo.extract(ctx.llm, org["name"], text)
+    except (GirboError, ocr.OcrError) as exc:
+        return UNAVAILABLE, f"пояснения ГИР БО: {exc}"
+    except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей
+        return UNAVAILABLE, f"LLM: {type(exc).__name__}"
+    accepted = [h for h in found or [] if girbo.accept(h, text)]
+    if _girbo_confirms(claim, target, accepted):
+        return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"
+    return REFUTED, "пояснения ГИР БО больше этого не подтверждают"
+
+
 def check_claim(con: sqlite3.Connection, claim: dict, ctx) -> tuple[str, str]:
     relation, kind, publisher = claim["relation"], claim["source_kind"], claim["publisher"]
     if kind == "registry" and publisher == "egrul":
@@ -149,6 +181,8 @@ def check_claim(con: sqlite3.Connection, claim: dict, ctx) -> tuple[str, str]:
         return _rospatent(con, claim, ctx)
     if kind == "retailer" and relation == "manufacturer":
         return _retailer(con, claim, ctx)
+    if relation in ("owner", "chain_end") and publisher == GIRBO:
+        return _girbo(con, claim, ctx)
     if relation in ("owner", "chain_end") and kind in ("press", "company_report"):
         return _press(con, claim, ctx)
     return UNAVAILABLE, "для такого источника перепроверка не предусмотрена"
