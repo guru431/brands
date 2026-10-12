@@ -20,6 +20,11 @@ END_LABELS = {
     "fund": "Паевой инвестиционный фонд; владельцы паёв не раскрываются",
     "not_researched": "Не исследовано",
 }
+# Короткая подпись конца цепочки для строки под названием владельца (сайт 3).
+END_SHORT = {"persons": "владельцы — частные лица", "ao_not_disclosed": "акционеры не раскрываются",
+             "access_restricted": "сведения об участниках скрыты", "foreign_untraced": "дальше данных нет",
+             "public_company": "публичная компания", "state": "государство", "fund": "паевой фонд"}
+HEAT = ((5, "h1"), (10, "h2"), (20, "h3"), (35, "h4"))
 TM_STATUS = {"active": "действует", "expired": "не действует"}
 PUBLISHERS = {"egrul": "ЕГРЮЛ", "gleif": "GLEIF", "rospatent": "Роспатент", "magnit.ru": "Магнит",
               "bo.nalog.gov.ru": "ГИР БО (пояснения к отчётности)"}
@@ -38,6 +43,21 @@ def pct(share: float | None) -> str:
     if share is None:
         return ""
     return f"{share:.2f}".rstrip("0").rstrip(".").replace(".", ",") + "%"
+
+
+def share(value: float) -> str:
+    """Доля полки: «<1%», «4,5%», «23%»; ноль — «0%». Пороги — по значению, округлённому до одного знака."""
+    rounded = round(value, 1)
+    if value > 0 and rounded < 1:
+        return "<1%"
+    return (f"{rounded:.1f}".replace(".", ",") if 0 < rounded < 10 else f"{value:.0f}") + "%"
+
+
+def heat(value: float) -> str:
+    """Ступень шкалы матрицы по доле: до 5, 5–10, 10–20, 20–35, больше 35 %; ноль — без цвета."""
+    if value <= 0:
+        return ""
+    return next((cls for limit, cls in HEAT if value <= limit), "h5")
 
 
 def ru_date(iso: str | None) -> str:

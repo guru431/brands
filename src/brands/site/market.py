@@ -1,0 +1,122 @@
+"""Доля полки: товары владельцев по нишам (спецификация сайта 3, разделы 2 и 4). Числа без форматирования."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+from brands.site.data import Data
+
+UNKNOWN = ""  # «владелец не установлен» среди владельцев
+
+
+@dataclass(frozen=True)
+class Market:
+    niches: tuple[str, ...]                          # категории с товарами, в порядке выгрузки
+    items: dict[str, float]                          # ниша → товаров
+    cells: dict[str, dict[str, dict[str, float]]]    # владелец → ниша → бренд → товаров
+    total: float
+
+
+def market(d: Data) -> Market:
+    if "market" not in d.memo:
+        d.memo["market"] = _market(d)
+    return d.memo["market"]
+
+
+def _market(d: Data) -> Market:
+    cells: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+    for brand in d.brands.values():
+        tops = [t for t in brand["tops"] if t in d.orgs] or [UNKNOWN]
+        for niche, n in brand["shelf"].items():
+            if niche in d.categories and n > 0:
+                for top in tops:  # несколько верхних владельцев делят товары бренда поровну
+                    cells[top][niche][brand["id"]] = n / len(tops)
+    items: dict[str, float] = defaultdict(float)
+    for by_niche in cells.values():
+        for niche, by_brand in by_niche.items():
+            items[niche] += sum(by_brand.values())
+    return Market(tuple(c for c in d.categories if items.get(c)), dict(items),
+                  {owner: {niche: dict(b) for niche, b in by.items()} for owner, by in cells.items()},
+                  sum(items.values()))
+
+
+def pct(part: float, whole: float) -> float:
+    return 100 * part / whole if whole else 0.0
+
+
+def _niches(d: Data, category_id: str) -> list[str]:
+    ids = d.category_ids(category_id)
+    return [n for n in market(d).niches if n in ids]
+
+
+def whole(d: Data, category_id: str) -> float:
+    m = market(d)
+    return sum(m.items[n] for n in _niches(d, category_id))
+
+
+def _brands(d: Data, owner: str, niches: list[str]) -> list[tuple[str, float]]:
+    """Бренды владельца в нишах с числом товаров: по убыванию товаров, затем по названию."""
+    totals: dict[str, float] = defaultdict(float)
+    for niche in niches:
+        for brand_id, n in market(d).cells.get(owner, {}).get(niche, {}).items():
+            totals[brand_id] += n
+    return sorted(totals.items(), key=lambda b: (-b[1], d.brands[b[0]]["name"].casefold(), b[0]))
+
+
+def _row(d: Data, owner: str, niches: list[str], total: float) -> dict:
+    brands = _brands(d, owner, niches)
+    items = sum(n for _, n in brands)
+    return {"items": items, "share": pct(items, total), "brands": brands}
+
+
+def rows(d: Data, category_id: str) -> list[dict]:
+    """Владельцы категории (ниши или раздела) по убыванию товаров, затем по названию; pos — место с единицы."""
+    key = ("market_rows", category_id)
+    if key not in d.memo:
+        niches, total = _niches(d, category_id), whole(d, category_id)
+        out = [{"ref": owner, **_row(d, owner, niches, total)} for owner in market(d).cells if owner != UNKNOWN]
+        out = sorted((r for r in out if r["items"]), key=lambda r: (-r["items"], d.name(r["ref"]).casefold(), r["ref"]))
+        d.memo[key] = [{**r, "pos": i} for i, r in enumerate(out, 1)]
+    return d.memo[key]
+
+
+def unknown(d: Data, category_id: str) -> dict:
+    """Товары брендов без установленного владельца: в знаменателе доли они есть, строкой стоят отдельно."""
+    return _row(d, UNKNOWN, _niches(d, category_id), whole(d, category_id))
+
+
+def owner_items(d: Data, ref: str) -> float:
+    return sum(n for by_brand in market(d).cells.get(ref, {}).values() for n in by_brand.values())
+
+
+def ranking(d: Data) -> list[str]:
+    """Владельцы по убыванию товаров всей полки, затем по названию."""
+    owners = [o for o in market(d).cells if o != UNKNOWN]
+    return sorted(owners, key=lambda o: (-owner_items(d, o), d.name(o).casefold(), o))
+
+
+def owner_niches(d: Data, ref: str) -> list[dict]:
+    """Ниши владельца: его строка в нише и число владельцев в ней; по убыванию доли, затем в порядке ниш."""
+    out = []
+    for niche in market(d).niches:
+        table = rows(d, niche)
+        row = next((r for r in table if r["ref"] == ref), None)
+        if row:
+            out.append({**row, "niche": niche, "of": len(table)})
+    return sorted(out, key=lambda r: -r["share"])
+
+
+def matrix(d: Data, section_id: str, limit: int = 10) -> dict | None:
+    """Крупнейшие владельцы раздела × его ниши: доля владельца в каждой нише и в разделе. Без товаров — None."""
+    niches = _niches(d, section_id)
+    if not niches:
+        return None
+    m = market(d)
+
+    def cell(owner: str, niche: str) -> float:
+        return pct(sum(m.cells.get(owner, {}).get(niche, {}).values()), m.items[niche])
+
+    return {"niches": niches,
+            "rows": [{"ref": r["ref"], "share": r["share"], "cells": [cell(r["ref"], n) for n in niches]}
+                     for r in rows(d, section_id)[:limit]],
+            "unknown": {"share": unknown(d, section_id)["share"], "cells": [cell(UNKNOWN, n) for n in niches]}}
