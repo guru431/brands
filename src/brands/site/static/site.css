@@ -239,7 +239,7 @@ a.co:hover { text-decoration: none; box-shadow: var(--shadow-lift); translate: 0
 .rowline .name > a { color: var(--ink); }
 .rowline .name small { display: block; color: var(--muted); font-size: 0.8rem; font-weight: 400; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-.rowline .name small.wrap { white-space: normal; }  /* страница ниши: шесть марок и «ещё N» видны целиком */
+.rowline .name small.marks { white-space: normal; }  /* страница ниши: шесть марок и «ещё N» видны целиком */
 .rowline .name small a { color: inherit; }
 .rowline .val { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rowline .pos { color: var(--muted); font-size: 0.8rem; font-weight: 400; display: block; }

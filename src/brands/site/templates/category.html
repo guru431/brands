@@ -28,14 +28,14 @@
       <div class="rows">
         {% for r in market.rows %}
         <div class="rowline">
-          <div class="name">{{ link(r) }}<small class="wrap">{{ links(r.brands) }}{{ more_brands(r.more) }}</small></div>
+          <div class="name">{{ link(r) }}<small class="marks">{{ links(r.brands) }}{{ more_brands(r.more) }}</small></div>
           {{ bar(r.bar) }}
           <div class="val">{{ r.share }}<span class="pos">{{ r["items"] }}</span></div>
         </div>
         {% endfor %}
         {% if market.unknown %}
         <div class="rowline rest">
-          <div class="name">Владелец не установлен<small class="wrap">{{ links(market.unknown.brands) }}{{ more_brands(market.unknown.more) }}</small></div>
+          <div class="name">Владелец не установлен<small class="marks">{{ links(market.unknown.brands) }}{{ more_brands(market.unknown.more) }}</small></div>
           {{ bar(market.unknown.bar, rest=True) }}
           <div class="val">{{ market.unknown.share }}</div>
         </div>
