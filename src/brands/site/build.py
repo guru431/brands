@@ -58,7 +58,8 @@ class _Writer:
         self.common = {"site": site, "base": site.base_url, "attribution": d.meta["attribution"],
                        "data_date": ru_date(d.built), "description": "", "jsonld": [],
                        "has_shelf": bool(market.market(d).total),  # без товаров нет ни матрицы, ни плиток ниш
-                       "stale_days": plural(d.meta["stale_days"], ("дня", "дней", "дней"))}
+                       "stale_days": plural(d.meta["stale_days"], ("дня", "дней", "дней")),
+                       "shelf_days": plural(d.meta["shelf_fresh_days"], ("день", "дня", "дней"))}
 
     def file(self, path: str, content: str) -> None:
         rel = path.lstrip("/")

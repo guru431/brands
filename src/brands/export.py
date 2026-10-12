@@ -19,8 +19,13 @@ from brands.norm import is_generic, norm_name, translit
 
 INDEX_LEVELS = {"registry", "company_report"}
 # Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days;
-# 4 — brands[].shelf, orgs[].display (сайт 3). Сайт собирается только на своей версии.
+# 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days. Сайт собирается только на
+# своей версии.
 CONTRACT = 5
+# В долю полки идут товары, которые видели не раньше чем за столько дней до самого свежего наблюдения: строки
+# shelf_item не удаляются, а обход полки — раз в месяц (между обходами до 35 дней). Товар выпадает, когда его нет
+# два обхода подряд; один сорванный обход долей не меняет. Решение владельца 2026-10-12.
+SHELF_FRESH_DAYS = 45
 JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
 ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
@@ -153,8 +158,11 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         history[c["brand"]].append({"date": c["date"], "before": c["before"], "after": c["after"]})
     retailer_of = {f"org:ru:{inn}": key for key, inns in settings.retailer_inns.items() for inn in inns}
     shelf: dict[str, dict[str, int]] = defaultdict(dict)  # бренд → категория → товаров на полке
+    latest = con.execute("SELECT MAX(observed_at) FROM shelf_item").fetchone()[0]
+    cutoff = (dt.datetime.fromisoformat(latest) - dt.timedelta(days=SHELF_FRESH_DAYS)).isoformat() if latest else ""
     for brand_id, category_id, n in con.execute(
-            "SELECT brand_id, category_id, COUNT(*) FROM shelf_item GROUP BY 1, 2 ORDER BY 1, 2"):
+            "SELECT brand_id, category_id, COUNT(*) FROM shelf_item WHERE observed_at >= ? GROUP BY 1, 2 "
+            "ORDER BY 1, 2", (cutoff,)):
         shelf[brand_id][category_id] = n
 
     brands = []
@@ -254,7 +262,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     return {
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
                  "contract": CONTRACT, "data_date": con.execute(DATA_DATE_SQL, (build_id,)).fetchone()[0],
-                 "stale_days": settings.stale_days,
+                 "stale_days": settings.stale_days, "shelf_fresh_days": SHELF_FRESH_DAYS,
                  "license": "CC BY 4.0", "attribution": ATTRIBUTION, "retailers": settings.retailer_names,
                  "counts": {"brands": len(brands), "orgs": len(orgs), "edges": len(edges)}},
         "brands": brands, "orgs": orgs,

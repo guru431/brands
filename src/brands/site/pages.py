@@ -22,6 +22,7 @@ NICHES = ("ниша", "ниши", "ниш")
 ITEMS_IN_CATALOG = ("товар в каталоге", "товара в каталоге", "товаров в каталоге")
 # подпись цифры «у трёх крупнейших» на странице ниши, где владельцев меньше трёх
 TOP_OWNERS = {0: "у крупнейших владельцев", 1: "у единственного владельца", 2: "у двух владельцев"}
+NICHE_BRANDS = 6  # марок владельца в строке ниши; остальные — по ссылке в режим изучения
 
 
 def org_link(d: Data, ref: str) -> dict:
@@ -383,6 +384,13 @@ def group_page(d: Data, ref: str, base: str) -> dict:
     }
 
 
+def _row_brands(d: Data, category_id: str, brands: list[tuple[str, float]], facet: str) -> dict:
+    """Марки строки ниши: первые NICHE_BRANDS и ссылка на остальные — режим изучения с фильтром ниши и владельца."""
+    rest = len(brands) - NICHE_BRANDS
+    return {"brands": [brand_link(d, b) for b, _ in brands[:NICHE_BRANDS]],
+            "more": {"count": rest, "url": f"/explore/#cat={category_id}&{facet}"} if rest > 0 else None}
+
+
 def category_page(d: Data, category_id: str, base: str) -> dict:
     cat = d.categories[category_id]
     ids = market.category_ids(d, category_id)
@@ -401,10 +409,11 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
                       {"value": str(len(table)), "label": f"{owners_label} {'в разделе' if section else 'в нише'}"},
                       {"value": text.share(lost["share"]), "label": "владелец не установлен"}],
             "rows": [{"name": d.name(r["ref"]), "url": d.group_url(r["ref"]),
-                      "brands": [brand_link(d, b) for b, _ in r["brands"]], "share": text.share(r["share"]),
-                      "bar": round(market.pct(r["share"], lead), 1),
+                      **_row_brands(d, category_id, r["brands"], f"owner={d.orgs[r['ref']]['slug']}"),
+                      "share": text.share(r["share"]), "bar": round(market.pct(r["share"], lead), 1),
                       "items": text.amount(r["items"], ITEMS)} for r in table],
-            "unknown": {"brands": [brand_link(d, b) for b, _ in lost["brands"]], "share": text.share(lost["share"]),
+            # бренд без владельца — бренд без цепочки: в режиме изучения это уровень «нет»
+            "unknown": {**_row_brands(d, category_id, lost["brands"], "lvl=none"), "share": text.share(lost["share"]),
                         "bar": round(market.pct(lost["share"], lead), 1)} if lost["items"] else None}
     rows = category_groups(d, category_id)
     unknown = sorted(b["id"] for b in brands if not b["tops"])
