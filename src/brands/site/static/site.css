@@ -328,6 +328,27 @@ svg.tree a:hover rect { stroke: var(--accent); }
 .tree-list .t-top > a, .tree-list .t-hl > a { font-weight: 650; }
 .tree-list .t-hl > a { color: var(--accent); }
 
+/* Карта владельцев (site/ownermap.py): лист из деревьев групп; масштаб — static/map.js */
+.map-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+.map-tools[hidden] { display: none; }
+.map-view { overflow: auto; padding: 12px; max-height: 82vh; }
+/* без скрипта карта вписана в панель: по ширине, а если она выше 82% экрана — по высоте, с полями по бокам */
+svg.map { display: block; width: 100%; height: auto; max-height: calc(82vh - 24px); }
+.map-view.zoomed { cursor: grab; }
+.map-view.zoomed svg.map { max-height: none; }
+.map-view.dragging { cursor: grabbing; user-select: none; }
+svg.map .hit { fill: transparent; stroke: transparent; }
+svg.map .grp:hover .hit { fill: var(--surface-2); stroke: var(--line-2); }
+svg.map .note { font-weight: 400; opacity: 0.72; }
+svg.map .field { fill: var(--surface-2); stroke: var(--line); }
+svg.map .field-title { font-size: 15px; font-weight: 650; fill: var(--muted); }
+svg.map .n-lost rect { fill: var(--surface); stroke: var(--line-2); }
+svg.map .n-lost text { fill: var(--muted); }
+.legend .k-top { background: var(--ink); }
+.legend .k-org { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+.legend .k-brand { background: var(--accent-soft); }
+.legend .k-lost { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-2); }
+
 /* Юрлицо и общие таблицы */
 .details { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
 .details dt { color: var(--muted); }
@@ -463,6 +484,8 @@ body.graph-open { overflow: hidden; }
 @media (max-width: 700px) {
   svg.tree { display: none; }
   .tree-list { display: block; }
+  /* карта не прячется, как схема группы: натуральный размер (--w ставит ownermap.svg) с прокруткой панели */
+  svg.tree.map { display: block; width: var(--w); max-height: none; }
 }
 @media (max-width: 600px) {
   .wrap, .wide, .card { padding: 0 16px; }

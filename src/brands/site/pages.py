@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from brands.site import market, text, tree
+from brands.site import market, ownermap, text, tree
 from brands.site.data import Data
 
 RELATIONS = {"owner": "владелец", "holder": "правообладатель", "manufacturer": "производитель",
@@ -548,4 +548,17 @@ def companies_page(d: Data, base: str) -> dict:
     return {"path": "/companies/", "title": "Компании: у кого сколько полки" if ranked else "Компании",
             "description": "Владельцы брендов с полок магазинов по доле полки: сколько товаров стоит за каждой группой.",
             "rows": rows, "market": bool(ranked), "total_label": text.plural(len(rows), OWNERS),
+            "jsonld": [], "indexable": True, "lastmod": d.built}
+
+
+def map_page(d: Data, base: str) -> dict:
+    """Карта владельцев: все группы деревьями на одном листе, бренды без владельца — отдельным полем."""
+    sheet = ownermap.sheet(d)
+    counts = f"{text.plural(len(sheet['trees']), OWNERS)} и {text.plural(len(d.brands), BRANDS)} с полки"
+    if sheet["lost"]:
+        lost = text.plural(len(sheet["lost"]), ("бренда", "брендов", "брендов"))
+        counts += f"; у {lost} владелец не установлен"
+    return {"path": "/map/", "title": "Карта владельцев",
+            "description": "Все владельцы брендов с полки на одной карте: от владельца через его компании — к маркам.",
+            "counts": counts, "map": ownermap.svg(sheet), "shares": sheet["shares"],
             "jsonld": [], "indexable": True, "lastmod": d.built}

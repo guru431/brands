@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "_macros.html" import share_note %}
+{% block main %}
+<article class="wide">
+  <p class="crumbs"><a href="/">Главная</a> / Карта владельцев</p>
+  <div class="pagehead">
+    <h1>{{ title }}</h1>
+    <p class="sub">{{ counts }}.</p>
+  </div>
+  <section class="block tight">
+    <p class="map-tools" hidden>
+      <button class="btn" type="button" data-zoom="in" aria-label="Приблизить">+</button>
+      <button class="btn" type="button" data-zoom="out" aria-label="Отдалить">−</button>
+      <button class="btn" type="button" data-zoom="fit">Вся карта</button>
+      <span class="muted small">Карту можно тянуть мышью; Ctrl + колесо — масштаб.</span>
+    </p>
+    <div class="panel map-view">{{ map }}</div>
+    <p class="legend">
+      <span><i class="k-top"></i>владелец{% if shares %} и его доля всей полки{% endif %}</span>
+      <span><i class="k-org"></i>компания группы</span>
+      <span><i class="k-brand"></i>марка</span>
+      <span><i class="k-lost"></i>марка без установленного владельца</span>
+    </p>
+    {% if shares %}{{ share_note() }}{% endif %}
+    <p class="muted small">Списком — <a href="/companies/">компании</a> и <a href="/explore/">все бренды</a>.</p>
+  </section>
+</article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/map.js?v={{ assets }}" defer></script>
+{% endblock %}
