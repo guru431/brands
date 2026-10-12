@@ -6,13 +6,13 @@
   var svg = view && view.querySelector("svg.map");
   if (!svg || !tools) return;
   var size = svg.getAttribute("viewBox").split(" "), W = Number(size[2]), H = Number(size[3]);
-  var STEP = 1.4, MARGIN = 24;  // MARGIN — поля панели: .map-view { padding: 12px }
+  var STEP = 1.4, MARGIN = 24, BORDER = 2;  // поля и рамка панели: .map-view { padding: 12px }, .panel { border: 1px }
   /* Узкий экран: стили показывают карту в натуральном размере с прокруткой панели и прячут кнопки — масштаба нет. */
   var narrow = window.matchMedia("(max-width: 700px)");
 
   /* «Вся карта»: по ширине панели и по её наибольшей высоте (82% экрана) — как вписывают стили без скрипта. */
   function fitWidth() {
-    return Math.min(view.clientWidth - MARGIN, (window.innerHeight * 0.82 - MARGIN) * W / H);
+    return Math.min(view.clientWidth - MARGIN, (window.innerHeight * 0.82 - MARGIN - BORDER) * W / H);
   }
   /* Ширина карты сейчас: вписанная карта может быть уже своего SVG (поля по бокам при ограничении по высоте). */
   function width() {

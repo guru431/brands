@@ -332,8 +332,9 @@ svg.tree a:hover rect { stroke: var(--accent); }
 .map-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
 .map-tools[hidden] { display: none; }
 .map-view { overflow: auto; padding: 12px; max-height: 82vh; }
-/* без скрипта карта вписана в панель: по ширине, а если она выше 82% экрана — по высоте, с полями по бокам */
-svg.map { display: block; width: 100%; height: auto; max-height: calc(82vh - 24px); }
+/* без скрипта карта вписана в панель: по ширине, а если она выше 82% экрана — по высоте, с полями по бокам;
+   26px — поля панели (24) и её рамка (2): иначе вписанная карта выше панели на рамку и у панели появляется прокрутка */
+svg.map { display: block; width: 100%; height: auto; max-height: calc(82vh - 26px); }
 .map-view.zoomed { cursor: grab; }
 .map-view.zoomed svg.map { max-height: none; }
 .map-view.dragging { cursor: grabbing; user-select: none; }
