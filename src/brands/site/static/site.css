@@ -336,7 +336,8 @@ svg.tree a:hover rect { stroke: var(--accent); }
    26px — поля панели (24) и её рамка (2): иначе вписанная карта выше панели на рамку и у панели появляется прокрутка */
 svg.map { display: block; width: 100%; height: auto; max-height: calc(82vh - 26px); }
 .map-view.zoomed { cursor: grab; }
-.map-view.zoomed svg.map { max-height: none; }
+/* приближенная карта, пока она уже панели, стоит по центру — как вписанная: первый шаг «+» её не сдвигает */
+.map-view.zoomed svg.map { max-height: none; margin: 0 auto; }
 .map-view.dragging { cursor: grabbing; user-select: none; }
 svg.map .hit { fill: transparent; stroke: transparent; }
 svg.map .grp:hover .hit { fill: var(--surface-2); stroke: var(--line-2); }

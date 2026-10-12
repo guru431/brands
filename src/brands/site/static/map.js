@@ -24,18 +24,22 @@
     view.scrollLeft = 0;
     view.scrollTop = 0;
   }
+  /* Левый край карты этой ширины в панели: карта уже панели стоит по центру (вписанная — всегда, приближенная —
+     стилями), шире — начинается от поля панели. */
+  function left(w) {
+    return Math.max(MARGIN / 2, (view.clientWidth - w) / 2);
+  }
   /* Новая ширина карты; точка листа под точкой панели (cx, cy) остаётся на месте. Пределы — от «вся карта» до двух
-     натуральных. Приближенная карта начинается от поля панели, вписанная стоит по центру панели. */
+     натуральных. */
   function zoom(next, cx, cy) {
     if (narrow.matches) return;
     var old = width(), pad = MARGIN / 2;
-    var left = view.classList.contains("zoomed") ? pad : (view.clientWidth - old) / 2;
     next = Math.round(Math.min(2 * W, next));
     if (next <= fitWidth()) { fit(); return; }
-    var dx = view.scrollLeft + cx - left, dy = view.scrollTop + cy - pad;  // от угла листа до точки
+    var dx = view.scrollLeft + cx - left(old), dy = view.scrollTop + cy - pad;  // от угла листа до точки
     view.classList.add("zoomed");
     svg.style.width = next + "px";
-    view.scrollLeft = dx * next / old - (cx - pad);
+    view.scrollLeft = dx * next / old - (cx - left(next));
     view.scrollTop = dy * next / old - (cy - pad);
   }
 
@@ -74,6 +78,8 @@
   document.addEventListener("pointerup", function () {
     drag = null;
     view.classList.remove("dragging");
+    /* Кнопку отпустили вне панели — щелчка в ней не будет: признак снимается сам, сразу после возможного щелчка. */
+    if (moved) setTimeout(function () { moved = false; }, 0);
   });
   view.addEventListener("dragstart", function (e) { e.preventDefault(); });  // ссылку карты не «вытаскивают»
   /* Щелчок сразу после перетаскивания — не переход по ссылке. */
