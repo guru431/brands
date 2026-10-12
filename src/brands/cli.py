@@ -116,6 +116,10 @@ def cmd_check_config(ctx: Ctx, args) -> int:
     print(f"export={s.export_dir}")
     print(f"site={s.site.out_dir} public={s.site.public}")
     print(f"categories={len(s.categories)}")
+    from brands import ocr
+
+    missing = ocr.tools_missing()
+    print("ocr=ok" if not missing else "ocr=нет: " + ", ".join(missing))  # на example.invalid Tesseract не нужен
     try:
         pages = owner_pages.load(s.owner_pages_path)
     except owner_pages.OwnerPagesError as exc:

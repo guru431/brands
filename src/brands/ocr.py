@@ -1,0 +1,84 @@
+"""Текст PDF пояснений ГИР БО: текстовый слой (pypdf), а страницы без него — Tesseract на debian (спецификация
+2026-10-11-brands-stage2b-girbo, 4.1–4.2). Картинки страниц живут только во временном каталоге документа."""
+from __future__ import annotations
+
+import io
+import shutil
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MIN_LAYER = 50       # текстовый слой короче — страница считается сканом
+PAGE_TIMEOUT = 120   # секунд на отрисовку и на распознавание страницы
+
+
+class OcrError(RuntimeError):
+    """Документ не прочитан: PDF не разбирается или страница не распозналась. Текста документа в сообщении нет."""
+
+
+class TooLong(OcrError):
+    """Страниц больше предела: документ не читается (итог too_long, а не сбой)."""
+
+
+def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, **kwargs)
+
+
+def layer_texts(pdf: bytes) -> list[str]:
+    from pypdf import PdfReader
+
+    try:
+        return [page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf)).pages]
+    except Exception as exc:  # pypdf бросает свои PdfReadError, PdfStreamError, ValueError, KeyError на испорченном файле
+        raise OcrError(f"PDF не читается: {type(exc).__name__}") from exc
+
+
+def _recognize(path: Path, number: int, run) -> str:
+    """Страница number (с 1): pdftoppm → PNG 300 dpi в оттенках серого → tesseract rus с автоповоротом (--psm 1:
+    без него повёрнутые сканы «Очаково» давали мусор)."""
+    stem = path.with_name(f"p{number}")
+    try:
+        run(["pdftoppm", "-r", "300", "-gray", "-png", "-singlefile", "-f", str(number), "-l", str(number),
+             str(path), str(stem)], check=True, capture_output=True, timeout=PAGE_TIMEOUT)
+        done = run(["tesseract", f"{stem}.png", "stdout", "-l", "rus", "--psm", "1"], check=True,
+                   capture_output=True, timeout=PAGE_TIMEOUT)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        raise OcrError(f"страница {number}: {type(exc).__name__}") from exc
+    return done.stdout.decode("utf-8", errors="replace")
+
+
+def page_texts(pdf: bytes, *, max_pages: int, workers: int, run=None) -> tuple[list[str], int]:
+    """Текст каждой страницы по порядку и число распознанных; страниц больше max_pages — TooLong.
+    run — запуск команды (subprocess.run), в тестах подменяется."""
+    run = run or _run
+    texts = layer_texts(pdf)
+    if len(texts) > max_pages:
+        raise TooLong(f"{len(texts)} стр. при пределе {max_pages}")
+    scans = [i for i, text in enumerate(texts) if len(text.strip()) < MIN_LAYER]
+    if scans:
+        with tempfile.TemporaryDirectory(prefix="girbo-") as tmp:
+            path = Path(tmp) / "notes.pdf"
+            path.write_bytes(pdf)
+            pool = ThreadPoolExecutor(max_workers=workers)
+            try:
+                for i, text in zip(scans, pool.map(lambda i: _recognize(path, i + 1, run), scans)):
+                    texts[i] = text
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)  # сбой страницы — остальные не распознаются зря
+    return texts, len(scans)
+
+
+def tools_missing(run=None) -> list[str]:
+    """Чего не хватает для распознавания (строка ocr= в check-config): tesseract, его язык rus, pdftoppm."""
+    run = run or _run
+    missing = [tool for tool in ("tesseract", "pdftoppm") if shutil.which(tool) is None]
+    if "tesseract" not in missing:
+        try:
+            done = run(["tesseract", "--list-langs"], capture_output=True, timeout=30)
+            langs = (done.stdout + done.stderr).decode("utf-8", errors="replace").split()
+        except (OSError, subprocess.TimeoutExpired):
+            langs = []
+        if "rus" not in langs:
+            missing.append("язык rus для tesseract")
+    return missing
