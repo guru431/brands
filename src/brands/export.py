@@ -13,13 +13,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from brands import clock, resolve
+from brands.display import org_display
 from brands.fsutil import replace_dir
 from brands.norm import is_generic, norm_name, translit
 
 INDEX_LEVELS = {"registry", "company_report"}
-# Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days.
-# Сайт собирается только на своей версии.
-CONTRACT = 3
+# Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days;
+# 4 — brands[].shelf, orgs[].display (сайт 3). Сайт собирается только на своей версии.
+CONTRACT = 4
 JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
 ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
@@ -151,6 +152,10 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         c = _change(r)
         history[c["brand"]].append({"date": c["date"], "before": c["before"], "after": c["after"]})
     retailer_of = {f"org:ru:{inn}": key for key, inns in settings.retailer_inns.items() for inn in inns}
+    shelf: dict[str, dict[str, int]] = defaultdict(dict)  # бренд → категория → товаров на полке
+    for brand_id, category_id, n in con.execute(
+            "SELECT brand_id, category_id, COUNT(*) FROM shelf_item GROUP BY 1, 2 ORDER BY 1, 2"):
+        shelf[brand_id][category_id] = n
 
     brands = []
     for row in con.execute("SELECT * FROM brand ORDER BY id"):
@@ -175,6 +180,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "categories": [c[0] for c in con.execute(
                 "SELECT category_id FROM brand_category WHERE brand_id = ? ORDER BY 1", (row["id"],))],
             "retailers": sorted({e.object.split(":", 1)[1] for e in own if e.relation == "sold_in"}),
+            "shelf": shelf.get(row["id"], {}),
             "manufacturers": sorted({e.object for e in own if e.relation == "manufacturer"}),
             "trademarks": [{"ref": e.object, "level": e.level} for e in own if e.relation == "uses_trademark"],
             "tops": top_refs, "chains": chains,
@@ -193,7 +199,9 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             continue
         own = by_subject.get(ref, [])
         orgs.append({
-            "id": ref, "slug": slugs[ref], "name": row["name"], "name_en": row["name_en"], "kind": row["kind"],
+            "id": ref, "slug": slugs[ref], "name": row["name"],
+            "display": org_display(row["name"], ref[4:], settings.display_names),
+            "name_en": row["name_en"], "kind": row["kind"],
             "country": row["country"], "country_raw": row["country_raw"], "inn": row["inn"], "ogrn": row["ogrn"],
             "lei": row["lei"], "status": row["status"], "top": resolve.walk_up(by_subject, ref)[-1],
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),

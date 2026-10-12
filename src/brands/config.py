@@ -77,6 +77,8 @@ class Settings:
     # профили разделов верхнего уровня (по id категории без parent, в порядке [categories]) и общие сокращения этикеток
     profiles: dict[str, Profile]
     label_abbreviations: dict[str, str]
+    # читаемые названия юрлиц для сайта: id без «org:» → название (спецификация сайта 3, раздел 3.2)
+    display_names: Mapping[str, str]
     retailer_inns: dict[str, tuple[str, ...]]
     retailer_names: dict[str, str]
     host_intervals: dict[str, float]
@@ -153,6 +155,13 @@ def _girbo(raw: dict) -> GirboSettings:
     return GirboSettings(**values)
 
 
+def _display_names(raw: dict) -> Mapping[str, str]:
+    for key, value in raw.items():
+        if not (isinstance(value, str) and value.strip()):
+            raise ValueError(f"display_names.{key}: название — непустая строка")
+    return MappingProxyType({str(k): v.strip() for k, v in raw.items()})
+
+
 def load(path: Path | None = None) -> Settings:
     cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -179,6 +188,7 @@ def load(path: Path | None = None) -> Settings:
         categories=categories,
         profiles=_profiles(data.get("profiles", {}), categories),
         label_abbreviations=_abbreviations(data.get("label_abbreviations", {}), "label_abbreviations"),
+        display_names=_display_names(data.get("display_names", {})),
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
         host_intervals={k: float(v) for k, v in data["intervals"].items()},
