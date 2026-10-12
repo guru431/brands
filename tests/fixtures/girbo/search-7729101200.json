@@ -1,0 +1,26 @@
+{
+ "content": [
+  {
+   "id": 7107899,
+   "inn": "<strong>7729101200</strong>",
+   "shortName": "АО МПБК \"ОЧАКОВО\"",
+   "ogrn": "1027739613791",
+   "region": "МОСКВА",
+   "okved2": "11.07.2",
+   "okopf": 12267,
+   "statusCode": "ACTIVE",
+   "bfo": {
+    "period": "2025",
+    "actualBfoDate": "2026-03-30",
+    "hasAz": true,
+    "bfoPeriodTypes": [
+     12
+    ]
+   }
+  }
+ ],
+ "totalPages": 1,
+ "totalElements": 1,
+ "number": 0,
+ "empty": false
+}
