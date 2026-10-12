@@ -9,6 +9,10 @@ from brands.site.data import Data
 
 ROW, GAP, HEIGHT, MAX_LABEL, MAX_WIDTH = 36, 46, 28, 32, 270
 NEAR = 6  # сколько соседних марок той же компании показывает схема на карточке бренда
+# Запас ширины плашки владельца на карте, сверх знака на знак подписи: жирное название — до 9,3 px на знак против
+# оценки 7,6, а ширина текста SVG меняется с масштабом на ±5%. Без запаса конец названия или доля выходит за тёмную
+# плашку и там не виден (замер в Edge на масштабах 0,3–2 — docs/acceptance/2026-10-13-owner-map.md).
+NOTE_SLACK = 10
 
 
 def _holds_highlight(node: dict) -> bool:
@@ -83,14 +87,16 @@ def pill(n: dict) -> str:
 
 def draw(root: dict) -> tuple[str, float, float]:
     """Дерево слева направо: столбец на уровень, строка на лист. Возвращает разметку без <svg>, ширину и высоту;
-    узлам дописываются label, w, x, y."""
+    узлам дописываются label, w, x, y. Узел с ключом note (владелец на карте) шире обычного — NOTE_SLACK."""
     widths: dict[int, int] = defaultdict(int)
     cursor = [0]
 
     def measure(n: dict, depth: int) -> None:
         n["label"], n["w"] = fit(n["name"])
-        if n.get("note"):
-            n["w"] += round(7.6 * (len(n["note"]) + 1))
+        if "note" in n:  # владелец на карте: запас под жирное название и, если доля есть, место под неё
+            n["w"] += len(n["label"]) + NOTE_SLACK
+            if n["note"]:
+                n["w"] += round(7.6 * (len(n["note"]) + 1))
         widths[depth] = max(widths[depth], n["w"])
         for child in n["children"]:
             measure(child, depth + 1)

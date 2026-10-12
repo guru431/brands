@@ -339,7 +339,8 @@ svg.map { display: block; width: 100%; height: auto; max-height: calc(82vh - 24p
 .map-view.dragging { cursor: grabbing; user-select: none; }
 svg.map .hit { fill: transparent; stroke: transparent; }
 svg.map .grp:hover .hit { fill: var(--surface-2); stroke: var(--line-2); }
-svg.map .note { font-weight: 400; opacity: 0.72; }
+/* font-size: общий класс .note (подпись звена цепочки) увеличил бы долю в плашке, а ширина плашки посчитана на 13 px */
+svg.map .note { font-size: inherit; font-weight: 400; opacity: 0.72; }
 svg.map .field { fill: var(--surface-2); stroke: var(--line); }
 svg.map .field-title { font-size: 15px; font-weight: 650; fill: var(--muted); }
 svg.map .n-lost rect { fill: var(--surface); stroke: var(--line-2); }
