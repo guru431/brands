@@ -487,6 +487,7 @@ body.graph-open { overflow: hidden; }
   .tree-list { display: block; }
   /* карта не прячется, как схема группы: натуральный размер (--w ставит ownermap.svg) с прокруткой панели */
   svg.tree.map { display: block; width: var(--w); max-height: none; }
+  .map-tools { display: none; }  /* масштаба на узком экране нет: map.js здесь тоже ничего не меняет */
 }
 @media (max-width: 600px) {
   .wrap, .wide, .card { padding: 0 16px; }

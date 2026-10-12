@@ -7,6 +7,8 @@
   if (!svg || !tools) return;
   var size = svg.getAttribute("viewBox").split(" "), W = Number(size[2]), H = Number(size[3]);
   var STEP = 1.4, MARGIN = 24;  // MARGIN — поля панели: .map-view { padding: 12px }
+  /* Узкий экран: стили показывают карту в натуральном размере с прокруткой панели и прячут кнопки — масштаба нет. */
+  var narrow = window.matchMedia("(max-width: 700px)");
 
   /* «Вся карта»: по ширине панели и по её наибольшей высоте (82% экрана) — как вписывают стили без скрипта. */
   function fitWidth() {
@@ -25,6 +27,7 @@
   /* Новая ширина карты; точка листа под точкой панели (cx, cy) остаётся на месте. Пределы — от «вся карта» до двух
      натуральных. Приближенная карта начинается от поля панели, вписанная стоит по центру панели. */
   function zoom(next, cx, cy) {
+    if (narrow.matches) return;
     var old = width(), pad = MARGIN / 2;
     var left = view.classList.contains("zoomed") ? pad : (view.clientWidth - old) / 2;
     next = Math.round(Math.min(2 * W, next));
@@ -49,7 +52,7 @@
   tools.hidden = false;
 
   view.addEventListener("wheel", function (e) {
-    if (!e.ctrlKey) return;  // обычное колесо прокручивает страницу
+    if (!e.ctrlKey || narrow.matches) return;  // обычное колесо прокручивает страницу
     e.preventDefault();
     var box = view.getBoundingClientRect();
     zoom(width() * Math.exp(-e.deltaY / 300), e.clientX - box.left, e.clientY - box.top);
