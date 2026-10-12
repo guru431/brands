@@ -8,9 +8,9 @@ import sys
 
 from brands import clock, ocr, store
 from brands.db import tx
-from brands.evidence import names_in_full, quote_ref, verify_quote
+from brands.evidence import names_in_full, normalize_text, quote_ref, verify_quote
 from brands.llm import MAX_TEXT, Holder, LlmBadOutput, LlmError, extract_shareholders
-from brands.norm import norm_name, org_query
+from brands.norm import match_key, norm_name, org_query
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER, GirboError, Report, usable
@@ -18,10 +18,15 @@ from brands.sources.girbo import PUBLISHER, GirboError, Report, usable
 # Слова, рядом с которыми в пояснениях пишут о владельцах (спецификация, 4.3).
 KEYWORDS = re.compile(r"акционер|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар"
                       r"|связанн\w*\s+сторон|уставн\w*\s+капитал", re.IGNORECASE)
+# Цитата с такими словами — о тех, кто ведёт реестр акционеров или проверяет отчётность, а не о владельцах.
+NOT_OWNERS = re.compile(r"регистратор|реестродержател|держател\w*\s+реестра|ведени\w*\s+реестра"
+                        r"|реестр[^.]{0,60}\sвед[еу]т|аудитор", re.IGNORECASE)
 WINDOW = 1500
 MAX_FAILURES = 3  # сбоев чтения подряд, после которых юрлицо откладывается на recheck_days
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_TEN_DIGITS = re.compile(r"(?<!\d)\d{10}(?!\d)")
+_INN_WEIGHTS = (2, 4, 10, 3, 5, 9, 4, 6, 8)
 TARGET_END = "end:ao_not_disclosed"
 COUNTS = ("orgs", "documents", "ocr_pages", "truncated", "claims", "rejected", "unresolved", "ultimate_only",
           "not_found", "no_notes", "stale", "too_long", "no_mentions", "no_holders", "bad_output", "unchanged",
@@ -52,12 +57,22 @@ def _has_form(name: str) -> bool:
     return org_query(name) != norm_name(name)
 
 
+def _same_name(a: str, b: str) -> bool:
+    """Одно название, как бы ни была записана ОПФ: «АО "НАРТ ИНВЕСТ"» и «Акционерное общество «Нарт Инвест»»."""
+    return match_key(org_query(a)) == match_key(org_query(b))
+
+
 def accept(holder: Holder, text: str) -> bool:
     """Правила приёма (спецификация, 5.2). Цитата — в полном тексте документа; субъект она называть не обязана:
-    документ найден по ИНН, а компания зовёт себя в нём «Общество». У компании название стоит в цитате целиком
-    (одно общее слово с чужим названием не в счёт) и несёт признак юрлица — российскую ОПФ или иностранную форму:
-    без него это может быть человек, которого LLM назвала компанией («Иванов Б.В.»)."""
+    документ найден по ИНН, а компания зовёт себя в нём «Общество». Цитата говорит о владельцах (слово из KEYWORDS)
+    и не говорит о регистраторе или аудиторе: иначе «Генеральный директор — …» стал бы концом «физлица», а
+    «Аудитор Общества — ООО …» — владельцем. У компании название стоит в цитате целиком (одно общее слово с чужим
+    названием не в счёт) и несёт признак юрлица — российскую ОПФ или иностранную форму: без него это может быть
+    человек, которого LLM назвала компанией («Иванов Б.В.»)."""
     if not verify_quote(holder.quote, text):
+        return False
+    said = normalize_text(holder.quote)
+    if not KEYWORDS.search(said) or NOT_OWNERS.search(said):
         return False
     if holder.object_type != "company":
         return True
@@ -67,8 +82,13 @@ def accept(holder: Holder, text: str) -> bool:
 
 
 def quoted_inn(holder: Holder) -> str | None:
-    """ИНН из ответа LLM — только если он есть в цитате: иначе модель могла его придумать."""
-    return holder.object_inn if holder.object_inn and holder.object_inn in re.findall(r"\d+", holder.quote) else None
+    """ИНН из ответа LLM — только если ему можно верить: он есть в цитате (иначе модель могла его придумать), других
+    10-значных чисел в ней нет (иначе это может быть ИНН регистратора из соседнего предложения) и контрольная цифра
+    верна (ошибка распознавания в одной цифре дала бы несуществующее юрлицо)."""
+    inn = holder.object_inn
+    if not inn or set(_TEN_DIGITS.findall(holder.quote)) != {inn}:
+        return None
+    return inn if sum(w * int(d) for w, d in zip(_INN_WEIGHTS, inn)) % 11 % 10 == int(inn[9]) else None
 
 
 def quoted_share(holder: Holder) -> float | None:
@@ -82,11 +102,14 @@ def _target(con: sqlite3.Connection, holder: Holder, resolve_ru) -> str | None:
     Сбой ЕГРЮЛ (EgrulError, капча — EgrulLimit) идёт выше: это не «юрлицо не нашлось»."""
     if _russian(holder):
         inn = quoted_inn(holder)
-        if inn:
-            org_id = store.ru_org_id(inn)
-            if con.execute("SELECT 1 FROM org WHERE id = ?", (org_id,)).fetchone() is None:  # имя из ЕГРЮЛ не трогаем
-                store.upsert_org(con, store.Org(id=org_id, name=holder.object_name, kind="ru", country="RU", inn=inn))
-            return org_id
+        known = con.execute("SELECT name FROM org WHERE id = ?", (f"ru:{inn}",)).fetchone() if inn else None
+        if inn and known is None:
+            # название — ИНН, как в owners.apply_card: текст из ответа LLM в org.name не идёт, настоящее название
+            # принесёт выписка (ночной шаг owners)
+            return store.upsert_org(con, store.Org(id=store.ru_org_id(inn), name=inn, kind="ru", country="RU", inn=inn))
+        if inn and (known["name"] == inn or _same_name(known["name"], holder.object_name)):
+            return f"ru:{inn}"
+        # ИНН нет — или под ним в базе юрлицо с другим названием: тогда ИНН в цитате не акционера. Ищем по названию
         try:
             return resolve_ru(holder.object_name) if resolve_ru else None
         except store.StoreError:  # кандидат с испорченным ИНН — связи нет
@@ -193,6 +216,20 @@ def _failed(con: sqlite3.Connection, org: sqlite3.Row, exc: Exception, counts: d
             (org["id"], clock.now_iso() if gave_up else None, "failed" if gave_up else None, failures, detail))
 
 
+def _retire(con: sqlite3.Connection, org_id: str, report: Report) -> None:
+    """Свежие пояснения приняты, но звеньев не дали (акционер не нашёлся в ЕГРЮЛ, назван только конечный
+    владелец-компания): они называют других, и звенья из прежних пояснений больше не публикуются — АО возвращается
+    к концу из реестра. Отметка — строка claim_check «опровергнуто», как при перепроверке по жалобе. Документ без
+    принятых записей (rejected, no_holders) прежний снимок не трогает (спецификация, 6.1)."""
+    former = con.execute(
+        "SELECT c.id FROM claim c JOIN source s ON s.id = c.source_id WHERE c.subject = ? AND s.publisher = ? "
+        "AND s.url != ?", (store.ref("org", org_id), PUBLISHER, report.notes_url)).fetchall()
+    detail = f"пояснения ГИР БО за {report.period} год называют других владельцев"
+    with tx(con):
+        con.executemany("INSERT INTO claim_check(claim_id, checked_at, result, detail) VALUES (?, ?, 'refuted', ?)",
+                        [(row["id"], clock.now_iso(), detail) for row in former])
+
+
 def read_text(girbo, url: str, settings) -> tuple[str, bytes, int]:
     """Полный текст пояснений (слой + распознавание), байты PDF (для sha256 источника) и число распознанных страниц.
     На диск — только картинки во временном каталоге ocr."""
@@ -254,6 +291,8 @@ def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -
                                          content=pdf, published_at=report.period_end)
             written = write(con, org["id"], accepted, source_id, resolve_ru, counts)
     counts["claims"] += written
+    if accepted and not written:
+        _retire(con, org["id"], report)
     _mark(con, org["id"], report, "claims" if written else "unwritten" if accepted else "rejected")
 
 

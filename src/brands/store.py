@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brands import clock
+from brands.fsutil import write_atomic
 from brands.norm import latin_lookalikes, match_key, slugify
 from brands.persons import is_person_inn
 
@@ -207,7 +208,7 @@ def save_copy(cache_dir: Path, content: bytes) -> Path:
     path = cache_dir / "copies" / sha[:2] / f"{sha}.bin"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        write_atomic(path, content)  # оборванный файл под именем-хешем уже не перезаписался бы
     return path
 
 

@@ -61,16 +61,18 @@ def search_queries(raw: str, profiles: Sequence[Profile], common: Mapping[str, s
     return [q for q in dict.fromkeys((query, *expanded)) if len(q) >= MIN_QUERY]
 
 
-def name_profiles(con: sqlite3.Connection, settings, name_norm: str) -> list[Profile]:
-    """Профили разделов, где на полке есть карточки этого производителя, в порядке settings.profiles. Категория, которой
-    уже нет в конфиге, не учитывается; карточек нет — все профили."""
+def name_profiles(con: sqlite3.Connection, settings, name_norm: str) -> tuple[list[Profile], bool]:
+    """Профили разделов, где на полке есть карточки этого производителя, в порядке settings.profiles, и признак, что
+    такие карточки есть. Категория, которой уже нет в конфиге, не учитывается; карточек нет — все профили (для
+    подсказки LLM и раскрытия сокращений) и False: раздел названия неизвестен."""
     tops = set()
     for (category_id,) in con.execute("SELECT DISTINCT category_id FROM shelf_item WHERE manufacturer_norm = ?",
                                       (name_norm,)):
         category = settings.categories.get(category_id)
         if category is not None:
             tops.add(category.parent or category.id)
-    return [p for key, p in settings.profiles.items() if key in tops] or list(settings.profiles.values())
+    own = [p for key, p in settings.profiles.items() if key in tops]
+    return (own, True) if own else (list(settings.profiles.values()), False)
 
 
 def _words(name: str) -> frozenset[str]:
@@ -99,9 +101,11 @@ def _describe(c: OrgCandidate) -> str:
 
 
 def resolve_name(egrul, llm, raw: str, min_conf: float, retailer_inns: Collection[str], profiles: Sequence[Profile],
-                 common: Mapping[str, str]) -> tuple[OrgCandidate | None, float, str, bool]:
+                 common: Mapping[str, str], *, on_shelf: bool = True) -> tuple[OrgCandidate | None, float, str, bool]:
     """profiles — разделы полки этого названия (name_profiles): точное совпадение без LLM принимается, если ОКВЭД
-    начинается с префикса любого из них; подсказка LLM — их подсказки, по строке на раздел.
+    начинается с префикса любого из них; подсказка LLM — их подсказки, по строке на раздел. on_shelf=False — карточек
+    полки у названия нет и profiles — все разделы сразу: их ОКВЭД вместе ничего не отсекают, точное совпадение
+    (кроме самой сети) без LLM не принимается.
     Последнее в ответе — нашлись ли в ЕГРЮЛ действующие юрлица с точно таким названием: тогда название российское,
     даже если выбрать из них не удалось («Ascania» — десятки ООО «АСКАНИЯ»), и в GLEIF его не ищут."""
     plausible = tuple(prefix for p in profiles for prefix in p.okved)
@@ -129,7 +133,7 @@ def resolve_name(egrul, llm, raw: str, min_conf: float, retailer_inns: Collectio
         card, _ = egrul.company(found.inn)
         found = pool[found.inn] = dataclasses.replace(found, okved=card.okved)
         checked.add(found.inn)
-        if found.okved is None or found.okved.startswith(plausible):
+        if on_shelf and (found.okved is None or found.okved.startswith(plausible)):
             return found, 1.0, "parser", True
         # название совпало, а деятельность чужая («Айсберг» — прокат техники): следующий запрос, затем LLM с ОКВЭД
     if not pool or llm is None:
@@ -229,7 +233,7 @@ def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, 
         "OR (status = 'unresolved' AND resolved_at < ?) ORDER BY name_norm", (clock.days_ago_iso(RETRY_DAYS),),
     ).fetchall()
     for row in pending:
-        profiles = name_profiles(con, settings, row["name_norm"])
+        profiles, on_shelf = name_profiles(con, settings, row["name_norm"])
         if not search_queries(row["raw_name"], profiles, settings.label_abbreviations):
             with tx(con):
                 _mark(con, row["name_norm"], None, "unresolved", None, None)
@@ -239,7 +243,7 @@ def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, 
         try:
             candidate, confidence, method, namesakes = resolve_name(
                 egrul, llm, row["raw_name"], settings.llm_min_confidence, retailer_inns, profiles,
-                settings.label_abbreviations)
+                settings.label_abbreviations, on_shelf=on_shelf)
             if candidate is None and not namesakes and gleif is not None and has_latin(row["raw_name"]):
                 record, foreign_conf = resolve_foreign(gleif, llm, row["raw_name"], shelf_brands(con, row["name_norm"]),
                                                        settings.llm_min_confidence, profiles)
