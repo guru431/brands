@@ -1,6 +1,6 @@
 /* Сканер штрихкода «Кто владеет» (/scan/): согласие → камера или ручной ввод → запрос к Open Food Facts из браузера
    посетителя → сверка марки с /scan/brands.json (чистые функции — scan-core.js). До согласия страница к чужим
-   серверам не обращается. Без innerHTML. */
+   серверам не обращается. Счётчик — отметка своему сайту (/scan/hit.txt) без штрихкода. Без innerHTML. */
 (function () {
   "use strict";
   var box = document.querySelector("[data-scan]");
@@ -33,6 +33,14 @@
   function say() {
     result.textContent = "";
     for (var i = 0; i < arguments.length; i++) result.appendChild(arguments[i]);
+  }
+
+  /* Счётчик без слежки: строка в журнале своего веб-сервера — открыт ли сканер и чем кончился поиск. Штрихкода
+     в отметке нет, cookie у сайта нет; сбой отметки сканеру не мешает. */
+  function hit(query) {
+    try {
+      fetch("/scan/hit.txt?" + query, { credentials: "same-origin", cache: "no-store" }).catch(function () {});
+    } catch (e) { /* нет fetch — нет отметки */ }
   }
 
   /* --- ответ --- */
@@ -82,7 +90,7 @@
     });
   }
 
-  function lookup(code) {
+  function lookup(code, via) {
     if (busy) return;
     if (!core.validCode(code)) {
       say(el("p", "Это не похоже на штрихкод товара: нужны все цифры под ним — 8, 12 или 13."));
@@ -94,8 +102,10 @@
     Promise.all([loadIndex(), ask(code)]).then(function (res) {
       seen[code] = core.match(res[0], res[1]);
       show(code, seen[code]);
+      hit("o=" + seen[code].state + "&via=" + via);
     }).catch(function () {
       say(el("p", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз чуть позже."));
+      hit("o=error&via=" + via);
     }).then(function () { busy = false; });
   }
 
@@ -119,7 +129,7 @@
         if (core.validCode(codes[i].rawValue)) {
           stopCamera();
           input.value = codes[i].rawValue;
-          lookup(codes[i].rawValue);
+          lookup(codes[i].rawValue, "camera");
           return;
         }
       }
@@ -140,15 +150,20 @@
       camNote.textContent = "Камера недоступна: разрешите доступ к ней в браузере или введите цифры под штрихкодом.";
     });
   }
+  function noCamera() {
+    camNote.textContent = NO_CAMERA;
+    hit("o=open&cam=no");
+  }
   function findCamera() {
     var media = window.navigator && window.navigator.mediaDevices;
-    if (!window.BarcodeDetector || !media || !media.getUserMedia) { camNote.textContent = NO_CAMERA; return; }
+    if (!window.BarcodeDetector || !media || !media.getUserMedia) { noCamera(); return; }
     window.BarcodeDetector.getSupportedFormats().then(function (supported) {
       var formats = FORMATS.filter(function (f) { return supported.indexOf(f) >= 0; });
-      if (!formats.length) { camNote.textContent = NO_CAMERA; return; }
+      if (!formats.length) { noCamera(); return; }
       detector = new window.BarcodeDetector({ formats: formats });
       camButton.hidden = false;
-    }).catch(function () { camNote.textContent = NO_CAMERA; });
+      hit("o=open&cam=yes");
+    }).catch(noCamera);
   }
 
   function open() {
@@ -159,7 +174,7 @@
 
   box.querySelector("[data-agree]").addEventListener("click", function () { remember(); open(); });
   camButton.addEventListener("click", startCamera);
-  form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.cleanCode(input.value)); });
+  form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.cleanCode(input.value), "manual"); });
   document.addEventListener("visibilitychange", function () { if (document.hidden && stream) stopCamera(); });
   if (agreed()) open(); else consent.hidden = false;
 })();
