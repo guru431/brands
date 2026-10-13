@@ -31,8 +31,8 @@ def latin_lookalikes(text: str) -> str:
 
 
 def norm_name(s: str) -> str:
-    s = unicodedata.normalize("NFKC", s or "").lower().replace("ё", "е")
-    s = _MARKS_RE.sub("", s)
+    s = _MARKS_RE.sub("", s or "")  # до NFKC: «™» она раскладывает в буквы «TM»
+    s = unicodedata.normalize("NFKC", s).lower().replace("ё", "е")
     s = _QUOTES_RE.sub(" ", s)
     return _SPACES_RE.sub(" ", s).strip()
 

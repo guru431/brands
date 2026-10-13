@@ -384,6 +384,17 @@ svg.map .n-lost text { fill: var(--muted); }
 .report-form .btn { justify-self: start; }
 .trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 
+/* Сканер штрихкода (/scan/, scan.js): камера, ручной ввод, ответ */
+.scan-cam { margin: 0 0 12px; }
+.scan-cam video { display: block; width: 100%; max-height: 60vh; border-radius: 10px; background: #000; object-fit: cover; }
+.scan-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 0; }
+.scan-form label { display: grid; gap: 4px; font-size: 0.9rem; }
+.scan-form input { width: 13em; max-width: 100%; font: inherit; padding: 6px 8px; color: var(--ink);
+  background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; }
+.scan-result:not(:empty) { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.scan-result h2 { margin: 0 0 0.4rem; }
+.scan + .prose { margin-top: 14px; }
+
 /* Кнопки и граф связей (graph.js, card.js) */
 .btn { font: inherit; font-size: 0.9rem; padding: 6px 14px; color: var(--ink); background: var(--surface);
   border: 1px solid var(--line-2); border-radius: 10px; cursor: pointer; }

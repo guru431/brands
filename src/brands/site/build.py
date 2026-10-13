@@ -12,7 +12,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from brands.config import SiteSettings
 from brands.fsutil import replace_dir
-from brands.site import explore, market, pages
+from brands.site import explore, market, pages, scan
 from brands.site.data import Data
 from brands.site.search import search_index
 from brands.site.text import heat_legend, plural, ru_date
@@ -96,6 +96,8 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     w.page("companies.html", pages.companies_page(d, site.base_url))
     owner_map = pages.map_page(d, site.base_url)
     w.page("map.html", owner_map)
+    w.page("scan.html", pages.scan_page(d, site.base_url))
+    w.file("/scan/brands.json", _json(scan.scan_index(d)))
     for brand in d.brands.values():
         w.page("brand.html", pages.brand_page(d, brand, site.base_url))
         w.file(f"/brand/{brand['id']}/graph.json", _json(explore.brand_graph(d, brand)))

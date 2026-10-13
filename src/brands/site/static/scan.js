@@ -1,0 +1,165 @@
+/* Сканер штрихкода «Кто владеет» (/scan/): согласие → камера или ручной ввод → запрос к Open Food Facts из браузера
+   посетителя → сверка марки с /scan/brands.json (чистые функции — scan-core.js). До согласия страница к чужим
+   серверам не обращается. Без innerHTML. */
+(function () {
+  "use strict";
+  var box = document.querySelector("[data-scan]");
+  var core = window.ScanCore;
+  if (!box || !core) return;
+  var consent = box.querySelector("[data-consent]"), tool = box.querySelector("[data-tool]");
+  var form = box.querySelector("form"), input = form.querySelector("input");
+  var result = box.querySelector("[data-result]");
+  var camBox = box.querySelector("[data-cam]"), video = camBox.querySelector("video");
+  var camButton = box.querySelector("[data-camera]"), camNote = box.querySelector("[data-cam-note]");
+  var FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
+  var NO_CAMERA = "Камера в этом браузере штрихкоды не распознаёт — введите цифры под штрихкодом.";
+  var BY_NAME = " Бренд можно найти и по названию — поиск вверху страницы.";
+  var index = null, seen = {}, busy = false, detector = null, stream = null, timer = null;
+
+  function agreed() { try { return window.localStorage.getItem("scan-consent") === "1"; } catch (e) { return false; } }
+  function remember() { try { window.localStorage.setItem("scan-consent", "1"); } catch (e) { /* приватный режим */ } }
+
+  function el(tag, text, cls) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.appendChild(document.createTextNode(text));
+    return e;
+  }
+  function link(text, href, cls) {
+    var a = el("a", text, cls);
+    a.setAttribute("href", href);
+    return a;
+  }
+  function say() {
+    result.textContent = "";
+    for (var i = 0; i < arguments.length; i++) result.appendChild(arguments[i]);
+  }
+
+  /* --- ответ --- */
+
+  function show(code, r) {
+    if (r.state === "found") {
+      var owners = el("p", r.entry.o.length ? "Владелец: " : "Владелец пока не установлен.");
+      r.entry.o.forEach(function (o, i) {
+        if (i) owners.appendChild(document.createTextNode(", "));
+        owners.appendChild(o[1] ? link(o[0], o[1]) : document.createTextNode(o[0]));
+      });
+      var more = el("p");
+      more.appendChild(link("Вся цепочка владения", r.entry.u, "btn"));
+      var niches = r.entry.c.length ? " — " + r.entry.c.join("; ").toLowerCase() : "";
+      say(el("h2", "«" + r.entry.n + "»"), owners, more,
+          el("p", "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "». " +
+             "На нашем сайте «" + r.entry.n + "»" + niches + ". Марки с одинаковым названием бывают у разных " +
+             "компаний: если товар другого рода, владелец может быть другим.", "muted small"));
+    } else if (r.state === "unknown_brand") {
+      say(el("p", "Марки «" + r.brand + "» у нас пока нет." + BY_NAME),
+          el("p", "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "».",
+             "muted small"));
+    } else if (r.state === "no_brand") {
+      say(el("p", "Open Food Facts знает этот товар" + (r.product ? " («" + r.product + "»)" : "") +
+             ", но марка у него не указана." + BY_NAME));
+    } else {
+      say(el("p", "Open Food Facts не знает штрихкод " + code + "." + BY_NAME));
+    }
+  }
+
+  /* --- запросы: индекс сайта — один раз, Open Food Facts — по коду, без cookie и без адреса страницы --- */
+
+  function loadIndex() {
+    if (!index) {
+      index = fetch("/scan/brands.json", { credentials: "same-origin" }).then(function (r) {
+        if (!r.ok) throw new Error("brands.json: HTTP " + r.status);
+        return r.json();
+      });
+      index.catch(function () { index = null; });  // сбой не запоминается: следующий код загрузит индекс заново
+    }
+    return index;
+  }
+  function ask(code) {
+    return fetch(core.productUrl(code), { credentials: "omit", referrerPolicy: "no-referrer" }).then(function (r) {
+      if (r.status !== 200 && r.status !== 404) throw new Error("Open Food Facts: HTTP " + r.status);  // 404 — код неизвестен
+      return r.json();
+    });
+  }
+
+  function lookup(code) {
+    if (busy) return;
+    if (!core.validCode(code)) {
+      say(el("p", "Это не похоже на штрихкод товара: нужны все цифры под ним — 8, 12 или 13."));
+      return;
+    }
+    if (seen[code]) { show(code, seen[code]); return; }
+    busy = true;
+    say(el("p", "Ищем " + code + " в Open Food Facts…", "muted"));
+    Promise.all([loadIndex(), ask(code)]).then(function (res) {
+      seen[code] = core.match(res[0], res[1]);
+      show(code, seen[code]);
+    }).catch(function () {
+      say(el("p", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз чуть позже."));
+    }).then(function () { busy = false; });
+  }
+
+  /* --- камера: только там, где браузер сам распознаёт штрихкоды (BarcodeDetector) --- */
+
+  function stopCamera() {
+    if (timer) { window.clearTimeout(timer); timer = null; }
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    video.srcObject = null;
+    camBox.hidden = true;
+    camButton.hidden = false;
+    camButton.disabled = false;
+  }
+  function watch() { timer = window.setTimeout(frame, 250); }
+  function frame() {
+    timer = null;
+    if (!stream) return;
+    detector.detect(video).then(function (codes) {
+      if (!stream) return;
+      for (var i = 0; i < codes.length; i++) {
+        if (core.validCode(codes[i].rawValue)) {
+          stopCamera();
+          input.value = codes[i].rawValue;
+          lookup(codes[i].rawValue);
+          return;
+        }
+      }
+      watch();
+    }).catch(function () { if (stream) watch(); });
+  }
+  function startCamera() {
+    camButton.disabled = true;
+    camNote.textContent = "";
+    window.navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then(function (s) {
+      stream = s;
+      video.srcObject = s;
+      camBox.hidden = false;
+      camButton.hidden = true;
+      return video.play();
+    }).then(watch).catch(function () {
+      stopCamera();
+      camNote.textContent = "Камера недоступна: разрешите доступ к ней в браузере или введите цифры под штрихкодом.";
+    });
+  }
+  function findCamera() {
+    var media = window.navigator && window.navigator.mediaDevices;
+    if (!window.BarcodeDetector || !media || !media.getUserMedia) { camNote.textContent = NO_CAMERA; return; }
+    window.BarcodeDetector.getSupportedFormats().then(function (supported) {
+      var formats = FORMATS.filter(function (f) { return supported.indexOf(f) >= 0; });
+      if (!formats.length) { camNote.textContent = NO_CAMERA; return; }
+      detector = new window.BarcodeDetector({ formats: formats });
+      camButton.hidden = false;
+    }).catch(function () { camNote.textContent = NO_CAMERA; });
+  }
+
+  function open() {
+    consent.hidden = true;
+    tool.hidden = false;
+    findCamera();
+  }
+
+  box.querySelector("[data-agree]").addEventListener("click", function () { remember(); open(); });
+  camButton.addEventListener("click", startCamera);
+  form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.cleanCode(input.value)); });
+  document.addEventListener("visibilitychange", function () { if (document.hidden && stream) stopCamera(); });
+  if (agreed()) open(); else consent.hidden = false;
+})();

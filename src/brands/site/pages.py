@@ -551,6 +551,13 @@ def companies_page(d: Data, base: str) -> dict:
             "jsonld": [], "indexable": True, "lastmod": d.built}
 
 
+def scan_page(d: Data, base: str) -> dict:
+    """Сканер штрихкода: статическая оболочка — марку по коду спрашивает static/scan.js из браузера посетителя."""
+    return {"path": "/scan/", "title": "Сканер штрихкода",
+            "description": "Наведите камеру на штрихкод товара и узнайте, кому принадлежит бренд.",
+            "brands_label": text.plural(len(d.brands), BRANDS), "jsonld": [], "indexable": True, "lastmod": d.built}
+
+
 def map_page(d: Data, base: str) -> dict:
     """Карта владельцев: все группы деревьями на одном листе, бренды без владельца — отдельным полем."""
     sheet = ownermap.sheet(d)

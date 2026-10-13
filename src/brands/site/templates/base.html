@@ -31,6 +31,7 @@
     <nav class="nav" aria-label="Разделы">
       <a href="/companies/"{% if here == "/companies/" or here.startswith("/group/") %} aria-current="page"{% endif %}>Компании</a>
       <a href="/map/"{% if here == "/map/" %} aria-current="page"{% endif %}>Карта</a>
+      <a href="/scan/"{% if here == "/scan/" %} aria-current="page"{% endif %}>Сканер</a>
       {% if has_shelf %}
       <a href="/#niches"{% if here.startswith("/category/") %} aria-current="page"{% endif %}>Ниши</a>
       <a href="/#matrix">Кто где преобладает</a>
