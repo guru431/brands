@@ -23,6 +23,7 @@ USER_AGENT = "ktovladeet-bot/0.1 (+https://ktovladeet.ru/about/)"
 ROBOTS_AGENT = "ktovladeet-bot"
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 BACKOFF = (0.0, 5.0, 20.0)
+MAX_REDIRECTS = 10  # перенаправлений подряд у одного запроса
 # Промежуточный сертификат, которого rospatent.gov.ru не отдаёт в цепочке. В git его нет (сторож ночного
 # пуша блокирует *.pem): качается с адреса AIA и сверяется с отпечатком, копия — в кеше.
 EXTRA_CA_URL = "http://secure.globalsign.com/cacert/gsgccr3dvtlsca2020.crt"
@@ -128,9 +129,7 @@ class Http:
             cached = self._cache_read(full, max_age_days)
             if cached:
                 return replace(cached, content=keep(cached.content)) if keep else cached
-        if robots and not self._allowed(full):
-            raise RobotsDenied(f"robots.txt запрещает {full}")
-        resp = self._request("GET", full, headers=headers)
+        resp = self._follow(full, headers) if robots else self._request("GET", full, headers=headers)
         fetched = Fetched(full, resp.status_code, keep(resp.content) if keep else resp.content,
                           resp.headers.get("content-type", ""), clock.now_iso(), False)
         if max_age_days is not None and resp.status_code == 200:
@@ -149,17 +148,39 @@ class Http:
                        False)
 
     def download(self, url: str, dest: Path) -> Path:
+        """Файл на диск. robots.txt спрашивается у адреса и у каждого адреса, куда ведёт перенаправление."""
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".part")
-        self._wait(urlsplit(url).hostname or "")
-        with self._client.stream("GET", url, timeout=600) as resp:
-            if resp.status_code != 200:
-                raise FetchError(f"{url}: HTTP {resp.status_code}")
-            with tmp.open("wb") as fh:
-                for chunk in resp.iter_bytes(1 << 20):
-                    fh.write(chunk)
-        tmp.replace(dest)
-        return dest
+        for _ in range(MAX_REDIRECTS + 1):
+            if not self._allowed(url):
+                raise RobotsDenied(f"robots.txt запрещает {url}")
+            self._wait(urlsplit(url).hostname or "")
+            with self._client.stream("GET", url, timeout=600, follow_redirects=False) as resp:
+                if resp.next_request is not None:
+                    url = str(resp.next_request.url)
+                    continue
+                if resp.status_code != 200:
+                    raise FetchError(f"{url}: HTTP {resp.status_code}")
+                with tmp.open("wb") as fh:
+                    for chunk in resp.iter_bytes(1 << 20):
+                        fh.write(chunk)
+            tmp.replace(dest)
+            return dest
+        raise FetchError(f"{url}: больше {MAX_REDIRECTS} перенаправлений подряд")
+
+    def _follow(self, url: str, headers: dict | None) -> httpx.Response:
+        """GET с robots.txt на каждом шаге: адрес, куда ведёт перенаправление (другой хост или закрытый раздел того
+        же), спрашивается у robots.txt так же, как исходный; пауза — по хосту каждого шага. Как у httpx, свои Cookie
+        и Authorization по перенаправлению не уходят."""
+        for _ in range(MAX_REDIRECTS + 1):
+            if not self._allowed(url):
+                raise RobotsDenied(f"robots.txt запрещает {url}")
+            resp = self._request("GET", url, headers=headers, follow_redirects=False)
+            if resp.next_request is None:
+                return resp
+            url = str(resp.next_request.url)
+            headers = {k: v for k, v in (headers or {}).items() if k.lower() not in ("cookie", "authorization")}
+        raise FetchError(f"{url}: больше {MAX_REDIRECTS} перенаправлений подряд")
 
     def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
         host = urlsplit(url).hostname or ""
