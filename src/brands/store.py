@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -159,26 +160,70 @@ def find_org_by_name(con: sqlite3.Connection, name: str, country: str | None) ->
     return None
 
 
+def _new_brand(con: sqlite3.Connection, name: str, key: str, category_id: str, created_at: str) -> str:
+    base = slugify(name)
+    brand_id = base
+    if con.execute("SELECT 1 FROM brand WHERE id = ?", (brand_id,)).fetchone():
+        base = brand_id = f"{base}-{category_id}"
+    n = 2
+    while con.execute("SELECT 1 FROM brand WHERE id = ?", (brand_id,)).fetchone():
+        brand_id, n = f"{base}-{n}", n + 1
+    con.execute("INSERT INTO brand(id, name, norm, created_at) VALUES (?, ?, ?, ?)",
+                (brand_id, name.strip(), key, created_at))
+    con.execute("INSERT INTO brand_alias(alias_norm, brand_id) VALUES (?, ?)", (key, brand_id))
+    return brand_id
+
+
 def upsert_brand(con: sqlite3.Connection, name: str, category_id: str) -> str:
     key = match_key(name)
     if not key:
         raise StoreError(f"пустое название бренда: {name!r}")
     row = con.execute("SELECT brand_id FROM brand_alias WHERE alias_norm = ?", (key,)).fetchone()
-    if row:
-        brand_id = row["brand_id"]
-    else:
-        base = slugify(name)
-        brand_id = base
-        if con.execute("SELECT 1 FROM brand WHERE id = ?", (brand_id,)).fetchone():
-            base = brand_id = f"{base}-{category_id}"
-        n = 2
-        while con.execute("SELECT 1 FROM brand WHERE id = ?", (brand_id,)).fetchone():
-            brand_id, n = f"{base}-{n}", n + 1
-        con.execute("INSERT INTO brand(id, name, norm, created_at) VALUES (?, ?, ?, ?)",
-                    (brand_id, name.strip(), key, clock.now_iso()))
-        con.execute("INSERT INTO brand_alias(alias_norm, brand_id) VALUES (?, ?)", (key, brand_id))
+    brand_id = row["brand_id"] if row else _new_brand(con, name, key, category_id, clock.now_iso())
     con.execute("INSERT OR IGNORE INTO brand_category(brand_id, category_id) VALUES (?, ?)", (brand_id, category_id))
     return brand_id
+
+
+def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
+    """Всё, что записано о бренде old, переходит к бренду new; old удаляется."""
+    con.execute("UPDATE shelf_item SET brand_id = ? WHERE brand_id = ?", (new, old))
+    con.execute("INSERT OR IGNORE INTO brand_category(brand_id, category_id) "
+                "SELECT ?, category_id FROM brand_category WHERE brand_id = ?", (new, old))
+    con.execute("DELETE FROM brand_category WHERE brand_id = ?", (old,))
+    con.execute("UPDATE OR IGNORE claim SET subject = ? WHERE subject = ?", (ref("brand", new), ref("brand", old)))
+    # осталось то, что у new уже есть: то же утверждение того же источника — оно и его перепроверки лишние
+    con.execute("DELETE FROM claim_check WHERE claim_id IN (SELECT id FROM claim WHERE subject = ?)",
+                (ref("brand", old),))
+    con.execute("DELETE FROM claim WHERE subject = ?", (ref("brand", old),))
+    con.execute("UPDATE brand_alias SET brand_id = ? WHERE brand_id = ?", (new, old))
+    con.execute("DELETE FROM brand WHERE id = ?", (old,))
+
+
+def merge_brand_variants(con: sqlite3.Connection, variants: Mapping[str, str]) -> list[str]:
+    """Варианты написания одной марки ([brand_variants] конфига: ключ сравнения варианта → название бренда). Бренд,
+    заведённый под вариантом, сливается с брендом: товары полки, ниши и утверждения переходят к нему, ключ варианта
+    становится его вторым alias. Бренда с верным написанием ещё нет — он заводится. Прежние сборки и журнал
+    изменений не переписываются. Возвращает id слитых брендов (их больше нет)."""
+    def brand_of(key: str) -> str | None:
+        row = con.execute("SELECT brand_id FROM brand_alias WHERE alias_norm = ?", (key,)).fetchone()
+        return row["brand_id"] if row else None
+
+    merged = []
+    for variant, name in variants.items():
+        old, brand_id = brand_of(variant), brand_of(match_key(name))
+        if old == brand_id:  # уже слиты — или ни варианта, ни бренда ещё не видели
+            continue
+        if old is None:  # вариант ещё не встречался: его карточки сразу пойдут бренду
+            con.execute("INSERT INTO brand_alias(alias_norm, brand_id) VALUES (?, ?)", (variant, brand_id))
+            continue
+        if brand_id is None:
+            created, category = con.execute(
+                "SELECT b.created_at, (SELECT MIN(category_id) FROM brand_category WHERE brand_id = b.id) "
+                "FROM brand b WHERE b.id = ?", (old,)).fetchone()
+            brand_id = _new_brand(con, name, match_key(name), category or old, created)
+        _move_brand(con, old, brand_id)
+        merged.append(old)
+    return merged
 
 
 def label_error_brands(con: sqlite3.Connection, label_errors) -> set[tuple[str, str]]:

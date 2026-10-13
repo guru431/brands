@@ -86,9 +86,11 @@ def read_product(con, http, settings, shop: str, path: str, category_id: str, co
         counts["skipped"] += 1
         return
     maker = INDIVIDUAL if is_individual(item.manufacturer) else item.manufacturer
+    # вариант написания марки ([brand_variants]) заводится её брендом; написание карточки остаётся в brand_raw
+    brand = settings.brand_variants.get(match_key(item.brand), item.brand)
     with tx(con):
-        known = con.execute("SELECT 1 FROM brand_alias WHERE alias_norm = ?", (match_key(item.brand),)).fetchone()
-        brand_id = store.upsert_brand(con, item.brand, category_id)
+        known = con.execute("SELECT 1 FROM brand_alias WHERE alias_norm = ?", (match_key(brand),)).fetchone()
+        brand_id = store.upsert_brand(con, brand, category_id)
         counts["brands_new"] += 0 if known else 1
         source_id = store.add_source(con, url=item.url or magnit.BASE + path, kind="retailer", publisher="magnit.ru",
                                      content=fetched.content)

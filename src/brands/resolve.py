@@ -280,6 +280,8 @@ def diff(prev_edges: dict[str, Edge], new_edges: dict[str, Edge], prev_tops: dic
 
 
 def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> BuildResult:
+    with tx(con):  # бренды-дубли из вариантов написания сливаются до сборки
+        merged = {f"brand:{b}" for b in store.merge_brand_variants(con, settings.brand_variants)}
     retailer_refs = frozenset(f"org:ru:{inn}" for inns in settings.retailer_inns.values() for inn in inns)
     inactive = frozenset(r[0] for r in con.execute(
         "SELECT DISTINCT c.object FROM claim c JOIN tm_registry t ON t.reg_no = substr(c.object, 4) "
@@ -293,7 +295,9 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
     if prev_id is not None:
         prev_edges = {e.key: e for e in load_build_edges(con, prev_id)}
         prev_tops = load_build_tops(con, prev_id)
-        changes = diff(prev_edges, new_edges, prev_tops, tops)
+        # слитый дубль не «потерял владельца»: его связи теперь у бренда, в журнал изменений он не идёт
+        changes = [c for c in diff(prev_edges, new_edges, prev_tops, tops)
+                   if c["entity"].split(":", 1)[1].split("|")[0] not in merged]
         common = [b for b, (_, t) in prev_tops.items() if t and b in tops]
         changed = [b for b in common if prev_tops[b][1] != tops[b][1]]
         ratio_top = len(changed) / len(common) if common else 0.0
@@ -304,7 +308,8 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
                 and (ratio_top > settings.breaker_ratio or ratio_removed > settings.breaker_ratio))
     status = "held" if held else "ok"
     stats = {"brands": len(tops), "with_owner": sum(1 for _, t in tops.values() if t), "edges": len(edges),
-             "ratio_top": round(ratio_top, 4), "ratio_removed": round(ratio_removed, 4), "changes": len(changes)}
+             "ratio_top": round(ratio_top, 4), "ratio_removed": round(ratio_removed, 4), "changes": len(changes),
+             "brands_merged": len(merged)}
     with tx(con):
         build_id = con.execute("INSERT INTO build(created_at, status, stats) VALUES (?, ?, ?)",
                                (clock.now_iso(), status, json.dumps(stats))).lastrowid

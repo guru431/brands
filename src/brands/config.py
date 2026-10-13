@@ -73,6 +73,8 @@ class Settings:
     generic_brand_names: frozenset[str]
     # (производитель с этикетки — org_query, бренд — match_key): ошибки карточек, звено «бренд → производитель» не ставится
     label_errors: frozenset[tuple[str, str]]
+    # варианты написания одной марки в каталоге: ключ сравнения варианта (match_key) → название бренда
+    brand_variants: Mapping[str, str]
     categories: dict[str, Category]
     # профили разделов верхнего уровня (по id категории без parent, в порядке [categories]) и общие сокращения этикеток
     profiles: dict[str, Profile]
@@ -164,6 +166,21 @@ def _display_names(raw: dict) -> Mapping[str, str]:
     return MappingProxyType({str(k): v.strip() for k, v in raw.items()})
 
 
+def _brand_variants(raw: dict) -> Mapping[str, str]:
+    """[brand_variants]: «вариант» = «бренд» → ключ сравнения варианта → название бренда."""
+    out = {}
+    for variant, brand in raw.items():
+        if not (isinstance(brand, str) and match_key(brand) and match_key(variant)):
+            raise ValueError(f"brand_variants.{variant}: пустое название варианта или бренда")
+        if match_key(variant) == match_key(brand):
+            raise ValueError(f"brand_variants.{variant}: то же написание, что у бренда, — ключи сравнения равны")
+        out[match_key(variant)] = brand.strip()
+    for brand in out.values():
+        if match_key(brand) in out:  # цепочка «вариант варианта» слила бы бренды в зависимости от порядка строк
+            raise ValueError(f"brand_variants: бренд {brand!r} сам записан вариантом")
+    return MappingProxyType(out)
+
+
 def load(path: Path | None = None) -> Settings:
     cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -187,6 +204,7 @@ def load(path: Path | None = None) -> Settings:
         magnit_categories=dict(magnit["categories"]),
         generic_brand_names=frozenset(magnit["generic_brand_names"]),
         label_errors=frozenset((org_query(maker), match_key(brand)) for maker, brand in magnit.get("label_errors", [])),
+        brand_variants=_brand_variants(data.get("brand_variants", {})),
         categories=categories,
         profiles=_profiles(data.get("profiles", {}), categories),
         label_abbreviations=_abbreviations(data.get("label_abbreviations", {}), "label_abbreviations"),
