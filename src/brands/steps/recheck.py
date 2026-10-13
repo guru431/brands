@@ -92,7 +92,7 @@ def _retailer(con, claim, ctx):
 
 
 def _owner_page(con, claim, ctx) -> owner_pages.OwnerPage | None:
-    """Запись owner-pages.toml этого юрлица с адресом источника: из неё pdf_pages и own_site."""
+    """Запись owner-pages.toml этого юрлица с адресом источника: из неё pdf_pages, text_from и own_site."""
     key = (claim["subject"][4:], _source(con, claim)["url"])
     return next((p for p in owner_pages.load(ctx.settings.owner_pages_path) if (p.org, p.url) == key), None)
 
@@ -100,7 +100,7 @@ def _owner_page(con, claim, ctx) -> owner_pages.OwnerPage | None:
 def _page_text(page: owner_pages.OwnerPage, ctx) -> str | None:
     """Страница-источник заново, напрямую и без кеша; не получена — None (звено не снимается)."""
     try:
-        return gaps.page_text(ctx.http, page.url, page.pdf_pages) or None
+        return gaps.page_text(ctx.http, page.url, page.pdf_pages, page.text_from) or None
     except (gaps.PageError, RobotsDenied):
         return None
 

@@ -1,11 +1,15 @@
-"""Текст страницы для LLM и проверки цитат: HTML без скриптов и стилей, PDF — выбранные страницы (pypdf)."""
+"""Текст страницы для LLM и проверки цитат: HTML без скриптов и стилей, PDF — выбранные страницы (pypdf), годовой
+отчёт из пакета ESEF."""
 from __future__ import annotations
 
 import html.parser
 import io
 import re
+import zipfile
 
 DEFAULT_PDF_PAGES = "1-10"
+# Отчёт в пакете ESEF: у Coca-Cola HBC за 2025 год — 48 МБ после распаковки; больше — не читается.
+MAX_REPORT = 200 << 20
 # не head: в HTML5 </head> необязателен, и без него пропало бы всё тело страницы.
 # Меню, подвал и боковые колонки отброшены: иначе нужный абзац уходит за llm.MAX_TEXT.
 _SKIP = {"script", "style", "noscript", "svg", "template", "title", "nav", "footer", "aside"}
@@ -116,11 +120,30 @@ def pdf_text(content: bytes, pages: str | None = None) -> str:
         raise PageTextError(f"PDF не читается: {exc}") from exc
 
 
+def esef_text(content: bytes) -> str:
+    """Текст годового отчёта из пакета ESEF — zip, каким отчёты эмитентов лежат в хранилищах регуляторов (FCA
+    National Storage Mechanism): отчёт — самый большой .xhtml архива, остальное — файлы таксономии."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            reports = [i for i in z.infolist() if i.filename.lower().endswith((".xhtml", ".html", ".htm"))]
+            if not reports:
+                raise PageTextError("в архиве нет отчёта .xhtml")
+            report = max(reports, key=lambda i: i.file_size)
+            if report.file_size > MAX_REPORT:
+                raise PageTextError(f"отчёт в архиве больше {MAX_REPORT >> 20} МБ")
+            return html_text(z.read(report))
+    except zipfile.BadZipFile as exc:
+        raise PageTextError(f"архив не читается: {exc}") from exc
+
+
 def text_of(content: bytes, content_type: str, *, pdf_pages: str | None = None) -> str:
-    """Текст ответа сервера: PDF (по типу или сигнатуре), HTML, простой текст; другое — PageTextError."""
+    """Текст ответа сервера: PDF (по типу или сигнатуре), пакет ESEF (zip), HTML, простой текст; другое —
+    PageTextError."""
     ctype = content_type.split(";")[0].strip().lower()
     if ctype == "application/pdf" or content.startswith(b"%PDF"):
         return pdf_text(content, pdf_pages)
+    if content.startswith(b"PK\x03\x04"):
+        return esef_text(content)
     if ctype in ("text/html", "application/xhtml+xml"):
         return html_text(content, _charset(content_type))
     if ctype == "text/plain":

@@ -6,8 +6,8 @@ import sqlite3
 
 from brands import clock, pagetext, store
 from brands.db import tx
-from brands.evidence import (mentions_any, names_every_word, names_in_full, quote_ref, registrable_domain,
-                             verify_quote)
+from brands.evidence import (mentions_any, names_every_word, names_in_full, normalize_text, quote_ref,
+                             registrable_domain, verify_quote)
 from brands.http import FetchError, RobotsDenied
 from brands.llm import MAX_TEXT, ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
 from brands.owner_pages import OwnerPage, by_org
@@ -28,7 +28,18 @@ def _challenge(body: bytes) -> str:
     return " — проверка браузера Cloudflare" if any(mark in body[:20000] for mark in _CLOUDFLARE) else ""
 
 
-def page_text(http, url: str, pdf_pages: str | None = None) -> str:
+def _from_line(url: str, text: str, start: str) -> str:
+    """Место в длинном документе: текст с первой строки, где есть start (регистр, кавычки и пробелы не важны), длиной
+    MAX_TEXT — столько видит LLM. Строки нет — документ заменили: ошибка, а не страница без утверждений."""
+    want = normalize_text(start)
+    lines = text.split("\n")
+    first = next((i for i, line in enumerate(lines) if want in normalize_text(line)), None)
+    if first is None:
+        raise PageError(f"{url}: в тексте нет строки text_from {start!r}")
+    return "\n".join(lines[first:])[:MAX_TEXT]
+
+
+def page_text(http, url: str, pdf_pages: str | None = None, text_from: str | None = None) -> str:
     """Текст страницы напрямую, без дискового кеша (на странице могут быть ФИО). robots.txt — RobotsDenied."""
     try:
         fetched = http.get(url)
@@ -39,9 +50,10 @@ def page_text(http, url: str, pdf_pages: str | None = None) -> str:
     if fetched.status != 200:
         raise PageError(f"{url}: HTTP {fetched.status}" + _challenge(fetched.content))
     try:
-        return pagetext.text_of(fetched.content, fetched.content_type, pdf_pages=pdf_pages)
+        text = pagetext.text_of(fetched.content, fetched.content_type, pdf_pages=pdf_pages)
     except pagetext.PageTextError as exc:
         raise PageError(f"{url}: {exc}") from exc
+    return _from_line(url, text, text_from) if text_from else text
 
 
 def gap_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -102,7 +114,7 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
 def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) -> bool:
     """Одна страница юрлица: True — страница прочитана (утверждения записаны или отвергнуты)."""
     try:
-        text = page_text(http, page.url, page.pdf_pages)
+        text = page_text(http, page.url, page.pdf_pages, page.text_from)
     except RobotsDenied:
         counts["blocked"] += 1
         return False

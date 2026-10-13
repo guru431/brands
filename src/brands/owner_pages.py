@@ -11,7 +11,7 @@ from brands.pagetext import PageTextError, page_range
 KINDS = ("company_report", "press")
 # nm: и lei: — зарубежные юрлица без рег. номера (store.foreign_org_id): их создают gaps и GLEIF
 _ORG = re.compile(r"^(ru:\d{10}|(xx|nm):[A-Z]{2}:\S+|lei:[A-Z0-9]{20})$")
-_KEYS = {"org", "url", "kind", "pdf_pages", "note", "own_site"}
+_KEYS = {"org", "url", "kind", "pdf_pages", "note", "own_site", "text_from"}
 
 
 class OwnerPagesError(ValueError):
@@ -28,6 +28,8 @@ class OwnerPage:
     # страница на собственном сайте этого юрлица: «Компания входит в группу …» называет его самим сайтом,
     # цитата не обязана содержать название (решение владельца 2026-10-10)
     own_site: bool = False
+    # место в длинном документе (годовой отчёт): текст берётся с первой строки, где есть эта строка
+    text_from: str | None = None
 
 
 def parse(data: dict) -> list[OwnerPage]:
@@ -61,11 +63,15 @@ def parse(data: dict) -> list[OwnerPage]:
                 page_range(str(pdf_pages))
             except PageTextError as exc:
                 raise OwnerPagesError(f"{where}: {exc}") from exc
+        text_from = item.get("text_from")
+        if text_from is not None and not (isinstance(text_from, str) and text_from.strip()
+                                          and "\n" not in text_from.strip()):
+            raise OwnerPagesError(f"{where}: text_from — непустая строка без переводов строки")
         if (org, url) in seen:
             raise OwnerPagesError(f"{where}: страница {url} для {org} уже есть")
         seen.add((org, url))
         pages.append(OwnerPage(org, url, kind, str(pdf_pages) if pdf_pages is not None else None,
-                               str(item.get("note", "")), own_site))
+                               str(item.get("note", "")), own_site, text_from.strip() if text_from else None))
     return pages
 
 
