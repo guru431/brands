@@ -9,7 +9,7 @@ from brands import clock, notify, ocr, owner_pages, resolve, store
 from brands.db import tx
 from brands.evidence import mentions_any
 from brands.http import FetchError, RobotsDenied
-from brands.llm import LlmError, extract_ownership
+from brands.llm import LlmError
 from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER as GIRBO, GirboError
@@ -92,7 +92,8 @@ def _retailer(con, claim, ctx):
 
 
 def _owner_page(con, claim, ctx) -> owner_pages.OwnerPage | None:
-    """Запись owner-pages.toml этого юрлица с адресом источника: из неё pdf_pages, text_from и own_site."""
+    """Запись owner-pages.toml этого юрлица с адресом источника: из неё pdf_pages, text_from, own_site и
+    subsidiary_of."""
     key = (claim["subject"][4:], _source(con, claim)["url"])
     return next((p for p in owner_pages.load(ctx.settings.owner_pages_path) if (p.org, p.url) == key), None)
 
@@ -119,8 +120,8 @@ def _press(con, claim, ctx):
     named = mentions_any(text, names)
     if not page.own_site and not named:
         return UNAVAILABLE, "на странице нет названия юрлица"
-    try:
-        extracted = extract_ownership(ctx.llm, subject=org["name_en"] or org["name"], text=text)
+    try:  # те же вопросы LLM и правила приёма, что при сборе: владелец из записи файла, повтор при пересказе
+        accepted, _ = gaps.extract(ctx.llm, org, page, text, names)
     except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей со страницы
         return UNAVAILABLE, f"LLM: {type(exc).__name__}"
     target = con.execute("SELECT name, name_en FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
@@ -128,9 +129,7 @@ def _press(con, claim, ctx):
         return UNAVAILABLE, "юрлица-владельца нет в базе"
     # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
     keys = {match_key(org_query(n)) for n in (target or ()) if n}
-    for x in extracted:
-        if not gaps.accept(x, text, names, own_site=page.own_site):
-            continue
+    for x in accepted:
         if claim["relation"] == "chain_end" and claim["object"] == "end:public_company" and x.relation == "listed":
             return CONFIRMED, "страница по-прежнему это подтверждает"
         if claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}":

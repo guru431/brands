@@ -132,7 +132,9 @@ def esef_text(content: bytes) -> str:
             if report.file_size > MAX_REPORT:
                 raise PageTextError(f"отчёт в архиве больше {MAX_REPORT >> 20} МБ")
             return html_text(z.read(report))
-    except zipfile.BadZipFile as exc:
+    except PageTextError:
+        raise
+    except Exception as exc:  # BadZipFile, а на испорченных сжатых данных — zlib.error, EOFError, RuntimeError
         raise PageTextError(f"архив не читается: {exc}") from exc
 
 

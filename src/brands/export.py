@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
-from brands import clock, resolve
+from brands import clock, owner_pages, resolve
 from brands.display import org_display
 from brands.fsutil import replace_dir
 from brands.norm import is_generic, norm_name, translit
@@ -118,7 +118,8 @@ def _step(kind: str, e: resolve.Edge, used: set[int], ref: str | None = None) ->
             "sources": list(e.source_ids), "since": e.valid_from, "checked_at": e.checked_at}
 
 
-def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, used: set[int]) -> dict:
+def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, used: set[int],
+           controlled: frozenset[tuple[str, str]]) -> dict:
     steps = []
     own = by_subject.get(brand_ref, [])
     if start_kind == "trademark":
@@ -131,7 +132,7 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     elif start_kind == "manufacturer":
         maker = next(e for e in own if e.relation == "manufacturer" and e.object == start)
         steps.append(_step("manufacturer", maker, used))
-    path = resolve.walk_up(by_subject, start)
+    path = resolve.walk_up(by_subject, start, controlled)
     for a, b in zip(path, path[1:]):
         edge = next(x for x in by_subject[a] if x.relation == "owner" and x.object == b)
         steps.append(_step("owner", edge, used))
@@ -141,7 +142,7 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     as_of = min(s["checked_at"] for s in steps)[:10] if steps else None
     stale = bool(as_of) and (clock.today() - dt.date.fromisoformat(as_of)).days > settings.stale_days
     return {"start": start_kind, "start_ref": start, "top": top,
-            "joint": resolve.controlling(by_subject, top) is None and len(owners_of_top) >= 2,
+            "joint": resolve.controlling(by_subject, top, controlled) is None and len(owners_of_top) >= 2,
             "steps": steps, "as_of": as_of, "stale": stale}
 
 
@@ -152,6 +153,8 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     for e in edges:
         by_object[e.object].append(e)
     tops = resolve.load_build_tops(con, build_id)
+    # контроль по отчёту группы — тот же расчёт, что при сборке: вершины брендов в top_owner посчитаны с ним
+    controlled = resolve.consolidated(con, edges, owner_pages.load(settings.owner_pages_path))
     used: set[int] = {sid for e in edges for sid in e.source_ids}
     history: dict[str, list[dict]] = defaultdict(list)
     for r in con.execute(CHANGES_SQL + "AND c.entity LIKE 'top:brand:%' ORDER BY c.id", (build_id,)):
@@ -173,7 +176,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             continue  # псевдобренд, созданный до того, как его слова попали в конфиг, не публикуется
         start_kind, top_refs = tops[ref]
         own = by_subject.get(ref, [])
-        chains = [_chain(by_subject, ref, start_kind, s, settings, used)
+        chains = [_chain(by_subject, ref, start_kind, s, settings, used, controlled)
                   for s in resolve.brand_starts(by_subject, ref)[1]]
         levels = {s["level"] for c in chains for s in c["steps"]}
         levels |= {e.level for e in own if e.relation == "manufacturer"}
@@ -214,7 +217,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "display": org_display(row["name"], ref[4:], settings.display_names),
             "name_en": row["name_en"], "kind": row["kind"],
             "country": row["country"], "country_raw": row["country_raw"], "inn": row["inn"], "ogrn": row["ogrn"],
-            "lei": row["lei"], "status": row["status"], "top": resolve.walk_up(by_subject, ref)[-1],
+            "lei": row["lei"], "status": row["status"], "top": resolve.walk_up(by_subject, ref, controlled)[-1],
             "retailer": retailer_of.get(ref),
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
                         "since": e.valid_from} for e in own if e.relation == "owner"],

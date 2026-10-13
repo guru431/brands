@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 
 from brands import clock, pagetext, store
 from brands.db import tx
-from brands.evidence import (mentions_any, names_every_word, names_in_full, normalize_text, quote_ref,
-                             registrable_domain, verify_quote)
+from brands.evidence import (mention_tokens, mentions_any, names_every_word, names_in_full, normalize_text,
+                             quote_ref, registrable_domain, verify_quote)
 from brands.http import FetchError, RobotsDenied
 from brands.llm import MAX_TEXT, ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
 from brands.owner_pages import OwnerPage, by_org
@@ -16,6 +17,7 @@ from brands.sources.egrul import EgrulError, EgrulLimit
 
 GAP_ENDS = ("end:foreign_untraced", "end:ao_not_disclosed", "end:not_researched")
 RECHECK_DAYS = 30
+ATTEMPTS = 3  # вопросов LLM по одной странице, пока ни одно из названных ею утверждений не принято
 # Страница проверки браузера Cloudflare вместо содержимого: сайт не пускает робота.
 _CLOUDFLARE = (b"challenge-platform", b"cf-chl", b"cf_chl_opt")
 
@@ -66,9 +68,24 @@ def gap_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
         "ORDER BY o.gaps_checked_at IS NOT NULL, o.gaps_checked_at, o.id", GAP_ENDS).fetchall()
 
 
-def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_site: bool = False) -> bool:
+def by_group(claim: ExtractedClaim, page: OwnerPage) -> ExtractedClaim:
+    """Страница — список дочерних компаний из отчёта группы (subsidiary_of): строка списка владельца не называет,
+    им записывается группа из файла. Только если и LLM поняла владельцем её же — общее значимое слово в названиях
+    («Coca-Cola HBC Group» и «Coca-Cola HBC AG»); утверждение о другом владельце идёт по обычным правилам."""
+    if not page.subsidiary_of or claim.relation != "owner" or claim.object_type != "company":
+        return claim
+    name, country = page.subsidiary_of
+    if not set(mention_tokens(name)) & set(mention_tokens(claim.object_name)):
+        return claim
+    return replace(claim, object_name=name, object_country=country)
+
+
+def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_site: bool = False,
+           group: str | None = None) -> bool:
     """Правила приёма утверждения LLM (цитата, физлица, признак юрлица); те же — при перепроверке (recheck).
-    own_site — страница на собственном сайте юрлица: его называет сам сайт, цитата может его не называть."""
+    own_site — страница на собственном сайте юрлица: его называет сам сайт, цитата может его не называть.
+    group — группа, чей отчёт перечисляет юрлицо среди дочерних (после by_group): владельца называет сам документ,
+    цитата — строка списка — может его не называть."""
     if claim.object_type == "person":
         return False
     if own_site:
@@ -79,10 +96,27 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
     if claim.relation == "listed":  # биржа материнской компании не переходит к дочке с общим словом в названии
         return names_in_full(claim.quote, subject_names)
     if claim.relation == "owner" and claim.object_type == "company":
+        if group and claim.object_name == group:
+            return True
         if claim.object_country != "RU" and not foreign_holder_is_org(claim.object_name):
             return False  # нет признака юрлица — возможно, человек (спецификация, 3.6)
         return bool(claim.object_name) and names_every_word(claim.quote, claim.object_name)
     return True
+
+
+def extract(llm, org: sqlite3.Row, page: OwnerPage, text: str, names: list[str]) -> tuple[list[ExtractedClaim], int]:
+    """Принятые утверждения страницы и число отвергнутых; так же читает страницу перепроверка (recheck). LLM
+    недетерминирована: одну и ту же строку таблицы она то цитирует дословно, то пересказывает с пропуском, а пересказ
+    проверку цитаты не проходит. Если из названных утверждений не принято ни одно — вопрос повторяется, всего до
+    ATTEMPTS; утверждений нет вовсе — повторять нечего."""
+    group = page.subsidiary_of[0] if page.subsidiary_of else None
+    for _ in range(ATTEMPTS):
+        extracted = [by_group(c, page) for c in
+                     extract_ownership(llm, subject=org["name_en"] or org["name"], text=text)]
+        accepted = [c for c in extracted if accept(c, text, names, own_site=page.own_site, group=group)]
+        if accepted or not extracted:
+            break
+    return accepted, len(extracted) - len(accepted)
 
 
 def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, source_id: int, resolve_ru) -> bool:
@@ -129,14 +163,13 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
         return False
     counts["truncated"] += int(len(text) > MAX_TEXT)  # LLM видит только начало: нужный абзац мог не попасть
     try:
-        extracted = extract_ownership(llm, subject=org["name_en"] or org["name"], text=text)
+        accepted, rejected = extract(llm, org, page, text, names)
     except LlmBadOutput:
         return True
     except LlmError:  # шлюз недоступен — не повод откладывать юрлицо на 30 дней
         counts["errors"] += 1
         return False
-    accepted = [c for c in extracted if accept(c, text, names, own_site=page.own_site)]
-    counts["rejected"] += len(extracted) - len(accepted)
+    counts["rejected"] += rejected
     if accepted:
         try:
             with tx(con):  # копия страницы не сохраняется: в source — адрес и sha256 текста

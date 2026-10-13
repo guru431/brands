@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 
-from brands import clock, store
+from brands import clock, owner_pages, store
 from brands.db import tx
 
 LEVEL_RANK = {"registry": 3, "company_report": 2, "press": 1, "unconfirmed": 0}
@@ -199,11 +199,27 @@ def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset
     return _confirm_trademark_links(_apply_precedence(edges), retailer_refs, confirm_tm)
 
 
-def controlling(by_subject: dict[str, list[Edge]], ref: str) -> str | None:
+def consolidated(con: sqlite3.Connection, edges: list[Edge],
+                 pages: list[owner_pages.OwnerPage]) -> frozenset[tuple[str, str]]:
+    """Звенья «дочернее юрлицо → группа» по спискам дочерних компаний из годовых отчётов групп (записи owner-pages
+    с subsidiary_of): группа включает такое юрлицо в свою отчётность целиком, поэтому звено — контроль и при доле
+    не больше половины (решение владельца 2026-10-13). Считается только звено, опубликованное по самой этой
+    странице; та же доля из другого источника контроля не даёт."""
+    listed = {(f"org:{p.org}", p.url) for p in pages if p.subsidiary_of}
+    if not listed:
+        return frozenset()
+    urls = dict(con.execute("SELECT id, url FROM source WHERE kind = 'company_report'").fetchall())
+    return frozenset((e.subject, e.object) for e in edges if e.relation == "owner"
+                     and any((e.subject, urls.get(sid)) in listed for sid in e.source_ids))
+
+
+def controlling(by_subject: dict[str, list[Edge]], ref: str,
+                controlled: Collection[tuple[str, str]] = ()) -> str | None:
+    """controlled — звенья consolidated(): контроль по отчёту группы, а не по доле."""
     own = by_subject.get(ref, [])
     owners = [e for e in own if e.relation == "owner" and e.level != "unconfirmed"]
     for e in owners:
-        if e.share_exact is not None and e.share_exact > 50:
+        if (e.share_exact is not None and e.share_exact > 50) or (ref, e.object) in controlled:
             return e.object
     if len(owners) == 1 and owners[0].share_exact is None:
         if not any(e.relation == "chain_end" and e.share_exact for e in own):
@@ -211,10 +227,11 @@ def controlling(by_subject: dict[str, list[Edge]], ref: str) -> str | None:
     return None
 
 
-def walk_up(by_subject: dict[str, list[Edge]], start: str) -> list[str]:
+def walk_up(by_subject: dict[str, list[Edge]], start: str,
+            controlled: Collection[tuple[str, str]] = ()) -> list[str]:
     path, seen = [start], {start}
     while len(path) <= MAX_DEPTH:
-        nxt = controlling(by_subject, path[-1])
+        nxt = controlling(by_subject, path[-1], controlled)
         if nxt is None or nxt in seen:
             break
         path.append(nxt)
@@ -234,12 +251,13 @@ def brand_starts(by_subject: dict[str, list[Edge]], brand_ref: str) -> tuple[str
     return "none", []
 
 
-def top_owners(edges: list[Edge]) -> dict[str, tuple[str, list[str]]]:
+def top_owners(edges: list[Edge],
+               controlled: Collection[tuple[str, str]] = ()) -> dict[str, tuple[str, list[str]]]:
     by_subject = index(edges)
     result = {}
     for brand in sorted({e.subject for e in edges if e.subject.startswith("brand:")}):
         kind, starts = brand_starts(by_subject, brand)
-        result[brand] = (kind, sorted({walk_up(by_subject, s)[-1] for s in starts}))
+        result[brand] = (kind, sorted({walk_up(by_subject, s, controlled)[-1] for s in starts}))
     return result
 
 
@@ -288,7 +306,7 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
         "WHERE c.relation = 'uses_trademark' AND t.actual = 0"))
     edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
                         inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors))
-    tops = top_owners(edges)
+    tops = top_owners(edges, consolidated(con, edges, owner_pages.load(settings.owner_pages_path)))
     new_edges = {e.key: e for e in edges}
     changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False
     prev_id = latest_ok_build(con)
