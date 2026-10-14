@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import tempfile
@@ -39,13 +40,14 @@ def layer_texts(pdf: bytes) -> list[str]:
 
 def _recognize(path: Path, number: int, run) -> str:
     """Страница number (с 1): pdftoppm → PNG 300 dpi в оттенках серого → tesseract rus с автоповоротом (--psm 1:
-    без него повёрнутые сканы «Очаково» давали мусор)."""
+    без него повёрнутые сканы «Очаково» давали мусор). Tesseract — в один поток: параллельность задают ocr_workers,
+    а потоки OpenMP в каждом процессе перегружали debian, и страницы не укладывались в PAGE_TIMEOUT."""
     stem = path.with_name(f"p{number}")
     try:
         run(["pdftoppm", "-r", "300", "-gray", "-png", "-singlefile", "-f", str(number), "-l", str(number),
              str(path), str(stem)], check=True, capture_output=True, timeout=PAGE_TIMEOUT)
         done = run(["tesseract", f"{stem}.png", "stdout", "-l", "rus", "--psm", "1"], check=True,
-                   capture_output=True, timeout=PAGE_TIMEOUT)
+                   capture_output=True, timeout=PAGE_TIMEOUT, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
         raise OcrError(f"страница {number}: {type(exc).__name__}") from exc
     finally:
