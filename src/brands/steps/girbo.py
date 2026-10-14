@@ -21,6 +21,13 @@ KEYWORDS = re.compile(r"акционер|участник|основн\w*\s+об
 # Цитата с такими словами — о тех, кто ведёт реестр акционеров или проверяет отчётность, а не о владельцах.
 NOT_OWNERS = re.compile(r"регистратор|реестродержател|держател\w*\s+реестра|ведени\w*\s+реестра"
                         r"|реестр[^.]{0,60}\sвед[еу]т|аудитор", re.IGNORECASE)
+# Шапка таблицы владельцев перед строкой без этих слов («Петров П.П. 254 56,3380»): только слова о владельцах —
+# «связанные стороны» и «уставный капитал» бывают шапкой таблицы дочерних обществ и сумм (решение владельца 2026-10-14).
+HEADER_WORDS = re.compile(r"акционер|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар",
+                          re.IGNORECASE)
+HEADER = 500  # символов нормализованного текста перед цитатой, где ищется шапка
+# Строка о руководстве шапкой таблицы акционеров не оправдывается: «Генеральный директор — …» под ней не физлицо-владелец.
+OFFICERS = re.compile(r"директор|руководител|бухгалтер|председател|правлени|наблюдательн", re.IGNORECASE)
 WINDOW = 1500
 MAX_FAILURES = 3  # сбоев чтения подряд, после которых юрлицо откладывается на recheck_days
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
@@ -64,21 +71,39 @@ def _same_name(a: str, b: str) -> bool:
 
 def accept(holder: Holder, text: str) -> bool:
     """Правила приёма (спецификация, 5.2). Цитата — в полном тексте документа; субъект она называть не обязана:
-    документ найден по ИНН, а компания зовёт себя в нём «Общество». Цитата говорит о владельцах (слово из KEYWORDS)
-    и не говорит о регистраторе или аудиторе: иначе «Генеральный директор — …» стал бы концом «физлица», а
+    документ найден по ИНН, а компания зовёт себя в нём «Общество». Цитата говорит о владельцах (слово из KEYWORDS
+    в ней или в шапке таблицы перед ней — _about_owners) и не говорит о регистраторе или аудиторе: иначе «Генеральный директор — …» стал бы концом «физлица», а
     «Аудитор Общества — ООО …» — владельцем. У компании название стоит в цитате целиком (одно общее слово с чужим
     названием не в счёт) и несёт признак юрлица — российскую ОПФ или иностранную форму: без него это может быть
     человек, которого LLM назвала компанией («Иванов Б.В.»)."""
-    if not verify_quote(holder.quote, text):
-        return False
-    said = normalize_text(holder.quote)
-    if not KEYWORDS.search(said) or NOT_OWNERS.search(said):
+    if not verify_quote(holder.quote, text) or not _about_owners(holder.quote, text):
         return False
     if holder.object_type != "company":
         return True
     if not names_in_full(holder.quote, [holder.object_name]):
         return False
     return _has_form(holder.object_name) if _russian(holder) else foreign_holder_is_org(holder.object_name)
+
+
+def _about_owners(quote: str, text: str) -> bool:
+    """Цитата говорит о владельцах: слово из KEYWORDS в ней самой — или, у строки таблицы, слово из HEADER_WORDS в шапке
+    не дальше HEADER символов перед ней. Регистратор и аудитор запрещены и в цитате, и в этом окне; строка о директоре
+    или правлении без слова о владельцах не принимается."""
+    said = normalize_text(quote)
+    if NOT_OWNERS.search(said):
+        return False
+    if KEYWORDS.search(said):
+        return True
+    if OFFICERS.search(said):
+        return False
+    full = normalize_text(text)
+    at = full.find(said)
+    while at >= 0:
+        window = full[max(0, at - HEADER):at]
+        if HEADER_WORDS.search(window) and not NOT_OWNERS.search(window):
+            return True
+        at = full.find(said, at + 1)
+    return False
 
 
 def quoted_inn(holder: Holder) -> str | None:
