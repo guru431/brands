@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -160,8 +160,9 @@ def find_org_by_name(con: sqlite3.Connection, name: str, country: str | None) ->
     return None
 
 
-def _new_brand(con: sqlite3.Connection, name: str, key: str, category_id: str, created_at: str) -> str:
-    base = slugify(name)
+def _new_brand(con: sqlite3.Connection, name: str, key: str, category_id: str, created_at: str,
+               section: str | None = None) -> str:
+    base = slugify(name) if section is None else f"{slugify(name)}-{section}"
     brand_id = base
     if con.execute("SELECT 1 FROM brand WHERE id = ?", (brand_id,)).fetchone():
         base = brand_id = f"{base}-{category_id}"
@@ -174,12 +175,20 @@ def _new_brand(con: sqlite3.Connection, name: str, key: str, category_id: str, c
     return brand_id
 
 
-def upsert_brand(con: sqlite3.Connection, name: str, category_id: str) -> str:
+def namesake_key(key: str, section: str | None) -> str:
+    """Ключ бренда-тёзки в brand_alias: «ключ@раздел»; match_key даёт только [a-z0-9] — с настоящим ключом не совпадёт."""
+    return f"{key}@{section}" if section else key
+
+
+def upsert_brand(con: sqlite3.Connection, name: str, category_id: str, section: str | None = None) -> str:
+    """section — раздел, где под этим названием другая марка ([brand_namesakes]): бренд ищется и заводится по
+    составному ключу, id — с суффиксом раздела."""
     key = match_key(name)
     if not key:
         raise StoreError(f"пустое название бренда: {name!r}")
+    key = namesake_key(key, section)
     row = con.execute("SELECT brand_id FROM brand_alias WHERE alias_norm = ?", (key,)).fetchone()
-    brand_id = row["brand_id"] if row else _new_brand(con, name, key, category_id, clock.now_iso())
+    brand_id = row["brand_id"] if row else _new_brand(con, name, key, category_id, clock.now_iso(), section)
     con.execute("INSERT OR IGNORE INTO brand_category(brand_id, category_id) VALUES (?, ?)", (brand_id, category_id))
     return brand_id
 
@@ -224,6 +233,51 @@ def merge_brand_variants(con: sqlite3.Connection, variants: Mapping[str, str]) -
         _move_brand(con, old, brand_id)
         merged.append(old)
     return merged
+
+
+def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[str]],
+                    section_of: Callable[[str], str]) -> list[tuple[str, str]]:
+    """Тёзки ([brand_namesakes]: ключ сравнения названия → разделы, где под ним другая марка). Товары прежнего бренда из
+    такого раздела переходят к бренду тёзки (составной ключ namesake_key; нет — заводится с названием и датой
+    прежнего) вместе с утверждениями, чей источник — карточки этих товаров, и нишами; у прежнего уходят ниши раздела,
+    где его товаров больше нет. Утверждения из других источников остаются у прежнего. Возвращает пары (прежний,
+    отделённый); повторный запуск ничего не делает — новые карточки раздела полка сразу отдаёт тёзке."""
+    pairs = []
+    for key, sections in namesakes.items():
+        row = con.execute("SELECT b.id, b.name, b.created_at FROM brand_alias a JOIN brand b ON b.id = a.brand_id "
+                          "WHERE a.alias_norm = ?", (key,)).fetchone()
+        if row is None:
+            continue
+        old = row["id"]
+        items = con.execute("SELECT retailer, sku, category_id, source_id FROM shelf_item WHERE brand_id = ?",
+                            (old,)).fetchall()
+        for section in sorted(sections):
+            moved = [r for r in items if section_of(r["category_id"]) == section]
+            if not moved:
+                continue
+            target = con.execute("SELECT brand_id FROM brand_alias WHERE alias_norm = ?",
+                                 (namesake_key(key, section),)).fetchone()
+            new = target["brand_id"] if target else _new_brand(
+                con, row["name"], namesake_key(key, section), moved[0]["category_id"], row["created_at"], section)
+            con.executemany("UPDATE shelf_item SET brand_id = ? WHERE retailer = ? AND sku = ?",
+                            [(new, r["retailer"], r["sku"]) for r in moved])
+            sources = sorted({r["source_id"] for r in moved})
+            marks = ",".join("?" * len(sources))
+            con.execute(f"UPDATE OR IGNORE claim SET subject = ? WHERE subject = ? AND source_id IN ({marks})",
+                        (ref("brand", new), ref("brand", old), *sources))
+            # осталось то, что у тёзки уже есть: то же утверждение того же источника — оно и его перепроверки лишние
+            con.execute(f"DELETE FROM claim_check WHERE claim_id IN (SELECT id FROM claim WHERE subject = ? "
+                        f"AND source_id IN ({marks}))", (ref("brand", old), *sources))
+            con.execute(f"DELETE FROM claim WHERE subject = ? AND source_id IN ({marks})", (ref("brand", old), *sources))
+            con.executemany("INSERT OR IGNORE INTO brand_category(brand_id, category_id) VALUES (?, ?)",
+                            [(new, c) for c in sorted({r["category_id"] for r in moved})])
+            for (category,) in con.execute("SELECT category_id FROM brand_category WHERE brand_id = ?",
+                                           (old,)).fetchall():
+                if section_of(category) == section and not con.execute(
+                        "SELECT 1 FROM shelf_item WHERE brand_id = ? AND category_id = ?", (old, category)).fetchone():
+                    con.execute("DELETE FROM brand_category WHERE brand_id = ? AND category_id = ?", (old, category))
+            pairs.append((old, new))
+    return pairs
 
 
 def label_error_brands(con: sqlite3.Connection, label_errors) -> set[tuple[str, str]]:
