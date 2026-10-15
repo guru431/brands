@@ -235,6 +235,14 @@ def merge_brand_variants(con: sqlite3.Connection, variants: Mapping[str, str]) -
     return merged
 
 
+def namesake_pairs(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Все отделённые тёзки в базе — пары (прежний, отделённый) по составным ключам brand_alias."""
+    return [(r["old"], r["new"]) for r in con.execute(
+        "SELECT o.brand_id AS old, n.brand_id AS new FROM brand_alias n "
+        "JOIN brand_alias o ON o.alias_norm = substr(n.alias_norm, 1, instr(n.alias_norm, '@') - 1) "
+        "WHERE n.alias_norm LIKE '%@%' ORDER BY n.alias_norm")]
+
+
 def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[str]],
                     section_of: Callable[[str], str]) -> list[tuple[str, str]]:
     """Тёзки ([brand_namesakes]: ключ сравнения названия → разделы, где под ним другая марка). Товары прежнего бренда из

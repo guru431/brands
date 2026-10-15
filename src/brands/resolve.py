@@ -317,6 +317,10 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
     if prev_id is not None:
         prev_edges = {e.key: e for e in load_build_edges(con, prev_id)}
         prev_tops = load_build_tops(con, prev_id)
+        # тёзка, которого нет в прошлой принятой сборке, отделён после неё — так и в сборке, которую остановил
+        # предохранитель, а потом приняли (accept-held): деление уже записано, и split пуст
+        fixed |= {f"brand:{b}" for pair in store.namesake_pairs(con) if f"brand:{pair[1]}" not in prev_tops
+                  for b in pair}
         changes = [c for c in diff(prev_edges, new_edges, prev_tops, tops)
                    if c["entity"].split(":", 1)[1].split("|")[0] not in fixed]
         common = [b for b, (_, t) in prev_tops.items() if t and b in tops and b not in fixed]
