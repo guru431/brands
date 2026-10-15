@@ -239,9 +239,10 @@ def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[s
                     section_of: Callable[[str], str]) -> list[tuple[str, str]]:
     """Тёзки ([brand_namesakes]: ключ сравнения названия → разделы, где под ним другая марка). Товары прежнего бренда из
     такого раздела переходят к бренду тёзки (составной ключ namesake_key; нет — заводится с названием и датой
-    прежнего) вместе с утверждениями, чей источник — карточки этих товаров, и нишами; у прежнего уходят ниши раздела,
-    где его товаров больше нет. Утверждения из других источников остаются у прежнего. Возвращает пары (прежний,
-    отделённый); повторный запуск ничего не делает — новые карточки раздела полка сразу отдаёт тёзке."""
+    прежнего) вместе с утверждениями, чей источник — карточка товара тёзки (любая версия страницы), и нишами; у
+    прежнего уходят ниши раздела, где его товаров больше нет. Утверждения из других источников остаются у прежнего.
+    Возвращает пары (прежний, отделённый) — где что-то изменилось; повторный запуск ничего не делает: новые карточки
+    раздела полка сразу отдаёт тёзке."""
     pairs = []
     for key, sections in namesakes.items():
         row = con.execute("SELECT b.id, b.name, b.created_at FROM brand_alias a JOIN brand b ON b.id = a.brand_id "
@@ -249,34 +250,39 @@ def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[s
         if row is None:
             continue
         old = row["id"]
-        items = con.execute("SELECT retailer, sku, category_id, source_id FROM shelf_item WHERE brand_id = ?",
-                            (old,)).fetchall()
+        items = con.execute("SELECT retailer, sku, category_id FROM shelf_item WHERE brand_id = ?", (old,)).fetchall()
         for section in sorted(sections):
             moved = [r for r in items if section_of(r["category_id"]) == section]
-            if not moved:
-                continue
             target = con.execute("SELECT brand_id FROM brand_alias WHERE alias_norm = ?",
                                  (namesake_key(key, section),)).fetchone()
+            if not moved and target is None:
+                continue
             new = target["brand_id"] if target else _new_brand(
                 con, row["name"], namesake_key(key, section), moved[0]["category_id"], row["created_at"], section)
             con.executemany("UPDATE shelf_item SET brand_id = ? WHERE retailer = ? AND sku = ?",
                             [(new, r["retailer"], r["sku"]) for r in moved])
-            sources = sorted({r["source_id"] for r in moved})
-            marks = ",".join("?" * len(sources))
-            con.execute(f"UPDATE OR IGNORE claim SET subject = ? WHERE subject = ? AND source_id IN ({marks})",
-                        (ref("brand", new), ref("brand", old), *sources))
+            # утверждения прежнего бренда с карточек товаров тёзки — и только что перенесённых, и тех, что полка уже
+            # отдала тёзке, прочитав карточку после записи в конфиг; любой версии страницы (источник того же адреса)
+            cards = ("SELECT source_id FROM shelf_item WHERE brand_id = :new "
+                     "UNION SELECT s.id FROM source s JOIN shelf_item i ON i.url = s.url WHERE i.brand_id = :new")
+            args = {"new": new, "to": ref("brand", new), "old": ref("brand", old)}
+            changed = len(moved) + con.execute(
+                f"UPDATE OR IGNORE claim SET subject = :to WHERE subject = :old AND source_id IN ({cards})",
+                args).rowcount
             # осталось то, что у тёзки уже есть: то же утверждение того же источника — оно и его перепроверки лишние
-            con.execute(f"DELETE FROM claim_check WHERE claim_id IN (SELECT id FROM claim WHERE subject = ? "
-                        f"AND source_id IN ({marks}))", (ref("brand", old), *sources))
-            con.execute(f"DELETE FROM claim WHERE subject = ? AND source_id IN ({marks})", (ref("brand", old), *sources))
+            con.execute(f"DELETE FROM claim_check WHERE claim_id IN (SELECT id FROM claim WHERE subject = :old "
+                        f"AND source_id IN ({cards}))", args)
+            changed += con.execute(f"DELETE FROM claim WHERE subject = :old AND source_id IN ({cards})", args).rowcount
             con.executemany("INSERT OR IGNORE INTO brand_category(brand_id, category_id) VALUES (?, ?)",
                             [(new, c) for c in sorted({r["category_id"] for r in moved})])
             for (category,) in con.execute("SELECT category_id FROM brand_category WHERE brand_id = ?",
                                            (old,)).fetchall():
                 if section_of(category) == section and not con.execute(
                         "SELECT 1 FROM shelf_item WHERE brand_id = ? AND category_id = ?", (old, category)).fetchone():
-                    con.execute("DELETE FROM brand_category WHERE brand_id = ? AND category_id = ?", (old, category))
-            pairs.append((old, new))
+                    changed += con.execute("DELETE FROM brand_category WHERE brand_id = ? AND category_id = ?",
+                                           (old, category)).rowcount
+            if changed:
+                pairs.append((old, new))
     return pairs
 
 
