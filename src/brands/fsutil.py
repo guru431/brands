@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
+
+RENAME_ATTEMPTS = 5
+RENAME_PAUSE = 0.2  # с между попытками переименования
 
 
 def write_atomic(path: Path, content: bytes) -> None:
@@ -18,11 +22,24 @@ def replace_dir(new: Path, target: Path) -> None:
     old = target.with_name(target.name + ".old")
     shutil.rmtree(old, ignore_errors=True)
     if target.exists():
-        target.rename(old)
+        _rename(target, old)
     try:
-        new.rename(target)
+        _rename(new, target)
     except OSError:
         if old.exists():
-            old.rename(target)
+            _rename(old, target)
         raise
     shutil.rmtree(old, ignore_errors=True)
+
+
+def _rename(src: Path, dst: Path) -> None:
+    """Переименование с повтором при PermissionError: на Windows каталог с только что записанными файлами ненадолго
+    держит антивирус или индексатор (WinError 5), через миг переименование проходит."""
+    for attempt in range(RENAME_ATTEMPTS):
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            if attempt + 1 == RENAME_ATTEMPTS:
+                raise
+        time.sleep(RENAME_PAUSE)

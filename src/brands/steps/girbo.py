@@ -338,16 +338,20 @@ def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -
         return done("no_holders", report)
     accepted = [h for h in found if accept(h, text)]
     counts["rejected"] += len(found) - len(accepted)
-    written = 0
+    written, linked = 0, False
     if accepted:
         with tx(con):  # копии нет: в source — адрес PDF и sha256 его байтов
             source_id = store.add_source(con, url=report.notes_url, kind="company_report", publisher=PUBLISHER,
                                          content=pdf, published_at=report.period_end)
             written = write(con, org["id"], accepted, source_id, resolve_ru, counts)
+        # перечитанный документ (строку girbo_check удалили) находит прежние звенья снова: add_claim их не дублирует,
+        # но звенья у документа есть
+        linked = bool(written) or con.execute("SELECT 1 FROM claim WHERE subject = ? AND source_id = ?",
+                                              (store.ref("org", org["id"]), source_id)).fetchone() is not None
     counts["claims"] += written
-    if accepted and not written:
+    if accepted and not linked:
         _retire(con, org["id"], report)
-    _mark(con, org["id"], report, "claims" if written else "unwritten" if accepted else "rejected")
+    _mark(con, org["id"], report, "claims" if linked else "unwritten" if accepted else "rejected")
 
 
 def run(con: sqlite3.Connection, girbo, llm, settings, *, resolve_ru=None) -> dict[str, int]:
