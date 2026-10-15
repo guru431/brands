@@ -71,6 +71,13 @@
     </div>
 
     <aside class="stack">
+      {% if namesakes %}
+      <section class="panel pad">
+        <h3>Под тем же названием</h3>
+        <p>Другая марка: {{ links(namesakes) }}</p>
+      </section>
+      {% endif %}
+
       {% if shelf %}
       <section class="panel pad">
         <h3>На полке</h3>

@@ -271,6 +271,7 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
         "chains": [chain_view(d, c, f"brand:{brand['id']}") for c in brand["chains"]],
         "unconfirmed": unconfirmed_view(d, brand),
         "makers": [org_link(d, m) for m in brand["manufacturers"]],
+        "namesakes": [{"name": d.brands[i]["name"], "url": d.brand_url(i)} for i in d.namesakes.get(brand["id"], [])],
         "owner": owner_card(d, tops[0]) if tops else None,
         "shelf": [{"niche": {"name": d.categories[n]["name"], "url": d.category_url(n)},
                    "items": f"{text.plural(k, ITEMS)} из {round(market.whole(d, n))}",

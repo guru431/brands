@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from brands.export import CONTRACT
+from brands.norm import match_key
 from brands.resolve import edge_id
 from brands.site.text import END_LABELS, ru_date, web_url
 
@@ -36,6 +38,7 @@ class Data:
     rechecked: dict[str, str | None] = field(default_factory=dict)  # «субъект|отношение|объект» → дата перепроверки
     by_subject: dict[str, list[dict]] = field(default_factory=dict)  # субъект → его опубликованные связи
     memo: dict = field(default_factory=dict)  # расчёты, общие для многих страниц (группы категории)
+    namesakes: dict[str, list[str]] = field(default_factory=dict)  # тёзка → остальные бренды с тем же названием
 
     @classmethod
     def load(cls, export_dir: Path) -> Data:
@@ -66,6 +69,7 @@ class Data:
                     if e["level"] in STRONG_LEVELS:
                         d.strong.add(ref)
                     d.checked[ref] = max(d.checked.get(ref, ""), e["checked_at"][:10])
+        d.namesakes = _namesakes(d)
         return d
 
     @property
@@ -125,3 +129,36 @@ class Data:
                     ids.add(c["id"])
                     queue.append(c["id"])
         return ids
+
+
+def _namesakes(d: Data) -> dict[str, list[str]]:
+    """Тёзки — опубликованные бренды с одним названием (по ключу match_key; конфиг [brand_namesakes]): к названию
+    каждого в скобках дописывается главный раздел полки — одна подпись на заголовок, поиск, списки, карту и сканер.
+    Возвращает id тёзки → id остальных."""
+    by_key: dict[str, list[dict]] = defaultdict(list)
+    for b in sorted(d.brands.values(), key=lambda b: b["id"]):
+        by_key[match_key(b["name"])].append(b)
+    out = {}
+    for same in (s for s in by_key.values() if len(s) > 1):
+        for b in same:
+            out[b["id"]] = [o["id"] for o in same if o is not b]
+            section = _main_section(d, b)
+            if section:
+                name = d.categories[section]["name"]
+                b["name"] = f"{b['name']} ({name[:1].lower()}{name[1:]})"
+    return out
+
+
+def _main_section(d: Data, b: dict) -> str | None:
+    """Раздел верхнего уровня, где у бренда больше всего товаров полки; без товаров — раздел первой ниши; при равенстве —
+    меньший id."""
+    def top(c: str) -> str:
+        return d.categories[c]["parent"] or c
+
+    items: dict[str, int] = defaultdict(int)
+    for c, n in b["shelf"].items():
+        if c in d.categories:
+            items[top(c)] += n
+    if items:
+        return min(items, key=lambda s: (-items[s], s))
+    return next((top(c) for c in b["categories"] if c in d.categories), None)
