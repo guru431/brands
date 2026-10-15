@@ -75,6 +75,8 @@ class Settings:
     label_errors: frozenset[tuple[str, str]]
     # варианты написания одной марки в каталоге: ключ сравнения варианта (match_key) → название бренда
     brand_variants: Mapping[str, str]
+    # тёзки — одно название, разные марки: ключ сравнения названия → разделы верхнего уровня, где под ним другая марка
+    brand_namesakes: Mapping[str, frozenset[str]]
     categories: dict[str, Category]
     # профили разделов верхнего уровня (по id категории без parent, в порядке [categories]) и общие сокращения этикеток
     profiles: dict[str, Profile]
@@ -94,6 +96,16 @@ class Settings:
     trademark_web_confirm: bool
     girbo: GirboSettings
     site: SiteSettings
+
+    def section_of(self, category_id: str) -> str:
+        """Раздел верхнего уровня категории (дерево — два уровня); категория, которой нет в конфиге, — сама себе раздел."""
+        category = self.categories.get(category_id)
+        return (category.parent or category.id) if category else category_id
+
+    def namesake_section(self, key: str, category_id: str) -> str | None:
+        """Раздел, где под названием с ключом сравнения key другая марка ([brand_namesakes]); иначе None."""
+        section = self.section_of(category_id)
+        return section if section in self.brand_namesakes.get(key, ()) else None
 
 
 def _path(env: str, value: str) -> Path:
@@ -181,6 +193,26 @@ def _brand_variants(raw: dict) -> Mapping[str, str]:
     return MappingProxyType(out)
 
 
+def _brand_namesakes(raw: dict, categories: dict[str, Category],
+                     variants: Mapping[str, str]) -> Mapping[str, frozenset[str]]:
+    """[brand_namesakes]: «название» = ["раздел", …] → ключ сравнения названия → разделы верхнего уровня, где под этим
+    названием другая марка (по бренду на раздел)."""
+    out = {}
+    for name, sections in raw.items():
+        key = match_key(name)
+        if not key:
+            raise ValueError(f"brand_namesakes.{name}: пустое название")
+        if not (isinstance(sections, list) and sections and all(isinstance(s, str) for s in sections)):
+            raise ValueError(f"brand_namesakes.{name}: нужен непустой список разделов")
+        wrong = sorted(s for s in sections if s not in categories or categories[s].parent is not None)
+        if wrong:
+            raise ValueError(f"brand_namesakes.{name}: не разделы верхнего уровня: {wrong}")
+        if key in variants:  # карточка варианта получает название бренда раньше, чем проверяется тёзка
+            raise ValueError(f"brand_namesakes.{name}: название записано вариантом в [brand_variants]")
+        out[key] = frozenset(sections)
+    return MappingProxyType(out)
+
+
 def load(path: Path | None = None) -> Settings:
     cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -192,6 +224,7 @@ def load(path: Path | None = None) -> Settings:
     if unknown:
         raise ValueError(f"magnit.categories ссылается на неизвестные категории: {unknown}")
     _check_tree(categories)
+    variants = _brand_variants(data.get("brand_variants", {}))
     return Settings(
         db_path=_path("BRANDS_DB", paths["db"]),
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
@@ -204,7 +237,8 @@ def load(path: Path | None = None) -> Settings:
         magnit_categories=dict(magnit["categories"]),
         generic_brand_names=frozenset(magnit["generic_brand_names"]),
         label_errors=frozenset((org_query(maker), match_key(brand)) for maker, brand in magnit.get("label_errors", [])),
-        brand_variants=_brand_variants(data.get("brand_variants", {})),
+        brand_variants=variants,
+        brand_namesakes=_brand_namesakes(data.get("brand_namesakes", {}), categories, variants),
         categories=categories,
         profiles=_profiles(data.get("profiles", {}), categories),
         label_abbreviations=_abbreviations(data.get("label_abbreviations", {}), "label_abbreviations"),
