@@ -29,7 +29,11 @@ HEADER = 500  # символов нормализованного текста �
 # Строка о руководстве шапкой таблицы акционеров не оправдывается: «Генеральный директор — …» под ней не физлицо-владелец.
 OFFICERS = re.compile(r"директор|руководител|бухгалтер|председател|правлени|наблюдательн", re.IGNORECASE)
 WINDOW = 1500
-ATTEMPTS = 3  # вопросов LLM по документу, пока ни одна из названных записей не принята
+SEP = "\n…\n"  # между окнами фрагментов
+# Частей фрагментов по MAX_TEXT, которые читает LLM: владелец бывает назван в конце длинных пояснений, а слово
+# «акционер» — уже в учётной политике (АО «Система Финанс», 2025; решение владельца 2026-10-15).
+MAX_PARTS = 3
+ATTEMPTS = 3  # вопросов LLM по части, пока ни одна из названных записей не принята
 MAX_FAILURES = 3  # сбоев чтения подряд, после которых юрлицо откладывается на recheck_days
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -43,7 +47,7 @@ COUNTS = ("orgs", "documents", "ocr_pages", "truncated", "claims", "rejected", "
 
 def fragments(text: str) -> str:
     """Окна ±WINDOW вокруг упоминаний владельцев, пересекающиеся склеены, по порядку документа; упоминаний нет —
-    пустая строка (LLM не вызывается). LLM увидит первые MAX_TEXT символов: обрезает extract_shareholders."""
+    пустая строка (LLM не вызывается). LLM читает их частями (parts): вызов видит первые MAX_TEXT символов."""
     spans: list[list[int]] = []
     for m in KEYWORDS.finditer(text):
         start, end = max(0, m.start() - WINDOW), min(len(text), m.end() + WINDOW)
@@ -51,7 +55,19 @@ def fragments(text: str) -> str:
             spans[-1][1] = max(spans[-1][1], end)
         else:
             spans.append([start, end])
-    return "\n…\n".join(text[s:e] for s, e in spans)
+    return SEP.join(text[s:e] for s, e in spans)
+
+
+def parts(part: str) -> list[str]:
+    """Фрагменты частями не длиннее MAX_TEXT, по порядку документа: окна целиком, окно длиннее части режется."""
+    out: list[str] = []
+    for window in part.split(SEP):
+        for piece in (window[i:i + MAX_TEXT] for i in range(0, len(window), MAX_TEXT)):
+            if out and len(out[-1]) + len(SEP) + len(piece) <= MAX_TEXT:
+                out[-1] += SEP + piece
+            else:
+                out.append(piece)
+    return out
 
 
 def _russian(holder: Holder) -> bool:
@@ -265,17 +281,20 @@ def read_text(girbo, url: str, settings) -> tuple[str, bytes, int]:
 
 
 def extract(llm, subject: str, text: str) -> list[Holder] | None:
-    """Записи LLM по фрагментам документа; упоминаний владельцев нет — None (LLM не вызывается). Так же читает
-    документ перепроверка (recheck). LLM строку таблицы то цитирует дословно, то склеивает через «…» — такая цитата
-    проверку не проходит: если из названных записей не принята ни одна, вопрос повторяется, всего до ATTEMPTS (как
-    gaps.extract)."""
+    """Записи LLM по фрагментам документа — по первым MAX_PARTS частям, вместе; упоминаний владельцев нет — None (LLM
+    не вызывается). Так же читает документ перепроверка (recheck). LLM строку таблицы то цитирует дословно, то склеивает
+    через «…» — такая цитата проверку не проходит: если из названных по части записей не принята ни одна, вопрос по
+    ней повторяется, всего до ATTEMPTS (как gaps.extract)."""
     part = fragments(text)
     if not part:
         return None
-    for _ in range(ATTEMPTS):
-        found = extract_shareholders(llm, subject=subject, text=part)
-        if not found or any(accept(h, text) for h in found):
-            break
+    found: list[Holder] = []
+    for chunk in parts(part)[:MAX_PARTS]:
+        for _ in range(ATTEMPTS):
+            answer = extract_shareholders(llm, subject=subject, text=chunk)
+            if not answer or any(accept(h, text) for h in answer):
+                break
+        found += [h for h in answer if h not in found]  # одна строка в двух частях не удваивает долю
     return found
 
 
@@ -306,7 +325,7 @@ def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -
         return done("too_long", report)
     counts["documents"] += 1
     counts["ocr_pages"] += scanned
-    counts["truncated"] += int(len(fragments(text)) > MAX_TEXT)  # LLM видит только начало: нужный абзац мог не попасть
+    counts["truncated"] += int(len(parts(fragments(text))) > MAX_PARTS)  # LLM прочтёт не всё: абзац мог не попасть
     try:
         found = extract(llm, org["name"], text)
     except LlmBadOutput:
@@ -373,11 +392,13 @@ def describe(girbo, llm, settings, inn: str, name: str | None = None) -> list[st
     except ocr.TooLong as exc:
         return lines + [f"не читается: {exc}"]
     part = fragments(text)
-    cut = f" — LLM видит первые {MAX_TEXT}" if len(part) > MAX_TEXT else ""
-    lines.append(f"символов {len(text)}, распознано страниц {scanned}, фрагменты {len(part)} симв.{cut}")
+    count = len(parts(part)) if part else 0
+    cut = f" — LLM читает первые {MAX_PARTS}" if count > MAX_PARTS else ""
+    lines.append(f"символов {len(text)}, распознано страниц {scanned}, фрагменты {len(part)} симв., "
+                 f"частей {count}{cut}")
     if not part:
         return lines + ["упоминаний владельцев нет — LLM не вызывается"]
-    for h in extract_shareholders(llm, subject=name or f"ИНН {inn}", text=part):
+    for h in extract(llm, name or f"ИНН {inn}", text):
         accepted = accept(h, text)
         share = quoted_share(h)
         lines.append(f"{h.role} · {h.object_type} · {_shown(h, accepted)} · {h.object_country or '-'} · "
