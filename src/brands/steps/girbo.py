@@ -29,6 +29,7 @@ HEADER = 500  # символов нормализованного текста �
 # Строка о руководстве шапкой таблицы акционеров не оправдывается: «Генеральный директор — …» под ней не физлицо-владелец.
 OFFICERS = re.compile(r"директор|руководител|бухгалтер|председател|правлени|наблюдательн", re.IGNORECASE)
 WINDOW = 1500
+ATTEMPTS = 3  # вопросов LLM по документу, пока ни одна из названных записей не принята
 MAX_FAILURES = 3  # сбоев чтения подряд, после которых юрлицо откладывается на recheck_days
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -264,9 +265,18 @@ def read_text(girbo, url: str, settings) -> tuple[str, bytes, int]:
 
 
 def extract(llm, subject: str, text: str) -> list[Holder] | None:
-    """Записи LLM по фрагментам документа; упоминаний владельцев нет — None (LLM не вызывается)."""
+    """Записи LLM по фрагментам документа; упоминаний владельцев нет — None (LLM не вызывается). Так же читает
+    документ перепроверка (recheck). LLM строку таблицы то цитирует дословно, то склеивает через «…» — такая цитата
+    проверку не проходит: если из названных записей не принята ни одна, вопрос повторяется, всего до ATTEMPTS (как
+    gaps.extract)."""
     part = fragments(text)
-    return extract_shareholders(llm, subject=subject, text=part) if part else None
+    if not part:
+        return None
+    for _ in range(ATTEMPTS):
+        found = extract_shareholders(llm, subject=subject, text=part)
+        if not found or any(accept(h, text) for h in found):
+            break
+    return found
 
 
 def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -> None:
