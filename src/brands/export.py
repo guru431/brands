@@ -187,8 +187,9 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         brands.append({
             "id": row["id"], "name": row["name"], "kind": "private_label" if private_label_of else "maker",
             "private_label_of": private_label_of,
-            "aliases": [a[0] for a in con.execute("SELECT alias_norm FROM brand_alias WHERE brand_id = ? ORDER BY 1",
-                                                  (row["id"],))],
+            # ключ тёзки ([brand_namesakes]) — «ключ@раздел»: наружу идёт ключ названия, у тёзок он общий
+            "aliases": sorted({a[0].split("@", 1)[0] for a in con.execute(
+                "SELECT alias_norm FROM brand_alias WHERE brand_id = ?", (row["id"],))}),
             # ниши бренда — те, где стоят его свежие товары: по ним же считаются доли. brand_category помнит все
             # ниши, где бренд когда-либо видели, — она в ход идёт, только когда свежих товаров у бренда нет вовсе
             "categories": sorted(shelf[row["id"]]) if row["id"] in shelf else [c[0] for c in con.execute(
