@@ -331,17 +331,30 @@ def step_gaps(ctx: Ctx) -> dict:
                     resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.egrul, name))
 
 
+def _owners(raw: str | None) -> str:
+    import json
+
+    return ", ".join(json.loads(raw)) if raw else "—"
+
+
 def _resolve(ctx: Ctx, *, accept_held: bool) -> dict:
-    from brands import notify, resolve
+    from brands import problems, resolve
 
     result = resolve.run(ctx.con, ctx.settings, accept_held=accept_held)
     if result.status == "held":
-        lines = [f"{c['change']} {c['entity']}" for c in result.changes[:30]]
-        notify.send(
-            f"brands: сборка {result.build_id} остановлена предохранителем — верхний владелец сменился у "
-            f"{result.stats['ratio_top']:.0%} брендов, снято {result.stats['ratio_removed']:.0%} связей "
-            f"(порог {ctx.settings.breaker_ratio:.0%}).\n" + "\n".join(lines)
-            + "\nЕсли изменения верны: python -m brands accept-held")
+        # решение принимают по сменам верхнего владельца; добавленные звенья (их сотни) в запись не идут
+        tops = [c for c in result.changes if c["entity"].startswith("top:")]
+        shown = "; ".join(f"{c['entity'].removeprefix('top:brand:')}: {_owners(c['before'])} → {_owners(c['after'])}"
+                          for c in tops[:15])
+        problems.report(
+            ctx.settings, "held", "Предохранитель остановил сборку — сайт показывает прошлую",
+            f"Сборка {result.build_id}: верхний владелец сменился у {result.stats['ratio_top']:.0%} брендов, снято "
+            f"{result.stats['ratio_removed']:.0%} связей (порог {ctx.settings.breaker_ratio:.0%}). Смен верхнего "
+            f"владельца — {len(tops)}: {shown}{' …' if len(tops) > 15 else ''}.",
+            f"Изменения — `change_log` сборки {result.build_id}. Верны — на debian `cd /opt/example/brands && "
+            f".venv/bin/python -m brands accept-held`; нет — исправить данные до следующей ночи.")
+    else:
+        problems.clear(ctx.settings, "held")
     return {"build": result.build_id, "status": result.status, **result.stats}
 
 
@@ -428,17 +441,23 @@ def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
 
 
 def run_cycle(ctx: Ctx, name: str) -> int:
-    from brands import notify
+    from brands import problems
 
     failed = [step_name for step_name in CYCLES[name]
               if run_step(ctx, step_name, lambda step_name=step_name: STEPS[step_name](ctx)) != 0]
     if failed:
-        notify.send(f"brands {name}: упали шаги {', '.join(failed)}. Подробности — таблица step_run и "
-                    f"journalctl -u brands-{name}.service")
+        problems.report(ctx.settings, f"failed:{name}", f"brands {name}: падают шаги",
+                        f"В последнем прогоне цикла {name} упали шаги {', '.join(failed)}.",
+                        f"Подробности — таблица step_run и `journalctl -u brands-{name}.service` на debian.")
+    else:  # цикл прошёл без падений — юнит тоже завершился штатно
+        problems.clear(ctx.settings, f"failed:{name}", f"unit:brands-{name}.service")
     noisy = [s for s in CYCLES[name] if s not in failed and _week_of_errors(ctx, s)]
     if noisy:
-        notify.send(f"brands {name}: шаги {', '.join(noisy)} неделю подряд получают ошибки источника — "
-                    f"проверьте доступность API и ключи")
+        problems.report(ctx.settings, f"noisy:{name}", f"brands {name}: источник неделю отдаёт ошибки",
+                        f"Шаги {', '.join(noisy)} неделю подряд получают ошибки источника.",
+                        "Проверить доступность API и ключи.")
+    else:
+        problems.clear(ctx.settings, f"noisy:{name}")
     return 1 if failed else 0
 
 
@@ -446,9 +465,11 @@ for _cycle in CYCLES:
     command(_cycle, f"цикл: {', '.join(CYCLES[_cycle])}")(lambda ctx, args, _cycle=_cycle: run_cycle(ctx, _cycle))
 
 
-@command("notify-failure", "алерт о падении юнита systemd", configure=lambda p: p.add_argument("unit"))
+@command("notify-failure", "записать в проблемы падение юнита systemd", configure=lambda p: p.add_argument("unit"))
 def cmd_notify_failure(ctx: Ctx, args) -> int:
-    from brands import notify
+    from brands import problems
 
-    notify.send(f"brands: юнит {args.unit} завершился с ошибкой. Смотреть: journalctl -u {args.unit} -n 100")
+    problems.report(ctx.settings, f"unit:{args.unit}", f"brands: юнит {args.unit} завершился с ошибкой",
+                    f"Юнит {args.unit} завершился с ошибкой: упал шаг цикла, сам процесс или вышло время.",
+                    f"Смотреть на debian: `journalctl -u {args.unit} -n 100`.")
     return 0
