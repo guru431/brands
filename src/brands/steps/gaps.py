@@ -11,6 +11,7 @@ from brands.evidence import (mention_tokens, mentions_any, names_every_word, nam
                              quote_ref, registrable_domain, verify_quote)
 from brands.http import FetchError, RobotsDenied
 from brands.llm import MAX_TEXT, ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
+from brands.norm import searchable_name
 from brands.owner_pages import OwnerPage, by_org
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
@@ -129,7 +130,7 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
                                     source_id=source_id, method="llm", quote=ref, share_exact=claim.share))
     if claim.object_country == "RU":
         try:  # сбой ЕГРЮЛ (EgrulError, капча — EgrulLimit) идёт выше: это не «юрлицо не нашлось»
-            target = resolve_ru(claim.object_name) if resolve_ru else None
+            target = resolve_ru(searchable_name(claim.object_name, claim.quote)) if resolve_ru else None
         except store.StoreError:  # кандидат с испорченным ИНН — связи нет
             target = None
     else:

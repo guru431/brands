@@ -51,6 +51,22 @@ def org_query(s: str) -> str:
     return _SPACES_RE.sub(" ", _RU_FORMS_RE.sub(" ", norm_name(s))).strip()
 
 
+_FORM_SHORT = {"общество с ограниченной ответственностью": "ооо", "публичное акционерное общество": "пао",
+               "непубличное акционерное общество": "нао", "закрытое акционерное общество": "зао",
+               "открытое акционерное общество": "оао", "акционерное общество": "ао"}
+
+
+def org_forms(s: str) -> set[str]:
+    """Российские ОПФ в тексте, сокращениями: «Публичное акционерное общество …» и «ПАО …» — {"пао"}."""
+    return {_FORM_SHORT.get(m.group(1), m.group(1)) for m in _RU_FORMS_RE.finditer(norm_name(s))}
+
+
+def searchable_name(name: str, quote: str) -> str:
+    """Название из ответа LLM для точного поиска в ЕГРЮЛ (manufacturers.exact_org): с ОПФ — только если эта форма стоит
+    и в цитате (LLM могла переписать форму неверно), иначе без ОПФ — тогда поиск формой не уточняется."""
+    return name if org_forms(name) <= org_forms(quote) else org_query(name)
+
+
 def is_generic(name: str, phrases) -> bool:
     """Вид товара, а не бренд: каждое слово названия есть среди слов списка (порядок слов не важен)."""
     words = set(re.findall(r"\w+", norm_name(name)))

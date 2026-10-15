@@ -10,7 +10,7 @@ from brands import clock, ocr, store
 from brands.db import tx
 from brands.evidence import names_in_full, normalize_text, quote_ref, verify_quote
 from brands.llm import MAX_TEXT, Holder, LlmBadOutput, LlmError, extract_shareholders
-from brands.norm import match_key, norm_name, org_query
+from brands.norm import match_key, norm_name, org_query, searchable_name
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER, GirboError, Report, usable
@@ -153,7 +153,7 @@ def _target(con: sqlite3.Connection, holder: Holder, resolve_ru) -> str | None:
             return f"ru:{inn}"
         # ИНН нет — или под ним в базе юрлицо с другим названием: тогда ИНН в цитате не акционера. Ищем по названию
         try:
-            return resolve_ru(holder.object_name) if resolve_ru else None
+            return resolve_ru(searchable_name(holder.object_name, holder.quote)) if resolve_ru else None
         except store.StoreError:  # кандидат с испорченным ИНН — связи нет
             return None
     found = store.find_org_by_name(con, holder.object_name, holder.object_country)

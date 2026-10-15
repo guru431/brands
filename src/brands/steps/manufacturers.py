@@ -12,7 +12,7 @@ from brands.config import Profile
 from brands.db import tx
 from brands.http import FetchError
 from brands.llm import LlmError, choose_candidate
-from brands.norm import org_query
+from brands.norm import org_forms, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
 from brands.sources.gleif import LeiRecord, is_person, latin_name, name_key
 from brands.steps import foreign
@@ -190,13 +190,24 @@ def _save_org(con: sqlite3.Connection, c: OrgCandidate) -> str:
                                            country="RU", inn=c.inn, ogrn=c.ogrn, okved=c.okved))
 
 
+def _same_name(candidates, query: str) -> list[OrgCandidate]:
+    return [c for c in candidates or [] if c.active and query in (org_query(c.name_short), org_query(c.name_full))]
+
+
 def exact_org(con: sqlite3.Connection, egrul, name: str) -> str | None:
     """Владелец со страницы (шаг gaps) или из пояснений ГИР БО (шаг girbo): только дословное совпадение названия без
     ОПФ — так его сверяет recheck — и только единственное во всей выдаче поиска по точному наименованию: выдача,
-    не уместившаяся на странице, совпадением не считается."""
+    не уместившаяся на странице, совпадением не считается. Если совпадение не единственное или выдача не уместилась, а
+    в названии одна ОПФ (вызывающий оставляет её, только если она есть в цитате, — norm.searchable_name), поиск
+    повторяется с формой и берутся совпадения той же формы — опять только единственное (решение владельца 2026-10-15:
+    «ПАО АФК «Система»» и действующее ООО «АФК «Система»»)."""
     query = org_query(name)
-    candidates = egrul.search_exact(query) or []
-    exact = [c for c in candidates if c.active and query in (org_query(c.name_short), org_query(c.name_full))]
+    found = egrul.search_exact(query)
+    exact = _same_name(found, query)
+    forms = org_forms(name)
+    if (found is None or len(exact) > 1) and len(forms) == 1:
+        exact = [c for c in _same_name(egrul.search_exact(name), query)
+                 if forms & (org_forms(c.name_short or "") | org_forms(c.name_full or ""))]
     return _save_org(con, exact[0]) if len(exact) == 1 else None
 
 
