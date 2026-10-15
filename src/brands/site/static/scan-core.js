@@ -36,9 +36,9 @@
   /* Только нужные поля; запрос шлёт scan.js без cookie и без адреса страницы. */
   function productUrl(code) { return OFF + "/api/v2/product/" + code + ".json?fields=code,brands,product_name"; }
 
-  /* Исход сверки ответа Open Food Facts с индексом сайта (ключ названия → бренд):
-     found — бренд есть на сайте; unknown_brand — марки у нас нет; no_brand — у товара в OFF марка не указана;
-     unknown_code — OFF не знает код. */
+  /* Исход сверки ответа Open Food Facts с индексом сайта (ключ названия → марки):
+     found — бренд есть на сайте (entries — все марки с этим названием: у тёзок их несколько); unknown_brand — марки
+     у нас нет; no_brand — у товара в OFF марка не указана; unknown_code — OFF не знает код. */
   function match(index, data) {
     var product = data && data.status === 1 && data.product;
     if (!product) return { state: "unknown_code" };
@@ -48,7 +48,7 @@
     for (var i = 0; i < names.length; i++) {
       var key = matchKey(names[i]);
       if (Object.prototype.hasOwnProperty.call(index, key)) {
-        return { state: "found", brand: names[i], product: title, entry: index[key] };
+        return { state: "found", brand: names[i], product: title, entries: index[key] };
       }
     }
     return { state: "unknown_brand", brand: names[0], product: title };

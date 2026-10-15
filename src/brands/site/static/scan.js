@@ -45,20 +45,38 @@
 
   /* --- ответ --- */
 
+  function ownersOf(entry) {
+    var p = el("p", entry.o.length ? "Владелец: " : "Владелец пока не установлен.");
+    entry.o.forEach(function (o, i) {
+      if (i) p.appendChild(document.createTextNode(", "));
+      p.appendChild(o[1] ? link(o[0], o[1]) : document.createTextNode(o[0]));
+    });
+    return p;
+  }
+
+  function nichesOf(entry) { return entry.c.length ? " — " + entry.c.join("; ").toLowerCase() : ""; }
+
   function show(code, r) {
     if (r.state === "found") {
-      var owners = el("p", r.entry.o.length ? "Владелец: " : "Владелец пока не установлен.");
-      r.entry.o.forEach(function (o, i) {
-        if (i) owners.appendChild(document.createTextNode(", "));
-        owners.appendChild(o[1] ? link(o[0], o[1]) : document.createTextNode(o[0]));
-      });
-      var more = el("p");
-      more.appendChild(link("Вся цепочка владения", r.entry.u, "btn"));
-      var niches = r.entry.c.length ? " — " + r.entry.c.join("; ").toLowerCase() : "";
-      say(el("h2", "«" + r.entry.n + "»"), owners, more,
-          el("p", "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "». " +
-             "На нашем сайте «" + r.entry.n + "»" + niches + ". Марки с одинаковым названием бывают у разных " +
-             "компаний: если товар другого рода, владелец может быть другим.", "muted small"));
+      var off = "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "». ";
+      var same = "Марки с одинаковым названием бывают у разных компаний: если товар другого рода, владелец может быть другим.";
+      if (r.entries.length === 1) {
+        var e = r.entries[0], more = el("p");
+        more.appendChild(link("Вся цепочка владения", e.u, "btn"));
+        say(el("h2", "«" + e.n + "»"), ownersOf(e), more,
+            el("p", off + "На нашем сайте «" + e.n + "»" + nichesOf(e) + ". " + same, "muted small"));
+      } else {
+        // тёзки: одно название — разные марки в разных разделах полки; какая из них — видно по товару
+        var parts = [el("p", "Под названием «" + r.brand + "» у нас разные марки — выберите по товару:")];
+        r.entries.forEach(function (entry) {
+          var head = el("h2");
+          head.appendChild(link("«" + entry.n + "»", entry.u));
+          head.appendChild(document.createTextNode(nichesOf(entry)));
+          parts.push(head, ownersOf(entry));
+        });
+        parts.push(el("p", off + same, "muted small"));
+        say.apply(null, parts);
+      }
     } else if (r.state === "unknown_brand") {
       say(el("p", "Марки «" + r.brand + "» у нас пока нет." + BY_NAME),
           el("p", "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "».",
