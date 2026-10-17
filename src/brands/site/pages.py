@@ -73,7 +73,7 @@ def owner_card(d: Data, ref: str) -> dict:
             "foreign": d.orgs.get(ref, {}).get("kind") == "foreign",
             # сеть, а не завод, который делает для неё собственную марку
             "private": ref in _retail_owners(d) and any(d.brands[b]["kind"] == "private_label" for b in brand_ids),
-            "rank": ranked.index(ref) + 1 if ref in ranked else len(ranked) + 1,
+            "rank": market.rank(d, ref),
             "share": text.share(market.pct(items, market.market(d).total)),
             "bar": round(market.pct(items, lead), 1),
             "brands_n": len(brand_ids), "brands_label": text.plural(len(brand_ids), BRANDS),
@@ -353,7 +353,7 @@ def group_page(d: Data, ref: str, base: str) -> dict:
     # категория, которой больше нет в конфиге, пропускается: её страница не собирается
     categories = sorted((c for c in group["by_category"] if c in d.categories),
                         key=lambda c: (d.categories[c]["name"], c))
-    card, niches, ranked = owner_card(d, ref), market.owner_niches(d, ref), market.ranking(d)
+    card, niches = owner_card(d, ref), market.owner_niches(d, ref)
     lead = niches[0]["share"] if niches else 0.0
     seen, rivals = {ref}, []  # соседи: первые владельцы трёх главных ниш группы
     for n in niches[:3]:
@@ -374,7 +374,7 @@ def group_page(d: Data, ref: str, base: str) -> dict:
                     "brands": [{**brand_link(d, b), "items": text.number(k)} for b, k in n["brands"]],
                     "share": text.share(n["share"]), "bar": round(market.pct(n["share"], lead), 1),
                     "pos": f"№ {n['pos']} из {n['of']}"} for n in niches],
-        "rivals": [owner_card(d, r) for r in sorted(rivals, key=ranked.index)[:6]],
+        "rivals": [owner_card(d, r) for r in sorted(rivals, key=lambda r: market.rank(d, r))[:6]],
         "scheme": tree.svg(scheme) if scheme else "", "scheme_tree": scheme,
         "company": org_link(d, ref), "total": text.plural(len(group["brands"]), ("бренд", "бренда", "брендов")),
         "by_category": [{"category": {"name": d.categories[c]["name"], "url": d.category_url(c)},

@@ -39,7 +39,7 @@ class Org:
     opf_code: str | None = None
     okved: str | None = None
     website: str | None = None
-    status: str = "active"
+    status: str | None = None  # знает только выписка самого юрлица; None — не менять (новое юрлицо — active)
 
 
 def ref(kind: str, ident: str) -> str:
@@ -123,16 +123,16 @@ def upsert_org(con: sqlite3.Connection, org: Org) -> str:
         raise StoreError(f"id российского юрлица должен быть ru:<ИНН>: {org.id}")
     con.execute(
         "INSERT INTO org(id, name, name_en, kind, country, country_raw, inn, ogrn, lei, reg_no, opf_code, okved, "
-        "website, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "website, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?) "
         "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
         "name_en = COALESCE(excluded.name_en, org.name_en), country = COALESCE(excluded.country, org.country), "
         "country_raw = COALESCE(excluded.country_raw, org.country_raw), ogrn = COALESCE(excluded.ogrn, org.ogrn), "
         "lei = COALESCE(excluded.lei, org.lei), reg_no = COALESCE(excluded.reg_no, org.reg_no), "
         "opf_code = COALESCE(excluded.opf_code, org.opf_code), okved = COALESCE(excluded.okved, org.okved), "
-        "website = COALESCE(excluded.website, org.website), status = excluded.status, "
+        "website = COALESCE(excluded.website, org.website), status = COALESCE(?, org.status), "
         "updated_at = excluded.updated_at",
         (org.id, org.name, org.name_en, org.kind, org.country, org.country_raw, org.inn, org.ogrn, org.lei,
-         org.reg_no, org.opf_code, org.okved, org.website, org.status, clock.now_iso()),
+         org.reg_no, org.opf_code, org.okved, org.website, org.status, clock.now_iso(), org.status),
     )
     return org.id
 

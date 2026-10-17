@@ -48,6 +48,8 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
             lei = record.lei
             counts["found"] += 1
     discovered: list[str] = []
+    if lei:  # запрос — до транзакции: на время ответа GLEIF база не занята (как egrul.company в owners)
+        parent, content, url = gleif.parent(lei)
     with tx(con):
         if not lei:
             source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
@@ -56,7 +58,6 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
         else:
             con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) WHERE id = ?",
                         (lei, latin_name(record) if record else None, org["id"]))
-            parent, content, url = gleif.parent(lei)
             source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
             person = parent.record is not None and is_person(parent.record)  # родитель — предприниматель
             pid = org_for_record(con, parent.record) if parent.record and not person else None

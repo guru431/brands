@@ -111,11 +111,20 @@ def ranking(d: Data) -> list[str]:
     return d.memo["ranking"]
 
 
+def rank(d: Data, ref: str) -> int:
+    """Место владельца в ranking, с 1; владельцу без товаров — следующее за последним. Словарь — раз за сборку:
+    поиск по списку на каждой карточке владельца давал квадрат от числа владельцев."""
+    if "rank" not in d.memo:
+        d.memo["rank"] = {o: i for i, o in enumerate(ranking(d), 1)}
+    return d.memo["rank"].get(ref, len(d.memo["rank"]) + 1)
+
+
 def all_owners(d: Data) -> list[str]:
     """Все владельцы групп: по убыванию товаров всей полки, затем владельцы без товаров — по числу брендов и
     названию. Порядок страницы «Компании» и карты владельцев."""
     ranked = ranking(d)
-    rest = sorted((ref for ref in d.groups if ref in d.orgs and ref not in ranked),
+    known = set(ranked)
+    rest = sorted((ref for ref in d.groups if ref in d.orgs and ref not in known),
                   key=lambda ref: (-len(d.groups[ref]["brands"]), d.name(ref).casefold(), ref))
     return ranked + rest
 

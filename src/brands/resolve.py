@@ -326,7 +326,7 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
         common = [b for b, (_, t) in prev_tops.items() if t and b in tops and b not in fixed]
         changed = [b for b in common if prev_tops[b][1] != tops[b][1]]
         ratio_top = len(changed) / len(common) if common else 0.0
-        removed = prev_edges.keys() - new_edges.keys()
+        removed = [k for k in prev_edges.keys() - new_edges.keys() if k.split("|")[0] not in fixed]
         ratio_removed = len(removed) / len(prev_edges) if prev_edges else 0.0
         big_enough = len(prev_tops) >= settings.breaker_min_brands
         held = (big_enough and not accept_held

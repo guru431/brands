@@ -88,7 +88,10 @@ class Fetched:
     from_cache: bool
 
     def text(self, encoding: str | None = None) -> str:
-        return self.content.decode(encoding or _charset(self.content_type) or "utf-8", errors="replace")
+        try:
+            return self.content.decode(encoding or _charset(self.content_type) or "utf-8", errors="replace")
+        except LookupError:  # неизвестная кодировка в заголовке — как в pagetext._decode
+            return self.content.decode("utf-8", errors="replace")
 
     def json(self):
         return json.loads(self.content)
@@ -123,7 +126,8 @@ class Http:
     def get(self, url: str, *, params: dict | None = None, max_age_days: float | None = None, robots: bool = True,
             headers: dict | None = None, keep: Callable[[bytes], bytes] | None = None) -> Fetched:
         """keep — что оставить от тела: применяется до записи в кеш и к телу из кеша (в том числе записанному до
-        фильтра), так что свежий и закешированный ответы одинаковы — и их sha256 в source тоже."""
+        фильтра), так что свежий и закешированный ответы одинаковы — и их sha256 в source тоже. Поэтому keep обязан
+        быть идемпотентным; полное тело в кеш не пишется — в нём бывают отзывы и ФИО."""
         full = str(httpx.URL(url, params=params)) if params else url
         if max_age_days is not None:
             cached = self._cache_read(full, max_age_days)

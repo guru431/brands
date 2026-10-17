@@ -32,14 +32,15 @@ def _challenge(body: bytes) -> str:
 
 
 def _from_line(url: str, text: str, start: str) -> str:
-    """Место в длинном документе: текст с первой строки, где есть start (регистр, кавычки и пробелы не важны), длиной
-    MAX_TEXT — столько видит LLM. Строки нет — документ заменили: ошибка, а не страница без утверждений."""
+    """Место в длинном документе: текст с первой строки, где есть start (регистр, кавычки и пробелы не важны), до
+    конца; LLM видит из него первые MAX_TEXT символов, остаток считает truncated. Строки нет — документ заменили:
+    ошибка, а не страница без утверждений."""
     want = normalize_text(start)
     lines = text.split("\n")
     first = next((i for i, line in enumerate(lines) if want in normalize_text(line)), None)
     if first is None:
         raise PageError(f"{url}: в тексте нет строки text_from {start!r}")
-    return "\n".join(lines[first:])[:MAX_TEXT]
+    return "\n".join(lines[first:])
 
 
 def page_text(http, url: str, pdf_pages: str | None = None, text_from: str | None = None) -> str:

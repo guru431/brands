@@ -193,7 +193,9 @@ def check_claim(con: sqlite3.Connection, claim: dict, ctx) -> tuple[str, str]:
 
 
 def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
-    """Итог звена: подтверждено хотя бы одним утверждением — confirmed; опровергнуто всеми — refuted."""
+    """Итог звена: подтверждено хотя бы одним утверждением — confirmed; опровергнуто всеми — refuted. Строки
+    claim_check и отметка в очереди recheck пишутся одной транзакцией: сбой между ними оставил бы звено в очереди,
+    и следующий запуск добавил бы те же строки ещё раз."""
     subject, relation, obj = key.split("|", 2)
     claims = [c for c in resolve.current_claims(resolve.load_claims(con, subject=subject))
               if (c["relation"], c["object"]) == (relation, obj) and c["check_result"] != REFUTED]
@@ -205,13 +207,14 @@ def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
             raise
         except Exception as exc:  # сбой источника или данных не должен держать очередь каждую ночь
             results.append((c, UNAVAILABLE, f"ошибка перепроверки: {type(exc).__name__}: {exc}"))
+    found = {result for _, result, _ in results}
+    edge = CONFIRMED if CONFIRMED in found else REFUTED if found == {REFUTED} else UNAVAILABLE
+    now = clock.now_iso()
     with tx(con):
         con.executemany("INSERT INTO claim_check(claim_id, checked_at, result, detail) VALUES (?, ?, ?, ?)",
-                        [(c["id"], clock.now_iso(), result, detail) for c, result, detail in results])
-    found = {result for _, result, _ in results}
-    if CONFIRMED in found:
-        return CONFIRMED
-    return REFUTED if found == {REFUTED} else UNAVAILABLE
+                        [(c["id"], now, result, detail) for c, result, detail in results])
+        con.execute("UPDATE recheck SET done_at = ?, result = ? WHERE edge_key = ?", (now, edge, key))
+    return edge
 
 
 def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
@@ -225,8 +228,6 @@ def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
         except EgrulLimit:
             counts["stopped"] = 1  # капча: звено остаётся в очереди, следующий запуск начнёт с него
             break
-        with tx(con):
-            con.execute("UPDATE recheck SET done_at = ?, result = ? WHERE edge_key = ?", (clock.now_iso(), result, key))
         counts["edges"] += 1
         counts[result] += 1
         if result == REFUTED:
