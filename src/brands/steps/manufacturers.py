@@ -24,6 +24,10 @@ _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 # LEI действует: выдан или переводится к другому оператору (перевод на действие кода не влияет).
 VALID_LEI = ("ISSUED", "PENDING_TRANSFER", "PENDING_ARCHIVAL")
 RETRY_DAYS = 30
+# Доля лимита ЕГРЮЛ за запуск, которую шаг может потратить: остаток — шагу owners, он идёт следом в том же цикле.
+# Без остатка владельцы новых изготовителей ищутся лишь следующими ночами, и цепочки, достроенные позже, сдвигают
+# верхних владельцев уже опубликованных брендов — предохранитель (сборки 20–21).
+LIMIT_SHARE = 2 / 3
 MAX_CANDIDATES = 10
 # Поиск ЕГРЮЛ ОКВЭД не отдаёт: его берём из выписки, но только у лучших кандидатов — каждая выписка ~6 запросов.
 OKVED_CANDIDATES = 3
@@ -107,11 +111,14 @@ def resolve_name(egrul, llm, raw: str, min_conf: float, retailer_inns: Collectio
     полки у названия нет и profiles — все разделы сразу: их ОКВЭД вместе ничего не отсекают, точное совпадение
     (кроме самой сети) без LLM не принимается.
     Последнее в ответе — нашлись ли в ЕГРЮЛ действующие юрлица с точно таким названием: тогда название российское,
-    даже если выбрать из них не удалось («Ascania» — десятки ООО «АСКАНИЯ»), и в GLEIF его не ищут."""
+    даже если выбрать из них не удалось («Ascania» — десятки ООО «АСКАНИЯ»), и в GLEIF его не ищут.
+    Юрлицо, которое прежний запрос показал среди нескольких точных совпадений, не принимается без LLM и тогда, когда
+    другой запрос видит его одного: страница выдачи — 20 строк, тёзка остался за ней («Трейд-Юг ТД», сборка 21)."""
     plausible = tuple(prefix for p in profiles for prefix in p.okved)
     word_sets: list[frozenset[str]] = []
     pool: dict[str, OrgCandidate] = {}  # действующие кандидаты всех запросов по ИНН, в порядке выдачи ЕГРЮЛ
     checked: set[str] = set()
+    ambiguous: set[str] = set()  # ИНН точных совпадений запросов, где их было несколько
     namesakes = False
     for query in search_queries(raw, profiles, common):
         words = _words(query)
@@ -124,7 +131,9 @@ def resolve_name(egrul, llm, raw: str, min_conf: float, retailer_inns: Collectio
         namesakes = namesakes or bool(exact)
         # изготовитель собственной марки — сама сеть («Тандер»): из одноимённых берём её, ОКВЭД торговли тут не довод
         exact = [c for c in exact if c.inn in retailer_inns] or exact
-        if len(exact) != 1:
+        if len(exact) > 1:
+            ambiguous.update(c.inn for c in exact)
+        if len(exact) != 1 or exact[0].inn in ambiguous:
             continue
         found = exact[0]
         if found.inn in retailer_inns:
@@ -244,6 +253,9 @@ def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, 
         "OR (status = 'unresolved' AND resolved_at < ?) ORDER BY name_norm", (clock.days_ago_iso(RETRY_DAYS),),
     ).fetchall()
     for row in pending:
+        if egrul.used >= egrul.limit * LIMIT_SHARE:
+            counts["stopped"] = 1
+            break
         profiles, on_shelf = name_profiles(con, settings, row["name_norm"])
         if not search_queries(row["raw_name"], profiles, settings.label_abbreviations):
             with tx(con):
