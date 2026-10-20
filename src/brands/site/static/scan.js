@@ -32,7 +32,7 @@
   }
   function say() {
     result.textContent = "";
-    for (var i = 0; i < arguments.length; i++) result.appendChild(arguments[i]);
+    for (var i = 0; i < arguments.length; i++) if (arguments[i]) result.appendChild(arguments[i]);
   }
 
   /* Счётчик без слежки: строка в журнале своего веб-сервера — открыт ли сканер и чем кончился поиск. Штрихкода
@@ -54,6 +54,15 @@
     return p;
   }
 
+  /* Оговорки ответа — те же, что на карточке бренда (pages.answer_basis): дата, «устарело», «по производителю». */
+  function basisOf(entry) {
+    var p = el("p", "", "tags");
+    if (entry.a) p.appendChild(el("span", "По данным на " + entry.a, "tag asof"));
+    if (entry.s) p.appendChild(el("span", "устарело", "tag stale"));
+    if (entry.m) p.appendChild(el("span", "по производителю", "tag"));
+    return p.childNodes.length ? p : null;
+  }
+
   function nichesOf(entry) { return entry.c.length ? " — " + entry.c.join("; ").toLowerCase() : ""; }
 
   function show(code, r) {
@@ -63,7 +72,7 @@
       if (r.entries.length === 1) {
         var e = r.entries[0], more = el("p");
         more.appendChild(link("Вся цепочка владения", e.u, "btn"));
-        say(el("h2", "«" + e.n + "»"), ownersOf(e), more,
+        say(el("h2", "«" + e.n + "»"), ownersOf(e), basisOf(e), more,
             el("p", off + "На нашем сайте «" + e.n + "»" + nichesOf(e) + ". " + same, "muted small"));
       } else {
         // тёзки: одно название — разные марки в разных разделах полки; какая из них — видно по товару
@@ -72,7 +81,7 @@
           var head = el("h2");
           head.appendChild(link("«" + entry.n + "»", entry.u));
           head.appendChild(document.createTextNode(nichesOf(entry)));
-          parts.push(head, ownersOf(entry));
+          parts.push(head, ownersOf(entry), basisOf(entry));
         });
         parts.push(el("p", off + same, "muted small"));
         say.apply(null, parts);

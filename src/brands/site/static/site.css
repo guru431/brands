@@ -393,6 +393,7 @@ svg.map .n-lost text { fill: var(--muted); }
   background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; }
 .scan-result:not(:empty) { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .scan-result h2 { margin: 0 0 0.4rem; }
+.scan-result .tags { margin: 0 0 0.8rem; }
 .scan + .prose { margin-top: 14px; }
 
 /* Кнопки и граф связей (graph.js, card.js) */

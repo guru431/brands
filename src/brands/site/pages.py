@@ -246,6 +246,13 @@ def _niche_rivals(d: Data, niche: str, limit: int = 6) -> dict:
                       "share": text.share(r["share"])} for r in market.rows(d, niche)[:limit]]}
 
 
+def answer_basis(brand: dict) -> dict:
+    """Оговорки короткого ответа «кто владеет»: дата «по данным на», «устарело» и «по производителю» (общий изготовитель
+    не доказывает права на марку). Одни и те же у карточки бренда и у сканера (scan.scan_index)."""
+    return {"as_of": text.ru_date(brand["as_of"]), "stale": brand["stale"],
+            "by_maker": any(c["start"] == "manufacturer" for c in brand["chains"])}
+
+
 def brand_page(d: Data, brand: dict, base: str) -> dict:
     path = d.brand_url(brand["id"])
     tops = [t for t in brand["tops"] if t in d.orgs]
@@ -264,9 +271,7 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
                         if owners else f"«{brand['name']}»: владелец не установлен."),
         "categories": [{"name": d.categories[c]["name"], "url": d.category_url(c)}
                        for c in brand["categories"] if c in d.categories],
-        "answer": {"owners": owners, "as_of": text.ru_date(brand["as_of"]), "stale": brand["stale"],
-                   "by_maker": any(c["start"] == "manufacturer" for c in brand["chains"]),
-                   "joint": any(c["joint"] for c in brand["chains"])},
+        "answer": {"owners": owners, **answer_basis(brand), "joint": any(c["joint"] for c in brand["chains"])},
         "private_label": [d.meta["retailers"].get(r, r) for r in brand["private_label_of"]],
         "chains": [chain_view(d, c, f"brand:{brand['id']}") for c in brand["chains"]],
         "unconfirmed": unconfirmed_view(d, brand),
