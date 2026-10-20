@@ -4,13 +4,15 @@ from __future__ import annotations
 import sqlite3
 
 from brands import store
-from brands.http import FetchError, Http
+from brands.http import FetchError, Http, RobotsDenied
 from brands.sources.girbo import PUBLISHER as GIRBO
 
 WAYBACK = "https://archive.org/wayback/available"
 
 
 def _snapshot(http: Http, url: str) -> str | None:
+    """Копия из Wayback. robots=False — адресное исключение для служебного API archive.org: сам источник
+    спрашивается с robots.txt (run)."""
     try:
         fetched = http.get(WAYBACK, params={"url": url}, robots=False)
         if fetched.status != 200:
@@ -34,14 +36,19 @@ def _batch(con: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
 
 
 def run(con: sqlite3.Connection, http: Http, *, limit: int = 200) -> dict[str, int]:
-    counts = {"checked": 0, "ok": 0, "archived": 0, "dead": 0}
+    """blocked — robots.txt источника запрещает адрес или недоступен: статус ссылки не меняется, Wayback не
+    спрашивается (запрет роботу — не признак мёртвой ссылки)."""
+    counts = {"checked": 0, "ok": 0, "archived": 0, "dead": 0, "blocked": 0}
     rows = _batch(con, limit)
     if rows:
         store.meta_set(con, "linkcheck_after_id", str(rows[-1]["id"]))
     for row in rows:
         counts["checked"] += 1
         try:
-            alive = http.get(row["url"], robots=False).status < 400
+            alive = http.get(row["url"]).status < 400
+        except RobotsDenied:
+            counts["blocked"] += 1
+            continue
         except FetchError:
             alive = False
         if alive:
