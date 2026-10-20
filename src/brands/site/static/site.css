@@ -476,6 +476,9 @@ body.graph-open { overflow: hidden; }
 .compare-col .badge, .compare-col .note { margin-left: 6px; }
 .step.common::after { background: var(--accent); border-color: var(--accent); }
 .step.common .note { color: var(--accent); }
+/* Сравнение: оговорки итога и плашки колонок, состояния выбора (compare.js, search.js) */
+.compare-col .tags { margin: -6px 0 14px; }
+.compare-notes .note { margin: 4px 0 0; }
 
 @media (max-width: 900px) {
   .grid, .niches { grid-template-columns: repeat(2, 1fr); }

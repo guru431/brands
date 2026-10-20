@@ -308,10 +308,25 @@
     return best ? { kind: "nearest", ref: best } : null;
   }
 
+  /* Итог сравнения двух graph.json: {kind: "top" | "nearest", ref, byMaker} или null. Сначала совпадение ищется в
+     цепочках от товарного знака с обеих сторон — оно говорит об общем праве на марки. Нет такого — в любых цепочках;
+     тогда byMaker: хотя бы одна сторона дошла до общего звена от производителя с этикетки (как «по производителю» на
+     карточке), а общий изготовитель не доказывает, что права на обе марки у одной группы. */
+  function compare(a, b) {
+    function marks(g) {
+      return g.chains.filter(function (c, i) { return ((g.chain_meta || [])[i] || {}).start === "trademark"; });
+    }
+    var res = commonOwner(marks(a), marks(b));
+    if (res) return { kind: res.kind, ref: res.ref, byMaker: false };
+    res = commonOwner(a.chains, b.chains);
+    return res ? { kind: res.kind, ref: res.ref, byMaker: true } : null;
+  }
+
   return {
     FACETS: FACETS, LEVELS: LEVELS, index: index, emptyState: emptyState, parseHash: parseHash, parseState: parseState,
     formatState: formatState, cleanState: cleanState, values: values, select: select, counts: counts,
     byMaker: byMaker, brandRows: brandRows, companyRows: companyRows, groupRows: groupRows, sortRows: sortRows, csv: csv,
-    nodeFor: nodeFor, selectionGraph: selectionGraph, neighbors: neighbors, merge: merge, commonOwner: commonOwner
+    nodeFor: nodeFor, selectionGraph: selectionGraph, neighbors: neighbors, merge: merge, commonOwner: commonOwner,
+    compare: compare
   };
 });

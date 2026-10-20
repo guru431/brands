@@ -7,9 +7,10 @@
   var Core = window.ExploreCore;
   var SIDES = [["a", "Первый бренд"], ["b", "Второй бренд"]];
   var picks = {}, graphs = {}, engine = null, loading = null, graph = null;
-  var ui = { pickers: el("div", "compare-pick"), summary: el("p", "answer"), cols: el("div", "compare-cols"),
-             graph: el("div", "compare-graph") };
-  ui.summary.setAttribute("aria-live", "polite");
+  var ui = { pickers: el("div", "compare-pick"), result: el("div", "compare-result"), summary: el("p", "answer"),
+             notes: el("div", "compare-notes"), cols: el("div", "compare-cols"), graph: el("div", "compare-graph") };
+  ui.result.setAttribute("aria-live", "polite");
+  ui.result.append(ui.summary, ui.notes);
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -126,10 +127,21 @@
     return out;
   }
 
+  /* Плашки ответа — как на карточке бренда (brand.html): по данным на, устарело, по производителю, совместное владение. */
+  function tags(answer) {
+    var p = el("p", "tags");
+    if (answer.as_of) p.appendChild(el("span", "tag asof", "По данным на " + answer.as_of));
+    if (answer.stale) p.appendChild(el("span", "tag stale", "устарело"));
+    if (answer.by_maker) p.appendChild(el("span", "tag", "по производителю"));
+    if (answer.joint) p.appendChild(el("span", "tag", "совместное владение"));
+    return p;
+  }
+
   function column(side, common) {
     var g = graphs[side], col = el("section", "compare-col"), h = el("h2");
     h.appendChild(link(brandName(side), "/brand/" + picks[side] + "/"));
     col.appendChild(h);
+    if (g.answer) col.appendChild(tags(g.answer));
     if (!g.chains.length) col.appendChild(el("p", "empty", "Цепочка владения пока не построена."));
     g.chains.forEach(function (chain) {
       var ol = el("ol", "chain");
@@ -153,16 +165,31 @@
     ui.cols.textContent = "";
     ui.graph.textContent = "";
     if (graph) { graph.destroy(); graph = null; }
+    ui.notes.textContent = "";
     if (!graphs.a || !graphs.b || !picks.a || !picks.b) {
       ui.summary.textContent = "Выберите два бренда.";
       return;
     }
     var a = graphs.a, b = graphs.b, inB = orgs(b.chains);
     var common = orgs(a.chains).filter(function (r) { return inB.indexOf(r) >= 0; });
-    var res = Core.commonOwner(a.chains, b.chains);
+    var res = Core.compare(a, b);
     var pair = "«" + brandName("a") + "» и «" + brandName("b") + "»: ";
-    ui.summary.textContent = pair + (!res ? "по опубликованным данным общих владельцев нет."
-      : (res.kind === "top" ? "общий верхний владелец — " : "общий владелец — ") + nodeName(res.ref) + ".");
+    var what = !res ? "по опубликованным данным общих владельцев нет."
+      : (res.byMaker ? (res.kind === "top" ? "общая группа по производителю — " : "общее звено по производителю — ")
+                     : (res.kind === "top" ? "общий верхний владелец — " : "общий владелец — ")) + nodeName(res.ref) + ".";
+    ui.summary.textContent = pair + what;
+    ui.notes.textContent = "";
+    if (res && res.byMaker) {
+      ui.notes.appendChild(el("p", "note", "Совпадение найдено через производителя с этикетки: общий изготовитель " +
+                                          "не доказывает, что права на обе марки принадлежат одной группе."));
+    }
+    SIDES.forEach(function (s) {
+      var ans = graphs[s[0]].answer;
+      if (ans && ans.stale) {
+        ui.notes.appendChild(el("p", "note", "Данные о «" + brandName(s[0]) + "» устарели (по данным на " + ans.as_of +
+                                            "): звенья цепочки давно не перепроверялись."));
+      }
+    });
     ui.cols.append(column("a", common), column("b", common));
     var show = el("button", "btn", "Показать на графе");
     show.type = "button";
@@ -184,7 +211,7 @@
     ui.inputs[s[0]] = p.input;
     ui.pickers.appendChild(p);
   });
-  app.append(ui.pickers, ui.summary, ui.cols, ui.graph);
+  app.append(ui.pickers, ui.result, ui.cols, ui.graph);
   app.hidden = false;
   var start = Core.parseHash(location.hash);
   SIDES.forEach(function (s) { if (start[s[0]]) choose(s[0], start[s[0]]); });

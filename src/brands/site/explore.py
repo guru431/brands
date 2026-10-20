@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from brands import resolve
 from brands.site import pages, text
 from brands.site.data import Data
 
@@ -85,10 +86,25 @@ def brand_graph(d: Data, brand: dict) -> dict:
     links = [{"s": s, "r": r, "o": _object(e), "p": e["share"], "l": e["level"]}
              for (s, r, o), e in sorted(edges.items())]
     ids = sorted({ref} | {x for link in links for x in (link["s"], link["o"])})
+    category = next((c for c in brand["categories"] if c in d.categories), None)
     return {"brand": brand["id"], "nodes": [_node(d, i) for i in ids], "edges": links,
             "chains": [[{k: s.get(k) for k in ("ref", "kind", "label", "name", "url", "share", "level", "level_label",
                                                "dashed")} for s in pages.chain_view(d, c, ref)["steps"]]
-                       for c in brand["chains"]]}
+                       for c in brand["chains"]],
+            # оговорки карточки (pages.brand_page, answer): сравнение не выдаёт цепочку от этикетки или устаревшую
+            # за доказанную и свежую
+            "answer": {"as_of": text.ru_date(brand["as_of"]), "stale": brand["stale"],
+                       "by_maker": any(c["start"] == "manufacturer" for c in brand["chains"]),
+                       "joint": any(c["joint"] for c in brand["chains"])},
+            "chain_meta": [{"start": c["start"], "open": _open(c)} for c in brand["chains"]],
+            "category": {"name": d.categories[category]["name"], "url": d.category_url(category)} if category else None}
+
+
+def _open(chain: dict) -> bool:
+    """Цепочка не доведена до конца: конец из тех, что ещё заполняются (не исследовано, акционеры не раскрыты,
+    иностранный владелец не прослежен), или конца нет вовсе (кроме совместного владения)."""
+    ends = [s["ref"] for s in chain["steps"] if s["kind"] == "end"]
+    return any(e in resolve.FILLABLE for e in ends) or (not ends and not chain["joint"])
 
 
 def explore_page(d: Data) -> dict:
