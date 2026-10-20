@@ -45,7 +45,9 @@ def foreign_holder_is_org(name: str | None) -> bool:
 
 
 def find_leaks(texts: Iterable[str], forbidden: Iterable[str] = ()) -> list[str]:
-    """Утечки: 12-значные числа (ИНН физлиц) и строки из forbidden (без учёта регистра)."""
+    """Утечки: 12-значные числа (ИНН физлиц) и строки из forbidden (без учёта регистра). ФИО сама функция не
+    распознаёт: без forbidden «0 утечек» значит только «нет 12-значных чисел». Имена проверяют тесты источников —
+    на фикстурах с известными запрещёнными строками (samples.PERSON_STRINGS)."""
     needles = [f.lower() for f in forbidden if f]
     leaks: list[str] = []
     for text in texts:

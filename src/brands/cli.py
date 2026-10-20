@@ -219,13 +219,16 @@ def run_step(ctx: Ctx, name: str, fn: Callable[[], dict]) -> int:
     import sys
 
     from brands import store
+    from brands.llm import LlmError
 
     run_id = store.start_step(ctx.con, name)
     try:
         counts = fn() or {}
     except Exception as exc:  # шаг упал — фиксируем и сообщаем, остальное решает вызывающий
-        store.finish_step(ctx.con, run_id, "failed", f"{type(exc).__name__}: {exc}")
-        print(f"{name}: ошибка: {type(exc).__name__}: {exc}", file=sys.stderr)
+        # в тексте ошибки шлюза LLM бывает ответ модели, а в нём — имена людей: в журнал идёт только тип
+        detail = type(exc).__name__ if isinstance(exc, LlmError) else f"{type(exc).__name__}: {exc}"
+        store.finish_step(ctx.con, run_id, "failed", detail)
+        print(f"{name}: ошибка: {detail}", file=sys.stderr)
         return 1
     status = "partial" if counts.get("stopped") else "ok"
     message = json.dumps(counts, ensure_ascii=False, sort_keys=True)
