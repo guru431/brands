@@ -415,6 +415,9 @@ CYCLES = {
     "weekly": ("girbo", "gaps", "linkcheck"),
     "monthly": ("rospatent", "shelf"),
 }
+# Шаг → шаг, без успеха которого он в цикле не запускается: упавшая сборка не выгружается и не выкладывается.
+# Сборка held — успех resolve (код 0): выгрузка идёт с последней принятой. Остальные шаги друг от друга не зависят.
+DEPENDS = {"export": "resolve", "site": "export", "publish": "site"}
 
 
 def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
@@ -443,15 +446,23 @@ def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
 def run_cycle(ctx: Ctx, name: str) -> int:
     from brands import problems
 
-    failed = [step_name for step_name in CYCLES[name]
-              if run_step(ctx, step_name, lambda step_name=step_name: STEPS[step_name](ctx)) != 0]
+    failed: list[str] = []
+    skipped: list[str] = []  # не запускались и в step_run не пишутся: зависимость упала или сама пропущена
+    for step_name in CYCLES[name]:
+        dep = DEPENDS.get(step_name)
+        if dep in failed or dep in skipped:
+            skipped.append(step_name)
+            print(f"{step_name}: пропущен — не прошёл {dep}")
+        elif run_step(ctx, step_name, lambda step_name=step_name: STEPS[step_name](ctx)) != 0:
+            failed.append(step_name)
     if failed:
+        what = f"В последнем прогоне цикла {name} упали шаги {', '.join(failed)}"
         problems.report(ctx.settings, f"failed:{name}", f"brands {name}: падают шаги",
-                        f"В последнем прогоне цикла {name} упали шаги {', '.join(failed)}.",
+                        what + (f"; пропущены {', '.join(skipped)}." if skipped else "."),
                         f"Подробности — таблица step_run и `journalctl -u brands-{name}.service` на debian.")
     else:  # цикл прошёл без падений — юнит тоже завершился штатно
         problems.clear(ctx.settings, f"failed:{name}", f"unit:brands-{name}.service")
-    noisy = [s for s in CYCLES[name] if s not in failed and _week_of_errors(ctx, s)]
+    noisy = [s for s in CYCLES[name] if s not in failed and s not in skipped and _week_of_errors(ctx, s)]
     if noisy:
         problems.report(ctx.settings, f"noisy:{name}", f"brands {name}: источник неделю отдаёт ошибки",
                         f"Шаги {', '.join(noisy)} неделю подряд получают ошибки источника.",
