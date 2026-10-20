@@ -228,7 +228,9 @@ class Http:
                 # «запретов нет» — только при 4xx. Следующий запуск спросит robots.txt заново.
                 parser = str(exc)
             else:
-                if resp.status_code == 200:
+                if 500 <= resp.status_code < 600:  # 5xx без повторов (501, 505…) — так же недоступен
+                    parser = f"{parts.scheme}://{parts.netloc}/robots.txt: HTTP {resp.status_code}"
+                elif resp.status_code == 200:
                     parser = urllib.robotparser.RobotFileParser()
                     parser.parse(resp.text.splitlines())
             self._robots[host] = parser
