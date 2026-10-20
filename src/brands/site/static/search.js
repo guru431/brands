@@ -6,7 +6,7 @@
   if (!input || !list) return;
   var TYPES = { b: "Бренд", g: "Группа", o: "Компания" };
   var ORDER = { b: 0, g: 1, o: 2 };
-  var engine = null, loading = null, items = [], active = -1;
+  var engine = null, loading = null, items = [], active = -1, seq = 0;
 
   function norm(term) {
     term = term.toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’‘\-]/g, "");
@@ -80,14 +80,17 @@
     select(results.length ? 0 : -1);
   }
   function go(i) { if (items[i]) window.location.href = items[i].u; }
+  /* Номер запроса: ответ показывается, только если после него не было ввода, очистки, Escape и ухода фокуса. */
+  function cancel() { seq++; render([]); }
   function search() {
-    var q = input.value.trim();
+    var q = input.value.trim(), my = ++seq;
     if (q.length < 2) { render([]); return; }
     load().then(function () {
+      if (my !== seq || input.value.trim() !== q) return;
       var found = engine.search(q).slice(0, 10);
       found.sort(function (a, b) { return ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
       render(found);
-    }).catch(function () { render([]); });
+    }).catch(function () { if (my === seq) render([]); });
   }
 
   input.addEventListener("focus", preload);
@@ -95,8 +98,11 @@
   input.addEventListener("keydown", function (ev) {
     if (ev.key === "ArrowDown" && items.length) { ev.preventDefault(); select((active + 1) % items.length); }
     else if (ev.key === "ArrowUp" && items.length) { ev.preventDefault(); select((active - 1 + items.length) % items.length); }
-    else if (ev.key === "Escape") { render([]); }
+    else if (ev.key === "Escape") { cancel(); }
   });
   input.form.addEventListener("submit", function (ev) { ev.preventDefault(); go(active >= 0 ? active : 0); });
-  input.addEventListener("blur", function () { setTimeout(function () { list.hidden = true; }, 150); });
+  input.addEventListener("blur", function () {
+    seq++;
+    setTimeout(function () { if (document.activeElement !== input) render([]); }, 150);
+  });
 })();

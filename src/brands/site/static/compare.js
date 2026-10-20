@@ -6,7 +6,7 @@
   if (!app || !window.ExploreCore || !window.KvGraph) return;
   var Core = window.ExploreCore;
   var SIDES = [["a", "Первый бренд"], ["b", "Второй бренд"]];
-  var picks = {}, graphs = {}, engine = null, loading = null, graph = null;
+  var picks = {}, graphs = {}, failed = {}, req = { a: 0, b: 0 }, engine = null, loading = null, graph = null;
   var ui = { pickers: el("div", "compare-pick"), result: el("div", "compare-result"), summary: el("p", "answer"),
              notes: el("div", "compare-notes"), cols: el("div", "compare-cols"), graph: el("div", "compare-graph") };
   ui.result.setAttribute("aria-live", "polite");
@@ -61,58 +61,107 @@
     history.replaceState(null, "", location.pathname + (parts.length ? "#" + parts.join("&") : ""));
   }
 
+  /* Поле выбора — combobox, как общий поиск (search.js): стрелки, Enter, Escape, aria-activedescendant. Номер запроса
+     отменяет показ выдачи, если поле успели изменить, очистить, закрыть Escape или покинуть, пока грузился индекс. */
   function picker(side, title) {
     var box = el("div", "picker"), label = el("label", "", title), input = el("input"), list = el("ul", "results");
+    var items = [], active = -1, seq = 0;
     input.type = "search";
     input.placeholder = "Название бренда";
     input.id = "pick-" + side;
+    input.autocomplete = "off";
     label.htmlFor = input.id;
+    list.id = input.id + "-list";
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", list.id);
+    input.setAttribute("aria-expanded", "false");
     list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", title);
     list.hidden = true;
-    input.addEventListener("focus", function () { searchEngine().catch(function () {}); });
-    input.addEventListener("input", function () {
-      var q = input.value.trim();
+
+    function mark(i) {
+      active = i;
+      for (var k = 0; k < list.children.length; k++) {
+        list.children[k].setAttribute("aria-selected", k === i ? "true" : "false");
+      }
+      if (i >= 0) input.setAttribute("aria-activedescendant", list.id + "-" + i);
+      else input.removeAttribute("aria-activedescendant");
+    }
+    function show(results) {
+      items = results;
       list.textContent = "";
-      if (q.length < 2) { list.hidden = true; return; }
+      results.forEach(function (doc, i) {
+        var li = el("li", "", doc.n);
+        li.id = list.id + "-" + i;
+        li.setAttribute("role", "option");
+        li.addEventListener("mousedown", function (ev) { ev.preventDefault(); pick(i); });
+        list.appendChild(li);
+      });
+      list.hidden = !results.length;
+      input.setAttribute("aria-expanded", results.length ? "true" : "false");
+      mark(results.length ? 0 : -1);
+    }
+    function cancel() { seq++; show([]); }
+    function pick(i) {
+      var doc = items[i];
+      if (!doc) return;
+      input.value = doc.n;
+      cancel();
+      choose(side, slugOf(doc.u));
+    }
+    function search() {
+      var q = input.value.trim(), my = ++seq;
+      if (q.length < 2) { show([]); return; }
       searchEngine().then(function (e) {
-        list.textContent = "";
-        e.search(q).slice(0, 8).forEach(function (doc) {
-          var li = el("li", "", doc.n);
-          li.setAttribute("role", "option");
-          li.addEventListener("mousedown", function (ev) {
-            ev.preventDefault();
-            input.value = doc.n;
-            list.hidden = true;
-            choose(side, slugOf(doc.u));
-          });
-          list.appendChild(li);
-        });
-        list.hidden = !list.childNodes.length;
-      }).catch(function () { list.hidden = true; });
+        if (my !== seq || input.value.trim() !== q) return;
+        show(e.search(q).slice(0, 8));
+      }).catch(function () { if (my === seq) show([]); });
+    }
+    input.addEventListener("focus", function () { searchEngine().catch(function () {}); });
+    input.addEventListener("input", search);
+    input.addEventListener("keydown", function (ev) {
+      var n = items.length;
+      if (ev.key === "ArrowDown" && n) { ev.preventDefault(); mark((active + 1) % n); }
+      else if (ev.key === "ArrowUp" && n) { ev.preventDefault(); mark((active - 1 + n) % n); }
+      else if (ev.key === "Enter" && n) { ev.preventDefault(); pick(active >= 0 ? active : 0); }
+      else if (ev.key === "Escape") { cancel(); }
     });
-    input.addEventListener("blur", function () { setTimeout(function () { list.hidden = true; }, 150); });
+    input.addEventListener("blur", function () {
+      seq++;
+      setTimeout(function () { if (document.activeElement !== input) show([]); }, 150);
+    });
     box.append(label, input, list);
     box.input = input;
     return box;
   }
 
+  /* Выбор стороны: прежняя цепочка, итог и граф убираются сразу, сторона показывает загрузку; ответ на прежний
+     запрос этой стороны (номер в req) не нужен. */
   function choose(side, slug) {
+    var my = ++req[side];
     picks[side] = slug;
-    delete graphs[side];  // цепочка прежнего бренда не показывается под новым названием
+    delete graphs[side];
+    failed[side] = null;
     save();
+    render();
     window.KvGraph.json("/brand/" + encodeURIComponent(slug) + "/graph.json").then(function (g) {
-      if (picks[side] !== slug) return;  // пока шёл запрос, выбрали другой бренд — поздний ответ не нужен
+      if (req[side] !== my) return;
       graphs[side] = g;
-      var brand = g.nodes.filter(function (n) { return n.id === "brand:" + slug; })[0];
-      ui.inputs[side].value = brand ? brand.n : slug;
+      ui.inputs[side].value = brandName(side);
       render();
-    }).catch(function () { if (picks[side] === slug) ui.summary.textContent = "Бренд не найден: " + slug; });
+    }).catch(function (err) {
+      if (req[side] !== my) return;
+      failed[side] = /HTTP 404$/.test(String(err && err.message)) ? "missing" : "error";
+      render();
+    });
   }
 
+  /* Название стороны: из graph.json, пока его нет — из поля выбора, иначе slug из адреса. */
   function brandName(side) {
     var g = graphs[side], slug = picks[side];
-    var n = g.nodes.filter(function (x) { return x.id === "brand:" + slug; })[0];
-    return n ? n.n : slug;
+    var n = g ? g.nodes.filter(function (x) { return x.id === "brand:" + slug; })[0] : null;
+    return n ? n.n : (g ? slug : ui.inputs[side].value.trim() || slug);
   }
   function nodeName(ref) {
     var all = (graphs.a ? graphs.a.nodes : []).concat(graphs.b ? graphs.b.nodes : []);
@@ -161,13 +210,42 @@
     return col;
   }
 
+  /* Колонка стороны, чья цепочка ещё грузится или не загрузилась: прежняя цепочка в ней не остаётся. */
+  function pending(side) {
+    var col = el("section", "compare-col compare-wait"), name = brandName(side);
+    col.appendChild(el("h2", "", name));
+    if (!failed[side]) {
+      col.appendChild(el("p", "empty", "Загружаем цепочку владения…"));
+    } else if (failed[side] === "missing") {
+      var p = el("p", "error", "Бренд «" + name + "» не найден. ");
+      p.appendChild(link("Все бренды", "/explore/"));
+      col.appendChild(p);
+    } else {
+      col.appendChild(el("p", "error", "Не удалось загрузить цепочку владения."));
+      var retry = el("button", "btn", "Повторить");
+      retry.type = "button";
+      retry.addEventListener("click", function () { choose(side, picks[side]); });
+      col.appendChild(retry);
+    }
+    return col;
+  }
+
   function render() {
     ui.cols.textContent = "";
     ui.graph.textContent = "";
     if (graph) { graph.destroy(); graph = null; }
     ui.notes.textContent = "";
-    if (!graphs.a || !graphs.b || !picks.a || !picks.b) {
-      ui.summary.textContent = "Выберите два бренда.";
+    var picked = SIDES.filter(function (s) { return picks[s[0]]; }).map(function (s) { return s[0]; });
+    var waiting = picked.filter(function (s) { return !graphs[s]; });
+    if (picked.length < 2 || waiting.length) {
+      picked.forEach(function (s) { ui.cols.appendChild(graphs[s] ? column(s, []) : pending(s)); });
+      var names = function (list) { return list.map(function (s) { return "«" + brandName(s) + "»"; }).join(" и "); };
+      var lost = waiting.filter(function (s) { return failed[s] === "error"; });
+      var missing = waiting.filter(function (s) { return failed[s] === "missing"; });
+      ui.summary.textContent = lost.length ? "Не удалось загрузить " + names(lost) + "." :
+        missing.length ? "Бренд не найден: " + names(missing) + "." :
+        waiting.length ? "Загружаем " + names(waiting) + "…" :
+        picked.length ? "Выберите второй бренд." : "Выберите два бренда.";
       return;
     }
     var a = graphs.a, b = graphs.b, inB = orgs(b.chains);
