@@ -251,6 +251,13 @@ def _control_candidates(own: list[Edge], ref: str, controlled: Collection[tuple[
             and ((e.share_exact is not None and e.share_exact > 50) or (ref, e.object) in controlled)}
 
 
+def control_conflict(by_subject: dict[str, list[Edge]], ref: str,
+                     controlled: Collection[tuple[str, str]] = ()) -> bool:
+    """Источники называют у ref разных контролирующих владельцев: цепочка на нём остановлена (controlling → None), и
+    это противоречие, а не совместное владение."""
+    return len(_control_candidates(by_subject.get(ref, []), ref, controlled)) > 1
+
+
 def _other_holder(e: Edge) -> bool:
     """Конец цепочки — сведения о других участниках: с долей больше 0, а без доли — не из FILLABLE (физлица,
     государство, фонд, скрытые сведения, биржа). Явная доля 0 участника не называет."""
@@ -361,7 +368,8 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
     controlled = consolidated(con, edges, owner_pages.load(settings.owner_pages_path))
     tops = top_owners(edges, controlled)
     # юрлица, где источники называют разных контролирующих владельцев: цепочка на них остановлена
-    conflicts = sum(1 for ref, own in index(edges).items() if len(_control_candidates(own, ref, controlled)) > 1)
+    by_subject = index(edges)
+    conflicts = sum(1 for ref in by_subject if control_conflict(by_subject, ref, controlled))
     new_edges = {e.key: e for e in edges}
     changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False
     prev_id = latest_ok_build(con)

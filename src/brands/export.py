@@ -140,7 +140,8 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     as_of = min(s["checked_at"] for s in steps)[:10] if steps else None
     stale = bool(as_of) and (clock.today() - dt.date.fromisoformat(as_of)).days > settings.stale_days
     return {"start": start_kind, "start_ref": start, "top": top,
-            "joint": resolve.controlling(by_subject, top, controlled) is None and len(owners_of_top) >= 2,
+            "joint": (resolve.controlling(by_subject, top, controlled) is None and len(owners_of_top) >= 2
+                      and not resolve.control_conflict(by_subject, top, controlled)),
             "steps": steps, "as_of": as_of, "stale": stale}
 
 
