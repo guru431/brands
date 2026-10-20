@@ -1,6 +1,7 @@
 """Шаг 7. Сборка: утверждения → опубликованные связи, верхние владельцы, журнал изменений, предохранитель."""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import sqlite3
@@ -20,6 +21,11 @@ FILLABLE = {"end:ao_not_disclosed", "end:foreign_untraced", "end:not_researched"
 # Пояснения ГИР БО: годовой документ — снимок, как выписка реестра; старше позапрошлого года не действуют (2Б, 6.1).
 SNAPSHOT_PUBLISHERS = frozenset({"bo.nalog.gov.ru"})
 MAX_DEPTH = 20
+# В долю полки идут товары, которые видели не раньше чем за столько дней до самого свежего наблюдения: строки
+# shelf_item не удаляются, а обход полки — раз в месяц (между обходами до 35 дней). Товар выпадает, когда его нет
+# два обхода подряд; один сорванный обход долей не меняет. Решение владельца 2026-10-12. То же окно — у текущих
+# производителей по этикеткам (shelf_makers); выгрузка берёт его как export.SHELF_FRESH_DAYS.
+SHELF_FRESH_DAYS = 45
 
 
 @dataclass(frozen=True)
@@ -59,7 +65,7 @@ def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[
     subject — только утверждения о нём (для current_claims этого достаточно: снимок реестра — по субъекту)."""
     where, params = ("WHERE c.subject = ?", (subject,)) if subject else ("", ())
     rows = con.execute(
-        "SELECT c.*, s.kind AS source_kind, s.publisher, s.retrieved_at, s.published_at, "
+        "SELECT c.*, s.kind AS source_kind, s.publisher, s.url, s.retrieved_at, s.published_at, "
         "(SELECT k.result FROM claim_check k WHERE k.claim_id = c.id AND k.checked_at >= s.retrieved_at "
         "ORDER BY k.id DESC LIMIT 1) AS check_result "
         f"FROM claim c JOIN source s ON s.id = c.source_id {where}", params)
@@ -67,20 +73,36 @@ def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[
 
 
 def current_claims(claims: list[dict]) -> list[dict]:
-    """По реестрам и пояснениям ГИР БО — только последний снимок пары (субъект, издатель); прежние снимки остаются
-    историей. Пояснения за период раньше позапрошлого года не публикуются: АО возвращается к концу из реестра."""
+    """По реестрам и пояснениям ГИР БО — только последний снимок пары (субъект, издатель); о владельцах с прочих
+    страниц — последняя полученная версия пары (субъект, адрес страницы): разные страницы не смешиваются. Прежние
+    снимки и версии остаются историей. Пояснения за период раньше позапрошлого года не публикуются: АО возвращается
+    к концу из реестра. valid_to — последний день действия отношения: позже него утверждение не действует."""
     def snapshot(c):
-        return c["relation"] in SNAPSHOT and (c["source_kind"] == "registry" or c["publisher"] in SNAPSHOT_PUBLISHERS)
+        if c["source_kind"] == "registry" or c["publisher"] in SNAPSHOT_PUBLISHERS:
+            return (c["subject"], c["publisher"]) if c["relation"] in SNAPSHOT else None
+        return (c["subject"], c["url"]) if c["relation"] in OWNERSHIP else None
 
     expired = f"{clock.today().year - 2}-12-31"
     claims = [c for c in claims
               if not (c["publisher"] in SNAPSHOT_PUBLISHERS and (c.get("published_at") or "") < expired)]
     latest: dict[tuple[str, str], str] = {}
     for c in claims:
-        if snapshot(c):
-            key = (c["subject"], c["publisher"])
+        if key := snapshot(c):
             latest[key] = max(latest.get(key, ""), c["retrieved_at"])
-    return [c for c in claims if not snapshot(c) or c["retrieved_at"] == latest[(c["subject"], c["publisher"])]]
+    today = clock.today().isoformat()
+    return [c for c in claims if (not (key := snapshot(c)) or c["retrieved_at"] == latest[key])
+            and not (c.get("valid_to") and c["valid_to"] < today)]
+
+
+def _live(claims: list[dict]) -> list[dict]:
+    # перепроверка по жалобе: источник больше этого не подтверждает
+    return [c for c in current_claims(claims) if c.get("check_result") != "refuted"]
+
+
+def live_claims(con: sqlite3.Connection) -> list[dict]:
+    """Действующие утверждения: current_claims без опровергнутых перепроверкой — то, на чём стоит сборка. По ним же
+    шаги gaps и girbo выбирают цели: старый снимок реестра юрлицо из очереди не убирает."""
+    return _live(load_claims(con))
 
 
 def _level(evidence: list[dict]) -> str:
@@ -154,17 +176,29 @@ def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], e
     return out
 
 
+def shelf_cutoff(con: sqlite3.Connection) -> str:
+    """Начало окна свежей полки: SHELF_FRESH_DAYS до самого свежего наблюдения shelf_item; полки нет — пустая строка."""
+    latest = con.execute("SELECT MAX(observed_at) FROM shelf_item").fetchone()[0]
+    return (dt.datetime.fromisoformat(latest) - dt.timedelta(days=SHELF_FRESH_DAYS)).isoformat() if latest else ""
+
+
 def shelf_makers(con: sqlite3.Connection,
                  label_errors: Collection[tuple[str, str]] = ()) -> dict[str, frozenset[str]]:
-    """Текущие производители брендов по этикеткам: бренд → юрлица, которые называют его строки shelf_item сейчас
-    (manufacturer_norm разрешён в manufacturer_name). Бренд на полке без разрешённого производителя — пустое
-    множество. Строка из label_errors (ошибка карточки) производителя не называет: звено, опубликованное до записи
-    пары в конфиг, становится устаревшим."""
+    """Текущие производители брендов по этикеткам: бренд → юрлица, которые называют его свежие строки shelf_item
+    (окно shelf_cutoff, как у долей полки; manufacturer_norm разрешён в manufacturer_name). У бренда без свежих строк —
+    по всем его строкам: история остаётся, а в доли он и так не идёт. Бренд на полке без разрешённого производителя —
+    пустое множество. Строка из label_errors (ошибка карточки) производителя не называет: звено, опубликованное до
+    записи пары в конфиг, становится устаревшим."""
     makers: dict[str, set[str]] = defaultdict(set)
     banned = store.label_error_brands(con, label_errors)
-    for brand_id, org_id, maker_norm in con.execute(
-            "SELECT s.brand_id, m.org_id, s.manufacturer_norm FROM shelf_item s "
-            "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved'"):
+    rows = con.execute(
+        "SELECT s.brand_id, m.org_id, s.manufacturer_norm, s.observed_at >= ? FROM shelf_item s "
+        "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved'",
+        (shelf_cutoff(con),)).fetchall()
+    on_shelf = {r[0] for r in rows if r[3]}
+    for brand_id, org_id, maker_norm, fresh in rows:
+        if brand_id in on_shelf and not fresh:
+            continue  # товар пропал с полки, а свежие товары бренда есть
         named = org_id and (maker_norm, brand_id) not in banned
         makers[f"brand:{brand_id}"] |= {f"org:{org_id}"} if named else set()
     return {brand: frozenset(orgs) for brand, orgs in makers.items()}
@@ -182,17 +216,16 @@ def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset
                 makers: dict[str, frozenset[str]] | None = None) -> list[Edge]:
     """makers — текущие производители по этикеткам (shelf_makers); None — без этой проверки."""
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
-    for c in current_claims(claims):
+    for c in _live(claims):
         if c["subject"] in inactive_marks or c["object"] in inactive_marks:
             continue  # знак больше не действует по CSV Роспатента — связи с ним не публикуются
         if makers is not None and _stale_label(c, makers):
             continue  # на этикетке теперь другой производитель
-        if c.get("check_result") == "refuted":
-            continue  # перепроверка по жалобе: источник больше этого не подтверждает
         groups[(c["subject"], c["relation"], c["object"])].append(c)
     edges = []
     for (subject, relation, obj), evidence in groups.items():
-        best = max(evidence, key=lambda e: (LEVEL_RANK[KIND_LEVEL[e["source_kind"]]], e["retrieved_at"]))
+        best = max(evidence, key=lambda e: (LEVEL_RANK[KIND_LEVEL[e["source_kind"]]], e["retrieved_at"],
+                                            e["source_id"]))
         edges.append(Edge(subject, relation, obj, best["share_exact"], best["share_min"], best["share_max"],
                           best["valid_from"], _level(evidence), tuple(sorted({e["source_id"] for e in evidence})),
                           max(e["retrieved_at"] for e in evidence)))
@@ -213,17 +246,32 @@ def consolidated(con: sqlite3.Connection, edges: list[Edge],
                      and any((e.subject, urls.get(sid)) in listed for sid in e.source_ids))
 
 
+def _control_candidates(own: list[Edge], ref: str, controlled: Collection[tuple[str, str]]) -> set[str]:
+    return {e.object for e in own if e.relation == "owner" and e.level != "unconfirmed"
+            and ((e.share_exact is not None and e.share_exact > 50) or (ref, e.object) in controlled)}
+
+
+def _other_holder(e: Edge) -> bool:
+    """Конец цепочки — сведения о других участниках: с долей больше 0, а без доли — не из FILLABLE (физлица,
+    государство, фонд, скрытые сведения, биржа). Явная доля 0 участника не называет."""
+    if e.relation != "chain_end":
+        return False
+    return e.share_exact > 0 if e.share_exact is not None else e.object not in FILLABLE
+
+
 def controlling(by_subject: dict[str, list[Edge]], ref: str,
                 controlled: Collection[tuple[str, str]] = ()) -> str | None:
-    """controlled — звенья consolidated(): контроль по отчёту группы, а не по доле."""
+    """Владелец, который контролирует ref: доля больше половины или звено consolidated() (controlled — контроль по
+    отчёту группы, а не по доле). Два разных таких владельца — противоречие источников: None, цепочка здесь
+    останавливается, порядок строк ничего не решает. Без доли контролирует только единственный подтверждённый
+    владелец, если других участников (_other_holder) нет."""
     own = by_subject.get(ref, [])
+    candidates = _control_candidates(own, ref, controlled)
+    if candidates:
+        return candidates.pop() if len(candidates) == 1 else None
     owners = [e for e in own if e.relation == "owner" and e.level != "unconfirmed"]
-    for e in owners:
-        if (e.share_exact is not None and e.share_exact > 50) or (ref, e.object) in controlled:
-            return e.object
-    if len(owners) == 1 and owners[0].share_exact is None:
-        if not any(e.relation == "chain_end" and e.share_exact for e in own):
-            return owners[0].object
+    if len(owners) == 1 and owners[0].share_exact is None and not any(_other_holder(e) for e in own):
+        return owners[0].object
     return None
 
 
@@ -310,7 +358,10 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
         "WHERE c.relation = 'uses_trademark' AND t.actual = 0"))
     edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
                         inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors))
-    tops = top_owners(edges, consolidated(con, edges, owner_pages.load(settings.owner_pages_path)))
+    controlled = consolidated(con, edges, owner_pages.load(settings.owner_pages_path))
+    tops = top_owners(edges, controlled)
+    # юрлица, где источники называют разных контролирующих владельцев: цепочка на них остановлена
+    conflicts = sum(1 for ref, own in index(edges).items() if len(_control_candidates(own, ref, controlled)) > 1)
     new_edges = {e.key: e for e in edges}
     changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False
     prev_id = latest_ok_build(con)
@@ -334,7 +385,7 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
     status = "held" if held else "ok"
     stats = {"brands": len(tops), "with_owner": sum(1 for _, t in tops.values() if t), "edges": len(edges),
              "ratio_top": round(ratio_top, 4), "ratio_removed": round(ratio_removed, 4), "changes": len(changes),
-             "brands_merged": len(merged), "brands_split": len(split)}
+             "brands_merged": len(merged), "brands_split": len(split), "control_conflicts": conflicts}
     with tx(con):
         build_id = con.execute("INSERT INTO build(created_at, status, stats) VALUES (?, ?, ?)",
                                (clock.now_iso(), status, json.dumps(stats))).lastrowid

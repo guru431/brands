@@ -6,7 +6,7 @@ import re
 import sqlite3
 import sys
 
-from brands import clock, ocr, store
+from brands import clock, ocr, resolve, store
 from brands.db import tx
 from brands.evidence import names_in_full, normalize_text, quote_ref, verify_quote
 from brands.llm import MAX_TEXT, Holder, LlmBadOutput, LlmError, extract_shareholders
@@ -210,16 +210,17 @@ def write(con: sqlite3.Connection, org_id: str, holders: list[Holder], source_id
 
 
 def target_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
-    """АО с концом ao_not_disclosed из реестра и без владельца из реестра; давно проверенные — первыми."""
-    return con.execute(
-        "SELECT DISTINCT o.id, o.name, o.inn, g.checked_at AS girbo_checked_at, g.period AS girbo_period, "
+    """АО с действующим концом ao_not_disclosed из реестра и без действующего владельца из реестра — по
+    resolve.live_claims, как в сборке: владелец из старой выписки АО из очереди не убирает. Давно проверенные —
+    первыми."""
+    registry = [c for c in resolve.live_claims(con) if c["source_kind"] == "registry"]
+    owned = {c["subject"] for c in registry if c["relation"] == "owner"}
+    closed = {c["subject"] for c in registry if c["relation"] == "chain_end" and c["object"] == TARGET_END} - owned
+    return [o for o in con.execute(
+        "SELECT o.id, o.name, o.inn, g.checked_at AS girbo_checked_at, g.period AS girbo_period, "
         "g.correction_id AS girbo_correction_id, g.failures AS girbo_failures FROM org o "
-        "JOIN claim c ON c.subject = 'org:' || o.id AND c.relation = 'chain_end' AND c.object = ? "
-        "JOIN source s ON s.id = c.source_id AND s.kind = 'registry' "
-        "LEFT JOIN girbo_check g ON g.org_id = o.id "
-        "WHERE o.kind = 'ru' AND NOT EXISTS (SELECT 1 FROM claim c2 JOIN source s2 ON s2.id = c2.source_id "
-        "WHERE c2.subject = c.subject AND c2.relation = 'owner' AND s2.kind = 'registry') "
-        "ORDER BY girbo_checked_at IS NOT NULL, girbo_checked_at, o.id", (TARGET_END,)).fetchall()
+        "LEFT JOIN girbo_check g ON g.org_id = o.id WHERE o.kind = 'ru' "
+        "ORDER BY girbo_checked_at IS NOT NULL, girbo_checked_at, o.id") if f"org:{o['id']}" in closed]
 
 
 def _mark(con: sqlite3.Connection, org_id: str, report: Report | None, outcome: str | None) -> None:

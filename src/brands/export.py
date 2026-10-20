@@ -22,10 +22,8 @@ INDEX_LEVELS = {"registry", "company_report"}
 # 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days. Сайт собирается только на
 # своей версии.
 CONTRACT = 5
-# В долю полки идут товары, которые видели не раньше чем за столько дней до самого свежего наблюдения: строки
-# shelf_item не удаляются, а обход полки — раз в месяц (между обходами до 35 дней). Товар выпадает, когда его нет
-# два обхода подряд; один сорванный обход долей не меняет. Решение владельца 2026-10-12.
-SHELF_FRESH_DAYS = 45
+# Окно свежей полки для долей (решение владельца 2026-10-12) — общее со сборкой: resolve.shelf_cutoff.
+SHELF_FRESH_DAYS = resolve.SHELF_FRESH_DAYS
 JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
 ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
@@ -163,10 +161,9 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     retailer_of = {f"org:ru:{inn}": key for key, inns in settings.retailer_inns.items() for inn in inns}
     shelf: dict[str, dict[str, int]] = defaultdict(dict)  # бренд → категория → товаров на полке
     latest = con.execute("SELECT MAX(observed_at) FROM shelf_item").fetchone()[0]
-    cutoff = (dt.datetime.fromisoformat(latest) - dt.timedelta(days=SHELF_FRESH_DAYS)).isoformat() if latest else ""
     for brand_id, category_id, n in con.execute(
             "SELECT brand_id, category_id, COUNT(*) FROM shelf_item WHERE observed_at >= ? GROUP BY 1, 2 "
-            "ORDER BY 1, 2", (cutoff,)):
+            "ORDER BY 1, 2", (resolve.shelf_cutoff(con),)):
         shelf[brand_id][category_id] = n
 
     brands = []

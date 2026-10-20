@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import replace
 
-from brands import clock, pagetext, store
+from brands import clock, pagetext, resolve, store
 from brands.db import tx
 from brands.evidence import (mention_tokens, mentions_any, names_every_word, names_in_full, normalize_text,
                              quote_ref, registrable_domain, verify_quote)
@@ -61,13 +61,14 @@ def page_text(http, url: str, pdf_pages: str | None = None, text_from: str | Non
 
 
 def gap_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Юрлица с оборванной цепочкой (конец из GAP_ENDS) без владельца из реестра; давно проверенные — первыми."""
-    marks = ",".join("?" * len(GAP_ENDS))
-    return con.execute(
-        "SELECT DISTINCT o.* FROM org o JOIN claim c ON c.subject = 'org:' || o.id AND c.relation = 'chain_end' "
-        f"AND c.object IN ({marks}) WHERE NOT EXISTS (SELECT 1 FROM claim c2 JOIN source s ON s.id = c2.source_id "
-        "WHERE c2.subject = c.subject AND c2.relation = 'owner' AND s.kind = 'registry') "
-        "ORDER BY o.gaps_checked_at IS NOT NULL, o.gaps_checked_at, o.id", GAP_ENDS).fetchall()
+    """Юрлица с оборванной цепочкой (действующий конец из GAP_ENDS) без действующего владельца из реестра — по
+    resolve.live_claims, как в сборке: владелец из старой выписки юрлицо из очереди не убирает. Давно проверенные —
+    первыми."""
+    claims = resolve.live_claims(con)
+    owned = {c["subject"] for c in claims if c["relation"] == "owner" and c["source_kind"] == "registry"}
+    broken = {c["subject"] for c in claims if c["relation"] == "chain_end" and c["object"] in GAP_ENDS} - owned
+    return [o for o in con.execute("SELECT * FROM org ORDER BY gaps_checked_at IS NOT NULL, gaps_checked_at, id")
+            if f"org:{o['id']}" in broken]
 
 
 def by_group(claim: ExtractedClaim, page: OwnerPage) -> ExtractedClaim:
