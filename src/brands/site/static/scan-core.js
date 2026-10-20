@@ -33,6 +33,30 @@
     return (10 - sum % 10) % 10 === Number(code[code.length - 1]);
   }
 
+  /* UPC-E (8 цифр: система счисления 0 или 1, шесть цифр, контрольная) → UPC-A (12 цифр); не UPC-E — null.
+     Правило — ZXing UPCEReader.convertUPCEtoUPCA: вставка нулей зависит от последней из шести цифр. Контрольная цифра
+     переносится как есть: проверяет её validCode уже у UPC-A. */
+  function expandUpcE(code) {
+    if (!/^[01]\d{7}$/.test(code)) return null;
+    var d = code.slice(1, 7), last = d[5], body;
+    if (last <= "2") body = d.slice(0, 2) + last + "0000" + d.slice(2, 5);
+    else if (last === "3") body = d.slice(0, 3) + "00000" + d.slice(3, 5);
+    else if (last === "4") body = d.slice(0, 4) + "00000" + d[4];
+    else body = d.slice(0, 5) + "0000" + last;
+    return code[0] + body + code[7];
+  }
+
+  /* Какие коды спросить у Open Food Facts, по порядку; пусто — это не штрихкод товара. Формат камеры (BarcodeDetector)
+     решает сам: upc_e — проверка и запрос по развёрнутому UPC-A. Восемь цифр ручного ввода — сначала EAN-8 (если его
+     сумма верна), затем UPC-A из UPC-E: код бывает верен в обеих трактовках, и угадывать по длине нельзя. */
+  function readings(code, format) {
+    var upca = code.length === 8 ? expandUpcE(code) : null;
+    if (format === "upc_e" && code.length === 8) return upca && validCode(upca) ? [upca] : [];
+    var out = validCode(code) ? [code] : [];
+    if (!format && upca && validCode(upca)) out.push(upca);
+    return out;
+  }
+
   /* Только нужные поля; запрос шлёт scan.js без cookie и без адреса страницы. */
   function productUrl(code) { return OFF + "/api/v2/product/" + code + ".json?fields=code,brands,product_name"; }
 
@@ -54,5 +78,6 @@
     return { state: "unknown_brand", brand: names[0], product: title };
   }
 
-  return { matchKey: matchKey, cleanCode: cleanCode, validCode: validCode, productUrl: productUrl, match: match };
+  return { matchKey: matchKey, cleanCode: cleanCode, validCode: validCode, expandUpcE: expandUpcE, readings: readings,
+           productUrl: productUrl, match: match };
 });

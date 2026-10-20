@@ -117,19 +117,29 @@
     });
   }
 
-  function lookup(code, via) {
+  /* codes — что спросить по порядку (ScanCore.readings): следующий код — только если Open Food Facts не знает
+     предыдущий. Ответ запоминается по всему набору: он один и тот же, пока страница открыта. */
+  function lookup(codes, via) {
     if (busy) return;
-    if (!core.validCode(code)) {
+    if (!codes.length) {
       say(el("p", "Это не похоже на штрихкод товара: нужны все цифры под ним — 8, 12 или 13."));
       return;
     }
-    if (seen[code]) { show(code, seen[code]); return; }
+    var key = codes.join(" ");
+    if (seen[key]) { show(seen[key].code, seen[key].r); return; }
     busy = true;
-    say(el("p", "Ищем " + code + " в Open Food Facts…", "muted"));
-    Promise.all([loadIndex(), ask(code)]).then(function (res) {
-      seen[code] = core.match(res[0], res[1]);
-      show(code, seen[code]);
-      hit("o=" + seen[code].state + "&via=" + via);
+    say(el("p", "Ищем " + codes[0] + " в Open Food Facts…", "muted"));
+    Promise.all([loadIndex(), ask(codes[0])]).then(function (res) {
+      var r = core.match(res[0], res[1]);
+      if (r.state !== "unknown_code" || codes.length < 2) return { code: codes[0], r: r };
+      return ask(codes[1]).then(function (data) {
+        var again = core.match(res[0], data);
+        return { code: again.state === "unknown_code" ? codes[0] : codes[1], r: again };
+      });
+    }).then(function (got) {
+      seen[key] = got;
+      show(got.code, got.r);
+      hit("o=" + got.r.state + "&via=" + via);
     }).catch(function () {
       say(el("p", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз чуть позже."));
       hit("o=error&via=" + via);
@@ -153,10 +163,12 @@
     detector.detect(video).then(function (codes) {
       if (!stream) return;
       for (var i = 0; i < codes.length; i++) {
-        if (core.validCode(codes[i].rawValue)) {
+        // формат детектора решает, как проверять: восемь цифр UPC-E — не EAN-8
+        var found = core.readings(String(codes[i].rawValue || ""), codes[i].format);
+        if (found.length) {
           stopCamera();
-          input.value = codes[i].rawValue;
-          lookup(codes[i].rawValue, "camera");
+          input.value = found[0];
+          lookup(found, "camera");
           return;
         }
       }
@@ -201,7 +213,7 @@
 
   box.querySelector("[data-agree]").addEventListener("click", function () { remember(); open(); });
   camButton.addEventListener("click", startCamera);
-  form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.cleanCode(input.value), "manual"); });
+  form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.readings(core.cleanCode(input.value)), "manual"); });
   document.addEventListener("visibilitychange", function () { if (document.hidden && stream) stopCamera(); });
   if (agreed()) open(); else consent.hidden = false;
 })();
