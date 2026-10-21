@@ -14,6 +14,8 @@
       if (dark) root.setAttribute("data-theme", "dark"); else root.removeAttribute("data-theme");
       store(dark ? "dark" : "light");
       sync();
+      // то, что красит себя скриптом (граф graph.js), перечитывает цвета темы по этому событию
+      document.dispatchEvent(new Event("kv-theme"));
     });
     button.hidden = false;
     sync();

@@ -121,9 +121,13 @@ window.KvGraph = (function () {
     box.append(bar, canvas, legend, panel);
     var highlight = opts.highlight || [], base = {}, added = {}, current = graph;
     graph.nodes.forEach(function (n) { base[n.id] = true; });
-    var cy = window.cytoscape({ container: canvas, elements: [], minZoom: 0.2, maxZoom: 1.8,
-                                style: style(cssVar(box, "--fg", "#1b1f24"), cssVar(box, "--muted", "#5b6470"),
-                                             cssVar(box, "--accent", "#0b5cad")) });
+    function themed() {
+      return style(cssVar(box, "--fg", "#1b1f24"), cssVar(box, "--muted", "#5b6470"), cssVar(box, "--accent", "#0b5cad"));
+    }
+    var cy = window.cytoscape({ container: canvas, elements: [], minZoom: 0.2, maxZoom: 1.8, style: themed() });
+    // смена темы (ui.js): только новая таблица стилей — масштаб, раскладка и раскрытые узлы остаются
+    function retheme() { cy.style(themed()); }
+    document.addEventListener("kv-theme", retheme);
     bar.appendChild(button("Вписать", function () { cy.fit(undefined, 16); }));
     cy.on("tap", "node", function (ev) { show(ev.target.id()); });
     cy.on("tap", function (ev) { if (ev.target === cy) panel.hidden = true; });
@@ -186,7 +190,7 @@ window.KvGraph = (function () {
       drop(ids);
     }
     function hide(id) { drop([id]); }
-    return { destroy: function () { cy.destroy(); } };
+    return { destroy: function () { document.removeEventListener("kv-theme", retheme); cy.destroy(); } };
   }
 
   return { load: load, json: json, mount: mount };
