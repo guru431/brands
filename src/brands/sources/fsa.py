@@ -16,9 +16,12 @@ from typing import TextIO
 
 from brands import clock
 from brands.db import tx
-from brands.persons import is_individual, is_person_inn, mask_person_inns
+from brands.persons import foreign_holder_is_org, is_individual, is_person_inn, mask_person_inns
 
 PASSPORT_URL = "https://fsa.gov.ru/opendata/7736638268-rds/"
+# Поля CSV, которые читает parse_rows (structure-20241001.csv, сверено 2026-10-21).
+FIELDS = ("Номер ДС", "Дата рег", "Статус", "Тип заявителя", "Заявитель", "ИНН Заявителя", "Тип изготовителя",
+          "Изготовитель", "ИНН производителя", "Торговая марка", "Полное наименование")
 PUBLISHER = "fsa.gov.ru"
 TEXT_LIMIT = 400  # знаков полного наименования: дальше марку бренда проба не искала
 _ARCHIVE_RE = re.compile(r"data-\d{8}-structure-\d{8}\.7z")
@@ -40,6 +43,11 @@ CREATE TABLE IF NOT EXISTS decl (period TEXT NOT NULL, archive TEXT NOT NULL, nu
                                  applicant_id INTEGER REFERENCES decl_org(id));
 CREATE INDEX IF NOT EXISTS decl_period ON decl(period);
 """
+
+
+class FormatError(ValueError):
+    """Формат выпуска сменился (нет нужных полей, ни одной декларации с юрлицом): шаг падает — проблема уходит в
+    problems.json, а не грузит месяц пустым и не помечает выпуск загруженным."""
 
 
 @dataclass(frozen=True)
@@ -134,11 +142,16 @@ def _clean(value) -> str:
 
 
 def _side(kind, name, inn) -> tuple[str | None, str | None]:
-    """(название, ИНН) заявителя или изготовителя; физлицо — (None, None) целиком, ИНН не из 10 цифр — None."""
+    """(название, ИНН) заявителя или изготовителя; физлицо — (None, None) целиком, ИНН не из 10 цифр — None. Сторона
+    без ИНН и без типа «юридическое лицо» берётся, только если в названии есть форма юрлица: иначе это может быть имя
+    человека (как у правообладателей Роспатента)."""
     kind, name, inn = _clean(kind).lower(), _clean(name), _clean(inn)
     if not name or is_person_inn(inn) or "индивидуальн" in kind or "физическ" in kind or is_individual(name):
         return None, None
-    return name, inn if len(inn) == 10 and inn.isdigit() else None
+    inn = inn if len(inn) == 10 and inn.isdigit() else None
+    if inn is None and "юридическ" not in kind and not foreign_holder_is_org(name):
+        return None, None
+    return name, inn
 
 
 def _reg_date(value) -> str | None:
@@ -153,7 +166,11 @@ def parse_rows(fh: TextIO) -> Iterator[Decl]:
     """Декларации CSV выпуска без недействительных и без физлиц. Текст — торговая марка и начало полного наименования,
     12-значные числа в нём замаскированы; текст, где упомянут ИП, не берётся вместе с декларацией (в нём ФИО)."""
     csv.field_size_limit(max(csv.field_size_limit(), 1 << 24))  # бывает наименование в сотни тысяч знаков
-    for raw in csv.DictReader(fh, delimiter=";"):
+    reader = csv.DictReader(fh, delimiter=";")
+    missing = [f for f in FIELDS if f not in (reader.fieldnames or ())]
+    if missing:
+        raise FormatError(f"в CSV выпуска нет полей: {', '.join(missing)}")
+    for raw in reader:
         if "недействител" in _clean(raw.get("Статус")).lower():
             continue
         maker = _side(raw.get("Тип изготовителя"), raw.get("Изготовитель"), raw.get("ИНН производителя"))
@@ -216,6 +233,8 @@ def load_member(dcon: sqlite3.Connection, archive: str, member: Member, rows: It
                 count, batch = count + len(batch), []
         dcon.executemany(insert, batch)
         count += len(batch)
+        if not count:  # месяц без единой декларации с юрлицом — сменился формат, прежние строки периода остаются
+            raise FormatError(f"{archive}/{member.name}: ни одной декларации с юрлицом")
         dcon.execute("INSERT OR REPLACE INTO decl_file(period, archive, member, modified, rows) VALUES (?, ?, ?, ?, ?)",
                      (member.period, archive, member.name, member.modified, count))
     return count

@@ -159,19 +159,19 @@ class Http:
             if not self._allowed(url):
                 raise RobotsDenied(f"robots.txt запрещает {url}")
             self._wait(urlsplit(url).hostname or "")
-            with self._client.stream("GET", url, timeout=600, follow_redirects=False) as resp:
-                if resp.next_request is not None:
-                    url = str(resp.next_request.url)
-                    continue
-                if resp.status_code != 200:
-                    raise FetchError(f"{url}: HTTP {resp.status_code}")
-                try:
+            try:
+                with self._client.stream("GET", url, timeout=600, follow_redirects=False) as resp:
+                    if resp.next_request is not None:
+                        url = str(resp.next_request.url)
+                        continue
+                    if resp.status_code != 200:
+                        raise FetchError(f"{url}: HTTP {resp.status_code}")
                     with tmp.open("wb") as fh:
                         for chunk in resp.iter_bytes(1 << 20):
                             fh.write(chunk)
-                except httpx.HTTPError as exc:  # сервер оборвал тело (fsa.gov.ru рвёт выпуски на ~1 ГБ)
-                    tmp.unlink(missing_ok=True)
-                    raise FetchError(f"{url}: обрыв загрузки ({type(exc).__name__})") from exc
+            except httpx.HTTPError as exc:  # нет соединения или сервер оборвал тело (fsa.gov.ru рвёт выпуски на ~1 ГБ)
+                tmp.unlink(missing_ok=True)
+                raise FetchError(f"{url}: обрыв загрузки ({type(exc).__name__})") from exc
             tmp.replace(dest)
             return dest
         raise FetchError(f"{url}: больше {MAX_REDIRECTS} перенаправлений подряд")

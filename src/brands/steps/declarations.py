@@ -7,7 +7,7 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 
-from brands import clock, store
+from brands import clock, makers, store
 from brands.db import tx
 from brands.http import FetchError
 from brands.norm import ascii_key, ascii_words, org_match
@@ -32,8 +32,11 @@ class Candidate:
 
 def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) -> dict:
     """Выпуски, которых ещё нет в зеркале. Оборванный или нечитаемый выпуск пропускается до следующего запуска;
-    архив удаляется сразу после чтения — в нём ФИО предпринимателей."""
+    архив удаляется сразу после чтения — в нём ФИО предпринимателей. Сменившийся формат (fsa.FormatError) роняет шаг."""
     fsa.require_7z()
+    for left in (settings.cache_dir / "fsa").glob("*"):  # прошлый запуск убит до finally: архивы с ФИО не лежат
+        if left.is_file():
+            left.unlink()
     passport = http.get(fsa.PASSPORT_URL)
     if passport.status != 200:
         raise FetchError(f"паспорт набора деклараций: HTTP {passport.status}")
@@ -120,6 +123,9 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
     resolved = dict(con.execute("SELECT name_norm, org_id FROM manufacturer_name WHERE status = 'resolved'").fetchall())
     claimed = {(s.removeprefix("brand:"), o.removeprefix("org:")) for s, o in con.execute(
         "SELECT subject, object FROM claim WHERE relation = 'manufacturer'")}
+    # прошлая сверка: звено, которое поставил сам реестр (юрлицо заведено, утверждение стоит), — тоже прежнее
+    previous = {(r[0], r[1]): tuple(r[2:]) for r in con.execute(
+        "SELECT brand_id, name_norm, outcome, inn, foreign_name, decl_no, source_id, org_id FROM maker_check")}
     sources = dict(dcon.execute("SELECT name, source_id FROM decl_archive").fetchall())
     cands = _candidates(dcon, {key for key, _ in pairs.values() if len(key) >= MIN_KEY})
 
@@ -133,20 +139,25 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
         mine = cands.get(key, []) if len(key) >= MIN_KEY else []
         kinds = [(c, org_match(norm, c.name)) for c in mine]
         strict = {c.inn for c, kind in kinds if kind in STRICT and c.inn}
-        partial = {c.inn for c, kind in kinds if kind == "prefix" and c.inn}
-        by_inn = {inn: _freshest(c for c in mine if c.inn == inn) for inn in strict | partial}
-        prior = resolved.get(norm)
-        if prior and (brand_id, prior) in claimed:
+        # ИНН любой декларации бренда — и под другим названием: прежнее юрлицо, которое декларирует бренд, не опровергнуто
+        by_inn = {inn: _freshest(c for c in mine if c.inn == inn) for inn in {c.inn for c in mine if c.inn}}
+        old = previous.get((brand_id, norm))
+        if old and old[0] in makers.OWN_ORG and old[5] and (brand_id, old[5]) in claimed:
+            prior, kept = old[5], (*old[:5], None)  # без противоречия звено реестра остаётся, как было
+        else:
+            prior = resolved.get(norm)
+            prior, kept = (prior, outcome("none")) if prior and (brand_id, prior) in claimed else (None, None)
+        if prior:
             inn = prior.removeprefix("ru:") if prior.startswith("ru:") else None
             if inn is None:  # зарубежное юрлицо: реестр называет его российскую «дочку», группа та же
-                results[(brand_id, norm)] = outcome("none")
+                results[(brand_id, norm)] = kept
             elif inn in by_inn:
                 results[(brand_id, norm)] = outcome("confirmed", inn, by_inn[inn], prior=prior)
             elif len(strict) == 1:
                 (new,) = strict
                 results[(brand_id, norm)] = outcome("replaced", new, by_inn[new])
             else:
-                results[(brand_id, norm)] = outcome("removed" if strict else "none")
+                results[(brand_id, norm)] = outcome("removed") if strict else kept
         elif len(strict) == 1:
             (new,) = strict
             results[(brand_id, norm)] = outcome("new", new, by_inn[new])

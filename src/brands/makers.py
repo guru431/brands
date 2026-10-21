@@ -8,7 +8,7 @@ from collections.abc import Collection
 
 # исходы, у которых есть декларация самой пары: звено получает и утверждение из реестра
 REGISTRY = ("confirmed", "replaced", "new")
-_OWN_ORG = ("confirmed", "replaced", "new", "new_section", "foreign")
+OWN_ORG = ("confirmed", "replaced", "new", "new_section", "foreign")
 
 
 def label_orgs(con: sqlite3.Connection, retailer_inns: Collection[str]) -> dict[tuple[str, str], str | None]:
@@ -25,7 +25,7 @@ def label_orgs(con: sqlite3.Connection, retailer_inns: Collection[str]) -> dict[
             "LEFT JOIN maker_check k ON k.brand_id = s.brand_id AND k.name_norm = s.manufacturer_norm "
             "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved' "
             "WHERE COALESCE(s.manufacturer_norm, '') != ''"):
-        if outcome in _OWN_ORG:
+        if outcome in OWN_ORG:
             out[(brand_id, norm)] = checked_org
         elif outcome == "removed":
             out[(brand_id, norm)] = None

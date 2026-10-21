@@ -235,6 +235,9 @@ def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
     con.execute("DELETE FROM claim_check WHERE claim_id IN (SELECT id FROM claim WHERE subject = ?)",
                 (ref("brand", old),))
     con.execute("DELETE FROM claim WHERE subject = ?", (ref("brand", old),))
+    # сверка пар с реестром деклараций: у new уже есть та же пара — её строка свежее не хуже
+    con.execute("UPDATE OR IGNORE maker_check SET brand_id = ? WHERE brand_id = ?", (new, old))
+    con.execute("DELETE FROM maker_check WHERE brand_id = ?", (old,))
     con.execute("UPDATE brand_alias SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("DELETE FROM brand WHERE id = ?", (old,))
 
@@ -289,7 +292,8 @@ def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[s
         if row is None:
             continue
         old = row["id"]
-        items = con.execute("SELECT retailer, sku, category_id FROM shelf_item WHERE brand_id = ?", (old,)).fetchall()
+        items = con.execute("SELECT retailer, sku, category_id, manufacturer_norm FROM shelf_item WHERE brand_id = ?",
+                            (old,)).fetchall()
         for section in sorted(sections):
             moved = [r for r in items if section_of(r["category_id"]) == section]
             target = con.execute("SELECT brand_id FROM brand_alias WHERE alias_norm = ?",
@@ -300,6 +304,15 @@ def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[s
                 con, row["name"], namesake_key(key, section), moved[0]["category_id"], row["created_at"], section)
             con.executemany("UPDATE shelf_item SET brand_id = ? WHERE retailer = ? AND sku = ?",
                             [(new, r["retailer"], r["sku"]) for r in moved])
+            # сверка пар с реестром деклараций идёт за товарами: у тёзки тот же ключ бренда и та же этикетка — исход тот
+            # же; у прежнего остаются только пары, чьи товары у него ещё есть
+            con.executemany("INSERT OR IGNORE INTO maker_check(brand_id, name_norm, outcome, inn, foreign_name, decl_no, "
+                            "source_id, org_id, rejected, rejected_at, checked_at) SELECT ?, name_norm, outcome, inn, "
+                            "foreign_name, decl_no, source_id, org_id, rejected, rejected_at, checked_at FROM maker_check "
+                            "WHERE brand_id = ? AND name_norm = ?",
+                            [(new, old, norm) for norm in {r["manufacturer_norm"] for r in moved} if norm])
+            con.execute("DELETE FROM maker_check WHERE brand_id = ? AND NOT EXISTS (SELECT 1 FROM shelf_item s "
+                        "WHERE s.brand_id = maker_check.brand_id AND s.manufacturer_norm = maker_check.name_norm)", (old,))
             # утверждения прежнего бренда с карточек товаров тёзки — и только что перенесённых, и тех, что полка уже
             # отдала тёзке, прочитав карточку после записи в конфиг; любой версии страницы (источник того же адреса)
             cards = ("SELECT source_id FROM shelf_item WHERE brand_id = :new "
