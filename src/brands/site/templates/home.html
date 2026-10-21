@@ -18,7 +18,7 @@
     <p class="chips"><span class="muted small">Например:</span>{% for e in examples %}<a class="chip" href="{{ e.url }}"{% if e.owners %} title="{{ e.owners }}"{% endif %}>{{ e.name }}</a>{% endfor %}</p>
     {% endif %}
     {% if market %}
-    <p class="hero-note">Полка — каталог «Магнита», данные на {{ data_date }}. <a href="/methodology/#shelf">Что входит
+    <p class="hero-note">Полка — каталог «Магнита»{% if shelf.shops %} в {{ shelf.shops }}{% endif %}, данные на {{ shelf.date }}. <a href="/methodology/#shelf">Что входит
       в выборку</a></p>
     <ul class="stats-line">
       {% for s in stats %}<li><b>{{ s.value }}</b> {{ s.label }}</li>{% endfor %}

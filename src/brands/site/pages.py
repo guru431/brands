@@ -602,12 +602,16 @@ def home_page(d: Data, base: str) -> dict:
 
     roots = [c for c in d.categories.values() if not c["parent"]]
     cards = [owner_card(d, ref) for ref in market.ranking(d)]
+    # магазины последнего обхода (categories[].coverage); выгрузка без итогов обхода — без числа
+    shops = {s["code"] for c in d.categories.values() for s in (c.get("coverage") or {}).get("shops", [])}
     collections = [("top", "Крупнейшие по полке", cards),
                    ("foreign", "Международные группы", [c for c in cards if c["foreign"]]),
                    ("ru", "Российские компании", [c for c in cards if not c["foreign"]]),
                    ("private", "Марки сетей", [c for c in cards if c["private"]])]
     return {
         "market": bool(cards),
+        "shelf": {"shops": text.plural(len(shops), ("магазине", "магазинах", "магазинах")) if shops else "",
+                  "date": text.ru_date(d.meta.get("shelf_date") or d.built)},
         "stats": [_stat(len(d.brands), ("бренд на полке", "бренда на полке", "брендов на полке")),
                   _stat(len(d.groups), OWNERS),
                   _stat(len(d.orgs), ("компания в цепочках", "компании в цепочках", "компаний в цепочках")),
