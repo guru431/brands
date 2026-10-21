@@ -48,12 +48,22 @@ def match_key(s: str) -> str:
 
 def ascii_key(s: str) -> str:
     """Как match_key, но буква с диакритикой теряет знак, а не выпадает («L’Oréal» → loreal). match_key не меняется:
-    на нём id брендов и ключ сканера (scan-core.js). Транслит — до NFKD: она разложила бы «й» на «и» и знак."""
-    return re.sub(r"[^a-z0-9]", "", _strip_marks(translit(norm_name(s))))
+    на нём id брендов и ключ сканера (scan-core.js)."""
+    return "".join(ascii_words(s))
+
+
+_TRANSLIT_TABLE = str.maketrans(_TRANSLIT)
+_COMBINING_RE = re.compile(r"[̀-ͯ᪰-᫿᷀-᷿⃐-⃿︠-︯]")
+
+
+def ascii_words(s: str) -> list[str]:
+    """Слова текста ключами ascii_key: склейка подряд идущих слов сравнима с ascii_key названия. Транслит — до NFKD:
+    она разложила бы «й» на «и» и знак. Всё на str.translate и регулярках — текст деклараций идёт миллионами строк."""
+    return re.findall(r"[a-z0-9]+", _strip_marks(norm_name(s).translate(_TRANSLIT_TABLE)))
 
 
 def _strip_marks(s: str) -> str:
-    return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+    return _COMBINING_RE.sub("", unicodedata.normalize("NFKD", s))
 
 
 def org_query(s: str) -> str:

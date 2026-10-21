@@ -218,6 +218,25 @@ CREATE TABLE IF NOT EXISTS girbo_check (
     failures INTEGER NOT NULL DEFAULT 0,
     error TEXT
 );
+-- Сверка пары «бренд + производитель с этикетки» с реестром деклараций Росаккредитации (шаг declarations, месячный).
+-- outcome — исход последней сверки, inn / foreign_name — юрлицо, которое реестр называет у пары; decl_no и source_id —
+-- самая свежая декларация бренда с этим юрлицом. org_id — юрлицо в базе: у confirmed — прежнее, у остальных его
+-- заводит manufacturers по выписке ЕГРЮЛ или записи GLEIF; rejected — почему завести не вышло (rejected_at — когда).
+CREATE TABLE IF NOT EXISTS maker_check (
+    brand_id TEXT NOT NULL REFERENCES brand(id),
+    name_norm TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN
+        ('confirmed', 'replaced', 'removed', 'new', 'new_section', 'foreign', 'none')),
+    inn TEXT CHECK (inn IS NULL OR length(inn) = 10),
+    foreign_name TEXT,
+    decl_no TEXT,
+    source_id INTEGER REFERENCES source(id),
+    org_id TEXT REFERENCES org(id),
+    rejected TEXT,
+    rejected_at TEXT,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (brand_id, name_norm)
+);
 -- Итог последнего чтения страницы из config/owner-pages.toml (шаг gaps) — для очереди ручного пополнения
 -- (owner-pages-queue). detail — адрес и причина ошибки или числа утверждений, у LLM — только тип исключения; текста
 -- страницы и ответа модели здесь нет. truncated — LLM видела только начало текста.

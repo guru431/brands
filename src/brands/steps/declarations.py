@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+from collections import defaultdict
+from dataclasses import dataclass
 
-from brands import store
+from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
+from brands.norm import ascii_key, ascii_words, org_match
 from brands.sources import fsa
+
+OUTCOMES = ("confirmed", "replaced", "removed", "new", "new_section", "foreign", "none")
+MIN_KEY = 3  # ключ бренда короче ищется в тексте деклараций повсюду
+MAX_WORDS = 4  # бренд в тексте — склейка до стольких подряд идущих слов («L'Oréal Paris» — три)
+STRICT = ("exact", "skeleton")
+_CHUNK = 900
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Юрлицо из деклараций бренда: самая свежая из них (reg_date, номер, выпуск)."""
+    inn: str
+    name: str
+    reg_date: str
+    number: str
+    archive: str
 
 
 def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) -> dict:
@@ -46,3 +65,134 @@ def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) ->
         fsa.add_archive(dcon, name, source_id)
         counts["archives_new"] += 1
     return counts
+
+
+def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Candidate]]:
+    """Один проход по зеркалу: ключ бренда → юрлица деклараций, где ключ совпал со склейкой 1–MAX_WORDS подряд
+    идущих слов текста. Склейка обрывается, как только она уже не начало ни одного ключа."""
+    prefixes = {k[:i] for k in keys for i in range(1, len(k) + 1)}
+    best: dict[tuple[str, int], tuple[str, str, str]] = {}  # (ключ, decl_org.id) → самая свежая декларация
+    for text, maker_id, applicant_id, reg_date, number, archive in dcon.execute(
+            "SELECT text, maker_id, applicant_id, reg_date, number, archive FROM decl"):
+        words = ascii_words(text)
+        found = set()
+        for i in range(len(words)):
+            joined = ""
+            for word in words[i:i + MAX_WORDS]:
+                joined += word
+                if joined not in prefixes:
+                    break
+                if joined in keys:
+                    found.add(joined)
+        decl = (reg_date or "", number, archive)
+        for key in found:
+            for org in (maker_id, applicant_id):
+                if org is not None and decl[:2] > best.get((key, org), ("", ""))[:2]:
+                    best[(key, org)] = decl
+    ids = sorted({org for _, org in best})
+    orgs = {}
+    for start in range(0, len(ids), _CHUNK):
+        chunk = ids[start:start + _CHUNK]
+        marks = ", ".join("?" * len(chunk))
+        orgs.update((r[0], (r[1], r[2])) for r in dcon.execute(
+            f"SELECT id, inn, name FROM decl_org WHERE id IN ({marks})", chunk))
+    out: dict[str, list[Candidate]] = defaultdict(list)
+    for (key, org), (reg_date, number, archive) in best.items():
+        out[key].append(Candidate(*orgs[org], reg_date, number, archive))
+    return out
+
+
+def _freshest(cands) -> Candidate | None:
+    return max(cands, key=lambda c: (c.reg_date, c.number), default=None)
+
+
+def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
+    """Сверка всех пар «бренд + производитель с этикетки» (строки полки с непустым производителем) со всеми
+    декларациями зеркала — исход пары в maker_check (спецификация, разделы 4–5). Прежняя пара — название разрешено
+    в manufacturer_name, и утверждение «бренд → производитель → это юрлицо» уже есть: строгое противоречие её
+    исправляет, а без него она остаётся. Новая пара получает юрлицо, только если реестр называет его строго и одно."""
+    pairs = {}  # пара → (ключ бренда, разделы её строк полки)
+    for brand_id, norm, brand_name, categories in con.execute(
+            "SELECT s.brand_id, s.manufacturer_norm, b.name, GROUP_CONCAT(DISTINCT s.category_id) FROM shelf_item s "
+            "JOIN brand b ON b.id = s.brand_id WHERE COALESCE(s.manufacturer_norm, '') != '' "
+            "GROUP BY s.brand_id, s.manufacturer_norm"):
+        pairs[(brand_id, norm)] = (ascii_key(brand_name), {settings.section_of(c) for c in categories.split(",")})
+    resolved = dict(con.execute("SELECT name_norm, org_id FROM manufacturer_name WHERE status = 'resolved'").fetchall())
+    claimed = {(s.removeprefix("brand:"), o.removeprefix("org:")) for s, o in con.execute(
+        "SELECT subject, object FROM claim WHERE relation = 'manufacturer'")}
+    sources = dict(dcon.execute("SELECT name, source_id FROM decl_archive").fetchall())
+    cands = _candidates(dcon, {key for key, _ in pairs.values() if len(key) >= MIN_KEY})
+
+    def outcome(name: str, inn: str | None = None, decl: Candidate | None = None, *, foreign: str | None = None,
+                prior: str | None = None) -> tuple:
+        return (name, inn, foreign, decl.number if decl else None, sources.get(decl.archive) if decl else None, prior)
+
+    results: dict[tuple[str, str], tuple] = {}  # пара → (исход, inn, foreign_name, decl_no, source_id, прежнее юрлицо)
+    open_pairs = []  # новые пары без строгих ИНН: new_section решается, когда известны исходы остальных пар названия
+    for (brand_id, norm), (key, _) in pairs.items():
+        mine = cands.get(key, []) if len(key) >= MIN_KEY else []
+        kinds = [(c, org_match(norm, c.name)) for c in mine]
+        strict = {c.inn for c, kind in kinds if kind in STRICT and c.inn}
+        partial = {c.inn for c, kind in kinds if kind == "prefix" and c.inn}
+        by_inn = {inn: _freshest(c for c in mine if c.inn == inn) for inn in strict | partial}
+        prior = resolved.get(norm)
+        if prior and (brand_id, prior) in claimed:
+            inn = prior.removeprefix("ru:") if prior.startswith("ru:") else None
+            if inn is None:  # зарубежное юрлицо: реестр называет его российскую «дочку», группа та же
+                results[(brand_id, norm)] = outcome("none")
+            elif inn in by_inn:
+                results[(brand_id, norm)] = outcome("confirmed", inn, by_inn[inn], prior=prior)
+            elif len(strict) == 1:
+                (new,) = strict
+                results[(brand_id, norm)] = outcome("replaced", new, by_inn[new])
+            else:
+                results[(brand_id, norm)] = outcome("removed" if strict else "none")
+        elif len(strict) == 1:
+            (new,) = strict
+            results[(brand_id, norm)] = outcome("new", new, by_inn[new])
+        elif strict:  # тёзки
+            results[(brand_id, norm)] = outcome("none")
+        else:
+            open_pairs.append(((brand_id, norm), _freshest(c for c, kind in kinds if kind in STRICT and not c.inn)))
+    for (brand_id, norm), foreign in open_pairs:
+        sections = pairs[(brand_id, norm)][1]
+        inns = {r[1] for p, r in results.items() if p[1] == norm and r[0] in ("confirmed", "replaced", "new")
+                and pairs[p][1] & sections}
+        if len(inns) == 1:
+            results[(brand_id, norm)] = outcome("new_section", inns.pop())
+        elif foreign is not None:
+            results[(brand_id, norm)] = outcome("foreign", None, foreign, foreign=foreign.name)
+        else:
+            results[(brand_id, norm)] = outcome("none")
+    _save(con, results)
+    counts = dict.fromkeys(OUTCOMES, 0)
+    for r in results.values():
+        counts[r[0]] += 1
+    return {"pairs": len(results), **counts}
+
+
+def _save(con: sqlite3.Connection, results: dict[tuple[str, str], tuple]) -> None:
+    """Исходы — вместо прежних; пар, которых больше нет на полке, не остаётся. Юрлицо, заведённое manufacturers, и
+    отказ сохраняются, пока реестр называет у пары то же юрлицо; у confirmed юрлицо — прежнее."""
+    kept = {(r[0], r[1]): tuple(r[2:]) for r in con.execute(
+        "SELECT brand_id, name_norm, inn, foreign_name, org_id, rejected, rejected_at FROM maker_check")}
+    now = clock.now_iso()
+    with tx(con):
+        con.executemany("DELETE FROM maker_check WHERE brand_id = ? AND name_norm = ?", kept.keys() - results.keys())
+        for (brand_id, norm), (name, inn, foreign_name, decl_no, source_id, prior) in results.items():
+            old = kept.get((brand_id, norm))
+            org_id, rejected, rejected_at = old[2:] if old and old[:2] == (inn, foreign_name) else (None, None, None)
+            con.execute(
+                "INSERT OR REPLACE INTO maker_check(brand_id, name_norm, outcome, inn, foreign_name, decl_no, source_id, "
+                "org_id, rejected, rejected_at, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (brand_id, norm, name, inn, foreign_name, decl_no, source_id, prior or org_id, rejected, rejected_at,
+                 now))
+
+
+def run(con: sqlite3.Connection, http, settings) -> dict:
+    """Новые выпуски в зеркало, затем сверка всех пар по всему зеркалу."""
+    dcon = fsa.connect(settings.declarations_path)
+    try:
+        return {**update(con, dcon, http, settings), **check(con, dcon, settings)}
+    finally:
+        dcon.close()
