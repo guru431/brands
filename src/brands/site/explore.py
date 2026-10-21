@@ -91,11 +91,8 @@ def brand_graph(d: Data, brand: dict) -> dict:
             "chains": [[{k: s.get(k) for k in ("ref", "kind", "label", "name", "url", "share", "level", "level_label",
                                                "dashed")} for s in pages.chain_view(d, c, ref)["steps"]]
                        for c in brand["chains"]],
-            # оговорки карточки (pages.brand_page, answer): сравнение не выдаёт цепочку от этикетки или устаревшую
-            # за доказанную и свежую
-            "answer": {"as_of": text.ru_date(brand["as_of"]), "stale": brand["stale"],
-                       "by_maker": any(c["start"] == "manufacturer" for c in brand["chains"]),
-                       "joint": any(c["joint"] for c in brand["chains"])},
+            # оговорки карточки: сравнение не выдаёт цепочку от этикетки или устаревшую за доказанную и свежую
+            "answer": pages.answer_basis(brand),
             "chain_meta": [{"start": c["start"], "open": _open(c)} for c in brand["chains"]],
             "category": {"name": d.categories[category]["name"], "url": d.category_url(category)} if category else None}
 

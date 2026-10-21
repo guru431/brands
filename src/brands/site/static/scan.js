@@ -63,6 +63,7 @@
     if (entry.a) p.appendChild(el("span", "По данным на " + entry.a, "tag asof"));
     if (entry.s) p.appendChild(el("span", "устарело", "tag stale"));
     if (entry.m) p.appendChild(el("span", "по производителю", "tag"));
+    if (entry.j) p.appendChild(el("span", "совместное владение", "tag"));
     return p.childNodes.length ? p : null;
   }
 
