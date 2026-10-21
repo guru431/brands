@@ -55,3 +55,8 @@ def find_leaks(texts: Iterable[str], forbidden: Iterable[str] = ()) -> list[str]
         low = text.lower()
         leaks += [n for n in needles if n in low]
     return leaks
+
+
+def mask_person_inns(text: str) -> str:
+    """12-значные числа (то же правило, что в find_leaks) → «<ИНН>»: в тексте декларации это бывает и артикул, и ИНН."""
+    return _PERSON_INN_RE.sub("<ИНН>", text)

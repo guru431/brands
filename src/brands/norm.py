@@ -46,9 +46,58 @@ def match_key(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", translit(norm_name(s)))
 
 
+def ascii_key(s: str) -> str:
+    """Как match_key, но буква с диакритикой теряет знак, а не выпадает («L’Oréal» → loreal). match_key не меняется:
+    на нём id брендов и ключ сканера (scan-core.js). Транслит — до NFKD: она разложила бы «й» на «и» и знак."""
+    return re.sub(r"[^a-z0-9]", "", _strip_marks(translit(norm_name(s))))
+
+
+def _strip_marks(s: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+
+
 def org_query(s: str) -> str:
     """Название юрлица без российской организационно-правовой формы — для поиска и сравнения."""
     return _SPACES_RE.sub(" ", _RU_FORMS_RE.sub(" ", norm_name(s))).strip()
+
+
+# Зарубежные формы юрлиц — отдельными словами после norm_name: сравнение названий их отбрасывает, как org_query
+# отбрасывает российские («ZUEGG S.P.A.» = «Zuegg»).
+_FOREIGN_FORMS_RE = re.compile(r"(?<!\w)(s\.p\.a|spa|s\.a|sa|s\.r\.l|srl|gmbh|ag|kg|ltd|limited|inc|llc|corp|"
+                               r"corporation|plc|b\.v|bv|n\.v|nv|co)\.?(?!\w)")
+_SKELETON_SKIP = frozenset({"and", "end", "und", "i", "y"})
+_SKELETON_SUBS = (("ph", "f"), ("ck", "k"), ("c", "k"), ("q", "k"), ("w", "v"), ("x", "ks"), ("zh", "z"),
+                  ("kh", "h"), ("ts", "s"), ("ch", "s"), ("sh", "s"))
+
+
+def _org_core(s: str) -> str:
+    """Название юрлица без российской и зарубежной формы."""
+    return _SPACES_RE.sub(" ", _FOREIGN_FORMS_RE.sub(" ", org_query(s))).strip()
+
+
+def skeleton(s: str) -> str:
+    """«Звуковой скелет» названия юрлица без ОПФ: латиница без «и»/«and»/«&», гласных и сдвоенных букв, c/q → k,
+    w → v и т. п. — «Procter & Gamble» и «Проктер энд Гэмбл» дают одно и то же."""
+    words = re.findall(r"[a-z]+", _strip_marks(translit(_org_core(s))))
+    out = "".join(w for w in words if w not in _SKELETON_SKIP)
+    for old, new in _SKELETON_SUBS:
+        out = out.replace(old, new)
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[aeiouy]", "", out))
+
+
+def org_match(label: str, org_name: str) -> str | None:
+    """Одно ли юрлицо называют этикетка и реестр: "exact" — равны ключи без ОПФ, "skeleton" — равны скелеты (не короче
+    4), "prefix" — одно начинается с другого (ключ не короче 5 или скелет не короче 4), иначе None."""
+    lk, ok = ascii_key(_org_core(label)), ascii_key(_org_core(org_name))
+    if lk and lk == ok:
+        return "exact"
+    ls, os_ = skeleton(label), skeleton(org_name)
+    if ls == os_ and len(ls) >= 4:
+        return "skeleton"
+    for (short, long), least in ((sorted((lk, ok), key=len), 5), (sorted((ls, os_), key=len), 4)):
+        if len(short) >= least and long.startswith(short):
+            return "prefix"
+    return None
 
 
 _FORM_SHORT = {"общество с ограниченной ответственностью": "ооо", "публичное акционерное общество": "пао",
