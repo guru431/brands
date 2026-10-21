@@ -128,12 +128,16 @@ def cmd_check_config(ctx: Ctx, args) -> int:
     print(f"db={s.db_path}")
     print(f"cache={s.cache_dir}")
     print(f"export={s.export_dir}")
+    print(f"declarations={s.declarations_path}")
     print(f"site={s.site.out_dir} public={s.site.public}")
     print(f"categories={len(s.categories)}")
+    import shutil
+
     from brands import ocr
 
     missing = ocr.tools_missing()
     print("ocr=ok" if not missing else "ocr=нет: " + ", ".join(missing))  # на example.invalid Tesseract не нужен
+    print("7z=ok" if shutil.which("7z") else "7z=нет")  # шаг declarations; на example.invalid не нужен
     try:
         pages = owner_pages.load(s.owner_pages_path)
     except owner_pages.OwnerPagesError as exc:
@@ -268,6 +272,13 @@ def step_shelf(ctx: Ctx) -> dict:
     from brands.steps import shelf
 
     return shelf.run(ctx.con, ctx.http, ctx.settings)
+
+
+@step("declarations", "загрузить выпуски реестра деклараций Росаккредитации и сверить с ними производителей полки")
+def step_declarations(ctx: Ctx) -> dict:
+    from brands.steps import declarations
+
+    return declarations.run(ctx.con, ctx.http, ctx.settings)
 
 
 @step("manufacturers", "завести юрлица по ИНН из сверки с реестром деклараций и связать с ними бренды")
@@ -473,7 +484,7 @@ def step_recheck(ctx: Ctx) -> dict:
 CYCLES = {
     "nightly": ("reports", "recheck", "manufacturers", "owners", "foreign", "resolve", "export", "site", "publish"),
     "weekly": ("girbo", "gaps", "linkcheck"),
-    "monthly": ("rospatent", "shelf"),
+    "monthly": ("rospatent", "shelf", "declarations"),
 }
 # Шаг → шаг, без успеха которого он в цикле не запускается: упавшая сборка не выгружается и не выкладывается.
 # Сборка held — успех resolve (код 0): выгрузка идёт с последней принятой. Остальные шаги друг от друга не зависят.
