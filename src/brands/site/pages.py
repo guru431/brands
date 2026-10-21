@@ -24,6 +24,7 @@ ITEMS_IN_CATALOG = ("товар в каталоге", "товара в ката�
 # подпись цифры «у трёх крупнейших» на странице ниши, где владельцев меньше трёх
 TOP_OWNERS = {0: "у крупнейших владельцев", 1: "у единственного владельца", 2: "у двух владельцев"}
 NICHE_BRANDS = 6  # марок владельца в строке ниши; остальные — по ссылке в режим изучения
+SHORT_ROWS = 5  # строк короткого рейтинга раздела над матрицей; остальные владельцы — одной строкой
 
 
 def org_link(d: Data, ref: str) -> dict:
@@ -422,6 +423,18 @@ def _row_brands(d: Data, category_id: str, brands: list[tuple[str, float]], face
             "more": {"count": rest, "url": f"/explore/#cat={category_id}&{facet}"} if rest > 0 else None}
 
 
+def _short(d: Data, table: list[dict], lost: dict) -> dict:
+    """Короткий рейтинг раздела: первые SHORT_ROWS владельцев, остальные одной строкой и часть без владельца — она
+    видна и при нуле: ноль здесь — «у всех товаров владелец установлен», а не «данных нет»."""
+    head, rest = table[:SHORT_ROWS], table[SHORT_ROWS:]
+    return {"rows": [{"name": d.name(r["ref"]), "url": d.group_url(r["ref"]), "items": text.amount(r["items"], ITEMS),
+                      "share": text.share(r["share"])} for r in head],
+            "rest": {"label": f"Остальные {text.plural(len(rest), OWNERS)}",
+                     "items": text.amount(sum(r["items"] for r in rest), ITEMS),
+                     "share": text.share(sum(r["share"] for r in rest))} if rest else None,
+            "unknown": {"items": text.amount(lost["items"], ITEMS), "share": text.share(lost["share"])}}
+
+
 def sample_view(d: Data, category_id: str) -> dict:
     """Блок «Выборка» ниши: магазины последнего обхода, даты наблюдения полки и проверки цепочек — раздельно, свежие
     товары и доля тех, у кого группа установлена, предупреждения о неполном обходе и о смене состава выборки."""
@@ -471,6 +484,10 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
             # бренд без владельца — бренд без цепочки: в режиме изучения это уровень «нет»
             "unknown": {**_row_brands(d, category_id, lost["brands"], "lvl=none"), "share": text.share(lost["share"]),
                         "bar": round(market.pct(lost["share"], lead), 1)} if lost["items"] else None,
+            # знаменатель долей: все товары категории, включая марки без владельца
+            "total": text.plural(round(market.whole(d, category_id)), ITEMS),
+            "scope": "в разделе" if section else "в нише",
+            "short": _short(d, table, lost) if section else None,
             "sample": sample_view(d, category_id)}
     rows = category_groups(d, category_id)
     unknown = sorted(b["id"] for b in brands if not b["tops"])

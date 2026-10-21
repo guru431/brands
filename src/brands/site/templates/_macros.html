@@ -99,20 +99,25 @@
 </a>
 {% endmacro %}
 
+{# клетка матрицы: в каждой нише матрицы есть товары, поэтому пустая клетка — ноль (у владельца нет товаров в нише),
+   а не «нет данных»; товары без установленного владельца — отдельной строкой #}
+{% macro matrix_cell(c) %}{% if c.text %}<td{% if c.heat %} class="{{ c.heat }}"{% endif %}>{{ c.text }}</td>{% else %}<td class="zero"><span aria-hidden="true">·</span><span class="sr">0%</span></td>{% endif %}{% endmacro %}
+
 {% macro matrix_table(mx) %}
+<p class="matrix-hint">Таблица шире экрана — прокрутите её вбок; названия владельцев и ниш остаются на месте.</p>
 <div class="matrix-wrap">
   <table class="matrix" style="--niches: {{ mx.niches|length }}">
     <colgroup><col class="c-name">{% for n in mx.niches %}<col>{% endfor %}<col class="c-all"></colgroup>
     <thead><tr><th></th>{% for n in mx.niches %}<th scope="col">{{ link(n) }}</th>{% endfor %}<th scope="col" class="all">Весь раздел</th></tr></thead>
     <tbody>
       {% for r in mx.rows %}
-      <tr><th scope="row" class="row">{{ link(r) }}{% if r.sub %}<small>{{ r.sub }}</small>{% endif %}</th>{% for c in r.cells %}<td{% if c.heat %} class="{{ c.heat }}"{% endif %}>{{ c.text }}</td>{% endfor %}<td class="all">{{ r.share }}</td></tr>
+      <tr><th scope="row" class="row">{{ link(r) }}{% if r.sub %}<small>{{ r.sub }}</small>{% endif %}</th>{% for c in r.cells %}{{ matrix_cell(c) }}{% endfor %}<td class="all">{{ r.share }}</td></tr>
       {% endfor %}
-      <tr class="rest"><th scope="row" class="row">Владелец не установлен</th>{% for c in mx.unknown.cells %}<td>{{ c.text }}</td>{% endfor %}<td class="all">{{ mx.unknown.share }}</td></tr>
+      <tr class="rest"><th scope="row" class="row">Владелец не установлен</th>{% for c in mx.unknown.cells %}{{ matrix_cell(c) }}{% endfor %}<td class="all">{{ mx.unknown.share }}</td></tr>
     </tbody>
   </table>
 </div>
-<p class="legend"><span>Доля полки в нише:</span>{% for cls, label in heat_legend %}<span><i class="{{ cls }}"></i>{{ label }}</span>{% endfor %}</p>
+<p class="legend"><span>Доля полки в нише:</span>{% for cls, label in heat_legend %}<span><i class="{{ cls }}"></i>{{ label }}</span>{% endfor %}<span><b class="zero-key" aria-hidden="true">·</b>0% — нет товаров в нише</span></p>
 {{ share_note() }}
 {% endmacro %}
 

@@ -8,6 +8,7 @@
   <div class="pagehead">
     <h1>{{ title }}</h1>
     <p class="muted"><a href="/explore/#cat={{ category.id }}">Все бренды категории в режиме изучения</a></p>
+    {% if market and children %}<nav class="subnav" aria-label="Ниши раздела"><span class="muted">Ниши раздела:</span> {{ links(children) }}</nav>{% endif %}
   </div>
 
   {% if market %}
@@ -19,6 +20,23 @@
   </div>
   {% endif %}
   {{ kpis(market.stats, note=true) }}
+
+  {% if market.short %}
+  {% set short = market.short %}
+  <section class="block tight">
+    <div class="panel pad">
+      <div class="head"><div><h2>Коротко</h2><p>Первые владельцы раздела по числу товаров в каталоге; остальные — одной строкой.</p></div></div>
+      <ol class="short">
+        {% for r in short.rows %}
+        <li><span class="name">{{ link(r) }}</span><span class="n">{{ r["items"] }}</span><b>{{ r.share }}</b></li>
+        {% endfor %}
+        {% if short.rest %}<li class="rest"><span class="name">{{ short.rest.label }}</span><span class="n">{{ short.rest["items"] }}</span><b>{{ short.rest.share }}</b></li>{% endif %}
+        <li class="rest"><span class="name">Владелец не установлен</span><span class="n">{{ short.unknown["items"] }}</span><b>{{ short.unknown.share }}</b></li>
+      </ol>
+      <p class="share-note"><b>Доля полки</b> — от {{ market.total }} в каталоге «Магнита» {{ market.scope }}, а не доля продаж: первое место здесь — больше всего товаров в каталоге, а не продаж.</p>
+    </div>
+  </section>
+  {% endif %}
 
   {% if matrix %}
   <section class="block tight">
@@ -48,6 +66,7 @@
         </div>
         {% endif %}
       </div>
+      <p class="share-note">Доли — от {{ market.total }} в каталоге «Магнита» {{ market.scope }}, включая марки без установленного владельца.</p>
       {{ share_note() }}
     </div>
   </section>
