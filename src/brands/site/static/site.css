@@ -6,17 +6,22 @@
   --surface-2: #faf9f5;
   --ink: #15171b;
   --ink-2: #454a53;
-  --muted: #747a84;
+  --muted: #676d77;
   --line: #e4e2da;
   --line-2: #cfccc2;
+  /* граница кнопок и полей и рамка фокуса — не меньше 3:1 к поверхностям (WCAG 1.4.11); текст — 4,5:1 (1.4.3).
+     Пары проверяет tests/test_site_contrast.py */
+  --control: #8d8a80;
+  --focus: var(--accent);
   --accent: #1c5cab;
   --accent-soft: #e8f0fb;
   --on-accent: #ffffff;
   --bar: #2a78d6;
   --bar-rest: #c5c8cd;
   --track: #eeede7;
-  /* шкала матрицы: один оттенок, пять ступеней — проверена validate_palette.js --ordinal на обеих поверхностях */
-  --h1: #86b6ef; --h2: #5598e7; --h3: #2a78d6; --h4: #1c5cab; --h5: #104281;
+  /* шкала матрицы: один оттенок, пять ступеней — проверена validate_palette.js --ordinal на обеих поверхностях;
+     порядок по светлоте и контраст числа в клетке (--hN-ink) — tests/test_site_contrast.py */
+  --h1: #86b6ef; --h2: #5598e7; --h3: #2775d1; --h4: #1c5cab; --h5: #104281;
   --h1-ink: #15171b; --h2-ink: #15171b; --h3-ink: #ffffff; --h4-ink: #ffffff; --h5-ink: #ffffff;
   --registry: #1f7a3f;
   --report: #1c5cab;
@@ -41,6 +46,7 @@
   --muted: #8b929d;
   --line: #272c34;
   --line-2: #3a414c;
+  --control: #666d78;
   --accent: #7fb4fb;
   --accent-soft: #15253c;
   --on-accent: #0e1013;
@@ -70,6 +76,8 @@ body {
 }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+/* фокус с клавиатуры — одна рамка для ссылок, кнопок и полей (поля шапки и сегменты рисуют его сами) */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.2; margin: 0; }
 h1 { font-size: 2rem; font-weight: 700; }
 h2 { font-size: 1.35rem; font-weight: 700; }
@@ -106,8 +114,8 @@ p { margin: 0; }
 .top .grow { flex: 1; }
 .search { position: relative; margin: 0; }
 .search input { width: 260px; font: inherit; font-size: 0.94rem; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 8px 36px; outline: none; }
-.search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  border: 1px solid var(--control); border-radius: 10px; padding: 8px 12px 8px 36px; outline: none; }
+.search input:focus { border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
 .search .ico { position: absolute; left: 11px; top: 19px; translate: 0 -50%; width: 16px; height: 16px;
   color: var(--muted); pointer-events: none; }
 .results { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); margin: 0; padding: 6px;
@@ -120,7 +128,7 @@ p { margin: 0; }
 .results .sub { grid-column: 2; font-size: 0.82rem; color: var(--muted); }
 .hint { font-size: 0.85rem; margin: 4px 0 0; color: var(--muted); }
 .theme { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; cursor: pointer;
-  background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); padding: 0; }
+  background: var(--surface); border: 1px solid var(--control); color: var(--ink-2); padding: 0; }
 .theme:hover { border-color: var(--line-2); color: var(--ink); }
 .theme svg { width: 18px; height: 18px; }
 .theme .moon, :root[data-theme="dark"] .theme .sun { display: none; }
@@ -176,7 +184,7 @@ a.chip:hover { border-color: var(--accent); color: var(--accent); text-decoratio
 /* Вкладки (ui.js собирает их из заголовков панелей; без JS панели стоят друг под другом) */
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 16px; }
 .tab { font: inherit; font-size: 0.92rem; padding: 7px 14px; border-radius: 999px; cursor: pointer; color: var(--ink-2);
-  background: transparent; border: 1px solid var(--line); }
+  background: transparent; border: 1px solid var(--control); }
 .tab[aria-selected="true"] { background: var(--ink); color: var(--page); border-color: var(--ink); }
 .pane-title { margin: 0 0 12px; }
 [data-pane] + [data-pane] { margin-top: 28px; }
@@ -380,7 +388,7 @@ svg.map .n-lost text { fill: var(--muted); }
   border-radius: 10px; background: var(--surface-2); }
 .report-form label { display: grid; gap: 4px; min-width: 0; }
 .report-form select, .report-form textarea { width: 100%; font: inherit; padding: 6px 8px; color: var(--ink);
-  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  background: var(--surface); border: 1px solid var(--control); border-radius: 8px; }
 .report-form .btn { justify-self: start; }
 .trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 
@@ -390,7 +398,7 @@ svg.map .n-lost text { fill: var(--muted); }
 .scan-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 0; }
 .scan-form label { display: grid; gap: 4px; font-size: 0.9rem; }
 .scan-form input { width: 13em; max-width: 100%; font: inherit; padding: 6px 8px; color: var(--ink);
-  background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; }
+  background: var(--surface); border: 1px solid var(--control); border-radius: 8px; }
 .scan-result:not(:empty) { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .scan-result h2 { margin: 0 0 0.4rem; }
 .scan-result .tags { margin: 0 0 0.8rem; }
@@ -401,7 +409,7 @@ svg.map .n-lost text { fill: var(--muted); }
 
 /* Кнопки и граф связей (graph.js, card.js) */
 .btn { font: inherit; font-size: 0.9rem; padding: 6px 14px; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--line-2); border-radius: 10px; cursor: pointer; }
+  border: 1px solid var(--control); border-radius: 10px; cursor: pointer; }
 .btn[aria-pressed="true"], .btn:hover { border-color: var(--accent); }
 .graph-inline { margin: 1rem 0 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
   background: var(--surface); }
@@ -443,12 +451,12 @@ body.graph-open { overflow: hidden; }
 .seg { display: inline-flex; margin: 0; padding: 0; border: 0; }
 .seg label { position: relative; }
 .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.seg span { display: inline-block; padding: 6px 12px; border: 1px solid var(--line-2); margin-left: -1px;
+.seg span { display: inline-block; padding: 6px 12px; border: 1px solid var(--control); margin-left: -1px;
   background: var(--surface); }
 .seg label:first-of-type span { border-radius: 10px 0 0 10px; margin-left: 0; }
 .seg label:last-of-type span { border-radius: 0 10px 10px 0; }
 .seg input:checked + span { background: var(--ink); color: var(--page); border-color: var(--ink); font-weight: 600; }
-.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.seg input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
 .explore-body { display: grid; grid-template-columns: 260px 1fr; gap: 24px; align-items: start; }
 .facets { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; }
 .facets fieldset { margin: 0 0 14px; padding: 0; border: 0; }
@@ -457,7 +465,7 @@ body.graph-open { overflow: hidden; }
 .facets label.sub { padding-left: 18px; }
 .facets .n { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
 .facet-q { width: 100%; margin: 0 0 6px; padding: 6px 8px; font: inherit; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--line); border-radius: 8px; }
+  border: 1px solid var(--control); border-radius: 8px; }
 .facets-open, .facets-head { display: none; }
 .count { margin: 0 0 8px; color: var(--muted); }
 .explore-list { list-style: none; margin: 0; padding: 0 20px; background: var(--surface); border: 1px solid var(--line);
@@ -472,7 +480,7 @@ body.graph-open { overflow: hidden; }
 .picker { position: relative; }
 .picker label { display: block; font-weight: 600; margin: 0 0 4px; }
 .picker input { width: 100%; padding: 10px 12px; font: inherit; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--line); border-radius: 10px; }
+  border: 1px solid var(--control); border-radius: 10px; }
 .compare-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 18px; }
 .compare-col { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 20px 22px; }
 .compare-col h2 { margin: 0 0 14px; }
@@ -490,7 +498,7 @@ body.graph-open { overflow: hidden; }
 .compare-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px; }
 .compare-actions .copied { font-size: 0.9rem; color: var(--ink-2); }
 .copy-field { width: min(100%, 420px); font: inherit; font-size: 0.85rem; padding: 4px 8px; margin-left: 4px;
-  color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  color: var(--ink); background: var(--surface); border: 1px solid var(--control); border-radius: 8px; }
 .compare-why { margin: 6px 0 0; padding-left: 18px; font-size: 0.92rem; color: var(--ink-2); overflow-wrap: anywhere; }
 .compare-examples { margin-top: 28px; }
 .compare-examples li { margin: 6px 0; }
