@@ -105,6 +105,10 @@
           </div>
           {% endfor %}
         </div>
+        {% if split %}
+        <p class="split-note">Товары марки поделены между {{ split.groups }} поровну, условно{% if split.each %}: у каждой — по {{ split.each }}{% endif %}. Это договорённость расчёта, а не доля прав, поставок или продаж.
+          Групп несколько, потому что цепочки ведут к разным вершинам: {% for c in split.chains %}{{ c.start }} — {{ link(c.top) }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
+        {% endif %}
         {{ share_note() }}
       </section>
       {% endif %}

@@ -105,6 +105,50 @@ def unknown(d: Data, category_id: str) -> dict:
     return _row(d, UNKNOWN, niches_of(d, category_id), whole(d, category_id))
 
 
+def _groups(d: Data, brand: dict) -> list[str]:
+    return [t for t in brand["tops"] if t in d.orgs]
+
+
+def split_brands(d: Data) -> set[str]:
+    """Бренды с несколькими верхними группами: их товары в долях делятся поровну — договорённость расчёта
+    (спецификация сайта 3, раздел 2), а не измеренная доля прав, поставок или продаж."""
+    if "split_brands" not in d.memo:
+        d.memo["split_brands"] = {b["id"] for b in d.brands.values() if len(_groups(d, b)) > 1}
+    return d.memo["split_brands"]
+
+
+def _category_items(d: Data, brand: dict, niches: list[str]) -> float:
+    return sum(n for c, n in brand["shelf"].items() if c in niches and n > 0)
+
+
+def split(d: Data, category_id: str) -> dict:
+    """Сколько товаров категории поделено условно между несколькими группами и у скольких марок."""
+    niches = niches_of(d, category_id)
+    counts = [_category_items(d, d.brands[b], niches) for b in sorted(split_brands(d))]
+    counts = [n for n in counts if n]
+    return {"items": float(sum(counts)), "brands": len(counts)}
+
+
+def single(d: Data, category_id: str) -> dict:
+    """Доли без условного деления: только марки с одной установленной группой — и знаменатель только их товары.
+    Отдельный вид для сравнения; действующий расчёт (rows) не меняется."""
+    niches = niches_of(d, category_id)
+    by_owner: dict[str, float] = defaultdict(float)
+    unknown_items = 0.0
+    for brand in d.brands.values():
+        n, groups = _category_items(d, brand, niches), _groups(d, brand)
+        if not n or len(groups) > 1:
+            continue
+        if groups:
+            by_owner[groups[0]] += n
+        else:
+            unknown_items += n
+    total = sum(by_owner.values())
+    rows = sorted(by_owner.items(), key=lambda r: (-r[1], d.name(r[0]).casefold(), r[0]))
+    return {"total": total, "split_items": split(d, category_id)["items"], "unknown_items": unknown_items,
+            "rows": [{"ref": ref, "items": n, "share": pct(n, total)} for ref, n in rows]}
+
+
 def owner_items(d: Data, ref: str) -> float:
     return sum(n for by_brand in market(d).cells.get(ref, {}).values() for n in by_brand.values())
 

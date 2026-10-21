@@ -55,7 +55,7 @@
         <div class="rowline">
           <div class="name">{{ link(r) }}<small class="marks">{{ links(r.brands) }}{{ more_brands(r.more) }}</small></div>
           {{ bar(r.bar) }}
-          <div class="val">{{ r.share }}<span class="pos">{{ r["items"] }}</span></div>
+          <div class="val">{{ r.share }}<span class="pos">{{ r["items"] }}</span>{% if r.split %}<span class="pos">{{ r.split }}</span>{% endif %}</div>
         </div>
         {% endfor %}
         {% if market.unknown %}
@@ -67,6 +67,21 @@
         {% endif %}
       </div>
       <p class="share-note">Доли — от {{ market.total }} в каталоге «Магнита» {{ market.scope }}, включая марки без установленного владельца.</p>
+      {% if market.split %}<p class="split-note">{{ market.split }}</p>{% endif %}
+      {% if market.single %}
+      <details class="single">
+        <summary>Без условного деления: только марки с одной установленной группой</summary>
+        <p class="share-note">Другой знаменатель — {{ market.single.total }}: не входят {{ market.single.left_out }}. Это не замена долей выше, а проверка, насколько они зависят от поделённых марок.</p>
+        <div class="rows">
+          {% for r in market.single.rows %}
+          <div class="rowline two">
+            <div class="name">{{ link(r) }}<small>{{ r["items"] }}</small></div>
+            <div class="val">{{ r.share }}</div>
+          </div>
+          {% endfor %}
+        </div>
+      </details>
+      {% endif %}
       {{ share_note() }}
     </div>
   </section>

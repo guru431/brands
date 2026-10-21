@@ -263,6 +263,17 @@ def _basis(chains: list[dict], views: list[dict]) -> dict | None:
             "bound": list(dict.fromkeys(v["steps"][-1]["name"] for v in views))}
 
 
+def _brand_split(d: Data, brand: dict, tops: list[str], items: float) -> dict | None:
+    """Марка с несколькими верхними группами: её товары в долях полки делятся между ними поровну — показать, что это
+    условность расчёта, сколько достаётся каждой и из каких цепочек взялись группы."""
+    if len(tops) < 2:
+        return None
+    return {"groups": f"{len(tops)} группами", "count": len(tops),
+            "each": text.amount(items / len(tops), ITEMS) if items else "",
+            "chains": [{"start": START_LABELS.get(c["start"], "по цепочке владения"), "top": org_link(d, c["top"])}
+                       for c in brand["chains"] if c["top"] in tops]}
+
+
 def answer_basis(brand: dict) -> dict:
     """Оговорки короткого ответа «кто владеет»: дата «по данным на», «устарело», «по производителю» (общий изготовитель
     не доказывает права на марку) и «совместное владение». Одни и те же у карточки бренда, сравнения
@@ -307,6 +318,7 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
         "shelf": [{"niche": {"name": d.categories[n]["name"], "url": d.category_url(n)},
                    "items": f"{text.plural(k, ITEMS)} из {round(market.whole(d, n))}",
                    "share": text.share(market.pct(k, market.whole(d, n)))} for n, k in on_shelf],
+        "split": _brand_split(d, brand, tops, sum(k for _, k in on_shelf)),
         "rivals": _niche_rivals(d, on_shelf[0][0]) if on_shelf else None,
         "scheme": tree.svg(scheme) if scheme else "", "scheme_tree": scheme,
         "same_owner": _same_owner(d, brand),
@@ -423,6 +435,12 @@ def _row_brands(d: Data, category_id: str, brands: list[tuple[str, float]], face
             "more": {"count": rest, "url": f"/explore/#cat={category_id}&{facet}"} if rest > 0 else None}
 
 
+def _row_split(d: Data, row: dict) -> str:
+    """Подпись строки владельца: какая часть его товаров получена условным делением марки между группами."""
+    shared = sum(n for b, n in row["brands"] if b in market.split_brands(d))
+    return f"из них {text.number(shared)} — условно" if shared else ""
+
+
 def _short(d: Data, table: list[dict], lost: dict) -> dict:
     """Короткий рейтинг раздела: первые SHORT_ROWS владельцев, остальные одной строкой и часть без владельца — она
     видна и при нуле: ноль здесь — «у всех товаров владелец установлен», а не «данных нет»."""
@@ -433,6 +451,30 @@ def _short(d: Data, table: list[dict], lost: dict) -> dict:
                      "items": text.amount(sum(r["items"] for r in rest), ITEMS),
                      "share": text.share(sum(r["share"] for r in rest))} if rest else None,
             "unknown": {"items": text.amount(lost["items"], ITEMS), "share": text.share(lost["share"])}}
+
+
+def _split_note(d: Data, category_id: str) -> str:
+    """Пояснение условного деления под долями категории; марок с несколькими группами нет — пусто."""
+    sp = market.split(d, category_id)
+    if not sp["items"]:
+        return ""
+    whole = text.plural(round(market.whole(d, category_id)), ("товара", "товаров", "товаров"))
+    return (f"Из {whole} {text.amount(sp['items'], ITEMS)} — у {text.plural(sp['brands'], ('марки', 'марок', 'марок'))} "
+            f"с несколькими верхними группами: такие товары поделены между группами поровну. Это условность расчёта, "
+            f"а не доля прав, поставок или продаж.")
+
+
+def _single_view(d: Data, category_id: str) -> dict | None:
+    """Вид «без условного деления» — только марки с одной установленной группой, со своим знаменателем."""
+    view = market.single(d, category_id)
+    if not view["split_items"]:
+        return None
+    left = [f"{text.amount(view['split_items'], ITEMS)} марок с несколькими группами"]
+    if view["unknown_items"]:
+        left.append(f"{text.amount(view['unknown_items'], ITEMS)} марок без установленной группы")
+    return {"total": text.amount(view["total"], ITEMS), "left_out": " и ".join(left),
+            "rows": [{"name": d.name(r["ref"]), "url": d.group_url(r["ref"]), "items": text.amount(r["items"], ITEMS),
+                      "share": text.share(r["share"])} for r in view["rows"]]}
 
 
 def sample_view(d: Data, category_id: str) -> dict:
@@ -480,7 +522,7 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
             "rows": [{"name": d.name(r["ref"]), "url": d.group_url(r["ref"]),
                       **_row_brands(d, category_id, r["brands"], f"owner={d.orgs[r['ref']]['slug']}"),
                       "share": text.share(r["share"]), "bar": round(market.pct(r["share"], lead), 1),
-                      "items": text.amount(r["items"], ITEMS)} for r in table],
+                      "items": text.amount(r["items"], ITEMS), "split": _row_split(d, r)} for r in table],
             # бренд без владельца — бренд без цепочки: в режиме изучения это уровень «нет»
             "unknown": {**_row_brands(d, category_id, lost["brands"], "lvl=none"), "share": text.share(lost["share"]),
                         "bar": round(market.pct(lost["share"], lead), 1)} if lost["items"] else None,
@@ -488,6 +530,7 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
             "total": text.plural(round(market.whole(d, category_id)), ITEMS),
             "scope": "в разделе" if section else "в нише",
             "short": _short(d, table, lost) if section else None,
+            "split": _split_note(d, category_id) or None, "single": _single_view(d, category_id),
             "sample": sample_view(d, category_id)}
     rows = category_groups(d, category_id)
     unknown = sorted(b["id"] for b in brands if not b["tops"])
