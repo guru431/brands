@@ -33,6 +33,11 @@ def tx(con: sqlite3.Connection):
 
 
 def seed(con: sqlite3.Connection, settings) -> None:
+    """Справочник категорий по конфигу. Совпадает — ничего не пишется: читающие команды не открывают запись и не
+    ждут блокировку, пока на debian идёт ночной цикл."""
+    have = {r[0]: (r[1], r[2]) for r in con.execute("SELECT id, name, parent_id FROM category")}
+    if all(have.get(c.id) == (c.name, c.parent) for c in settings.categories.values()):
+        return
     with tx(con):
         for c in settings.categories.values():
             con.execute(
