@@ -129,7 +129,7 @@ p { margin: 0; }
 .hint { font-size: 0.85rem; margin: 4px 0 0; color: var(--muted); }
 .theme { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; cursor: pointer;
   background: var(--surface); border: 1px solid var(--control); color: var(--ink-2); padding: 0; }
-.theme:hover { border-color: var(--line-2); color: var(--ink); }
+.theme:hover { border-color: var(--accent); color: var(--ink); }
 .theme svg { width: 18px; height: 18px; }
 .theme .moon, :root[data-theme="dark"] .theme .sun { display: none; }
 :root[data-theme="dark"] .theme .moon { display: block; }
@@ -185,6 +185,7 @@ a.chip:hover { border-color: var(--accent); color: var(--accent); text-decoratio
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 16px; }
 .tab { font: inherit; font-size: 0.92rem; padding: 7px 14px; border-radius: 999px; cursor: pointer; color: var(--ink-2);
   background: transparent; border: 1px solid var(--control); }
+.tab:hover { color: var(--ink); border-color: var(--ink-2); }
 .tab[aria-selected="true"] { background: var(--ink); color: var(--page); border-color: var(--ink); }
 .pane-title { margin: 0 0 12px; }
 [data-pane] + [data-pane] { margin-top: 28px; }
@@ -407,10 +408,43 @@ svg.map .n-lost text { fill: var(--muted); }
 .scan-revoke { margin: 18px 0 0; }
 .scan + .prose { margin-top: 14px; }
 
-/* Кнопки и граф связей (graph.js, card.js) */
+/* Элементы управления и состояния — стандарт в спецификации сайта 3 (раздел «Элементы управления и состояния»).
+   .btn — вторичная кнопка (по умолчанию), .btn.primary — основная, одна на форму или вид; .link — текстовое действие;
+   .tab — вкладка (выбранная — aria-selected). Состояния: :hover; :focus-visible — общая рамка (в начале файла);
+   :disabled или aria-disabled — недоступно; aria-busy="true" — идёт загрузка; .is-error — действие не удалось.
+   Поле ввода — граница --control, ошибка — aria-invalid="true". Зона касания — 44 px на сенсорном экране (ниже). */
 .btn { font: inherit; font-size: 0.9rem; padding: 6px 14px; color: var(--ink); background: var(--surface);
   border: 1px solid var(--control); border-radius: 10px; cursor: pointer; }
-.btn[aria-pressed="true"], .btn:hover { border-color: var(--accent); }
+a.btn { display: inline-block; }
+.btn[aria-pressed="true"], .btn:hover { border-color: var(--accent); text-decoration: none; }
+.btn.primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+.btn.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--ink)); }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; border-color: var(--control); }
+.btn.primary:disabled, .btn.primary[aria-disabled="true"] { background: var(--accent); border-color: var(--accent); }
+.btn[aria-busy="true"] { cursor: progress; }
+.btn[aria-busy="true"]::after { content: ""; display: inline-block; width: 0.8em; height: 0.8em; margin-left: 0.5em;
+  vertical-align: -0.1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  animation: kv-spin 0.8s linear infinite; }
+@keyframes kv-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .btn[aria-busy="true"]::after { animation: none; border-style: dotted; } }
+.btn.is-error { color: var(--stale); border-color: var(--stale); }
+.error, .is-error { color: var(--stale); }
+.link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline;
+  text-underline-offset: 2px; cursor: pointer; }
+.link:hover { text-decoration-thickness: 2px; }
+.link:disabled { color: var(--muted); text-decoration: none; cursor: not-allowed; }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--stale); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-allowed; }
+@media (pointer: coarse) {
+  .btn, .tab { padding-top: 10px; padding-bottom: 10px; }
+  .seg span { padding: 10px 14px; }
+  .theme { width: 44px; height: 44px; }
+  /* текстовое действие стоит в строке: зона касания растёт отступами, строка — нет */
+  button.link { padding: 12px 0; margin: -12px 0; }
+  .search input, .picker input, .facet-q, .scan-form input, .copy-field, .report-form select { min-height: 44px; }
+}
+
+/* Граф связей (graph.js, card.js) */
 .graph-inline { margin: 1rem 0 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
   background: var(--surface); }
 .explore-graph .graph-box, .compare-graph .graph-box { height: 60vh; min-height: 320px; }
@@ -445,9 +479,8 @@ body.graph-open { overflow: hidden; }
   border-bottom: 1px solid var(--line); }
 .th-sort { font: inherit; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer;
   text-align: left; }
-.link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline;
-  cursor: pointer; }
 .explore-top { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 16px; }
+.explore-top .tabs { margin: 0; }
 .seg { display: inline-flex; margin: 0; padding: 0; border: 0; }
 .seg label { position: relative; }
 .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }

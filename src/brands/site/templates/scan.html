@@ -10,7 +10,7 @@
         открытую базу продуктов, которую ведут добровольцы. Оттуда придёт название марки, а владельца мы найдём
         в своих данных. Open Food Facts увидит штрихкод и ваш IP-адрес. Мы штрихкоды не сохраняем: считаем только,
         сколько раз сканером воспользовались и нашёлся ли бренд.</p>
-      <p><button class="btn" type="button" data-agree>Понятно, включить сканер</button></p>
+      <p><button class="btn primary" type="button" data-agree>Понятно, включить сканер</button></p>
     </div>
     <div data-tool hidden>
       <div class="scan-cam" data-cam hidden><video playsinline muted></video>
@@ -20,7 +20,7 @@
       <form class="scan-form">
         <label>Цифры под штрихкодом
           <input name="code" inputmode="numeric" autocomplete="off" maxlength="20" required></label>
-        <button class="btn" type="submit">Найти</button>
+        <button class="btn primary" type="submit">Найти</button>
       </form>
       <div class="scan-result" data-result aria-live="polite"></div>
       <p class="muted small scan-revoke"><button class="link" type="button" data-revoke>Отозвать согласие</button> —

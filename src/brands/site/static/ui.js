@@ -21,6 +21,16 @@
     sync();
   }
 
+  /* Клавиши вкладок (WAI-ARIA APG, Tabs): стрелки — соседняя по кругу, Home и End — крайние; -1 — клавиша не наша.
+     Та же функция — в explore.js (вкладки вида). */
+  function tabStep(key, index, count) {
+    if (key === "ArrowRight") return (index + 1) % count;
+    if (key === "ArrowLeft") return (index + count - 1) % count;
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return -1;
+  }
+
   var tabSets = 0;
   function tabs(box) {
     var panes = box.querySelectorAll("[data-pane]");
@@ -34,6 +44,7 @@
       for (var i = 0; i < panes.length; i++) {
         panes[i].hidden = i !== index;
         buttons[i].setAttribute("aria-selected", i === index ? "true" : "false");
+        buttons[i].setAttribute("tabindex", i === index ? "0" : "-1");  // Tab попадает в ряд один раз
       }
     }
     for (var i = 0; i < panes.length; i++) {
@@ -50,6 +61,13 @@
         panes[index].setAttribute("aria-labelledby", button.id);
         button.textContent = title ? title.textContent : String(index + 1);
         button.addEventListener("click", function () { show(index); });
+        button.addEventListener("keydown", function (ev) {
+          var to = tabStep(ev.key, index, panes.length);
+          if (to < 0) return;
+          ev.preventDefault();
+          show(to);
+          buttons[to].focus();
+        });
         if (title) title.hidden = true;
         buttons.push(button);
         bar.appendChild(button);

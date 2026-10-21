@@ -162,13 +162,20 @@ window.KvGraph = (function () {
       var title = el("p", ""), name = el(n.u ? "a" : "strong", "", n.n), actions = el("p", "");
       if (n.u) name.href = n.u;
       title.appendChild(name);
-      if (n.t === "org" || n.t === "brand") actions.appendChild(button("Раскрыть", function () { expand(id); }));
+      if (n.t === "org" || n.t === "brand") {
+        var open = button("Раскрыть", function () { expand(id, open); });
+        actions.appendChild(open);
+      }
       if (added[id]) actions.appendChild(button("Свернуть", function () { collapse(id); }));
       actions.appendChild(button("Скрыть", function () { hide(id); }));
       panel.append(title, el("p", "muted", KINDS[n.t] + (n.c ? ", " + n.c : "")), actions);
       panel.hidden = false;
     }
-    function expand(id) {
+    function expand(id, trigger) {
+      // состояния кнопки — по стандарту элементов управления (site.css): занята, пока грузятся соседи; сбой — ошибка
+      trigger.disabled = true;
+      trigger.setAttribute("aria-busy", "true");
+      trigger.classList.remove("is-error");
       exploreIndex().then(function (ix) {
         var more = window.ExploreCore.neighbors(ix, id), known = {};
         current.nodes.forEach(function (n) { known[n.id] = true; });
@@ -176,7 +183,12 @@ window.KvGraph = (function () {
         current = window.ExploreCore.merge(current, more);
         render();
         show(id);
-      }).catch(function () { panel.appendChild(el("p", "muted", "Не удалось загрузить соседей.")); });
+      }).catch(function () {
+        trigger.disabled = false;
+        trigger.removeAttribute("aria-busy");
+        trigger.classList.add("is-error");
+        panel.appendChild(el("p", "error", "Не удалось загрузить соседей."));
+      });
     }
     function drop(ids) {
       current = { nodes: current.nodes.filter(function (n) { return ids.indexOf(n.id) < 0; }),

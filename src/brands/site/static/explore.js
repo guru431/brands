@@ -79,6 +79,46 @@
     return box;
   }
 
+  // клавиши вкладок — как в ui.js: стрелки по кругу, Home и End
+  function tabStep(key, index, count) {
+    if (key === "ArrowRight") return (index + 1) % count;
+    if (key === "ArrowLeft") return (index + count - 1) % count;
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return -1;
+  }
+
+  /* Вид результатов — вкладки (role=tab) над одной панелью ui.view; ряд перерисовывается вместе с шапкой,
+     поэтому фокус после стрелки ставится на вкладку из новой разметки (по id). */
+  function viewTabs() {
+    var bar = el("div", "tabs");
+    bar.setAttribute("role", "tablist");
+    bar.setAttribute("aria-label", "Вид");
+    VIEWS.forEach(function (o, index) {
+      var on = o[0] === state.view, tab = btn(o[1], function () { pickView(o[0]); }, "tab");
+      tab.id = "kv-tab-" + o[0];
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+      tab.setAttribute("aria-controls", ui.view.id);
+      tab.setAttribute("tabindex", on ? "0" : "-1");
+      tab.addEventListener("keydown", function (ev) {
+        var to = tabStep(ev.key, index, VIEWS.length);
+        if (to < 0) return;
+        ev.preventDefault();
+        pickView(VIEWS[to][0]);
+        document.getElementById("kv-tab-" + VIEWS[to][0]).focus();
+      });
+      bar.appendChild(tab);
+    });
+    return bar;
+  }
+  function pickView(v) {
+    if (v === state.view) return;
+    var s = copy(state);
+    s.view = v;
+    setState(s);
+  }
+
   function skeleton() {
     app.textContent = "";
     ui.top = el("div", "explore-top");
@@ -91,6 +131,8 @@
     ui.count = el("p", "count");
     ui.count.setAttribute("aria-live", "polite");
     ui.view = el("div", "view");
+    ui.view.id = "kv-view";
+    ui.view.setAttribute("role", "tabpanel");
     ui.results.append(ui.count, ui.view);
     ui.body.append(ui.facets, ui.results);
     app.append(ui.top, ui.body);
@@ -115,8 +157,9 @@
     ui.top.textContent = "";
     ui.top.append(
       segmented("Показать", TYPES, state.type, function (v) { var s = copy(state); s.type = v; s.sort = "name"; setState(s); }),
-      segmented("Вид", VIEWS, state.view, function (v) { var s = copy(state); s.view = v; setState(s); }),
+      viewTabs(),
       ui.open);
+    ui.view.setAttribute("aria-labelledby", "kv-tab-" + state.view);
     ui.open.textContent = active(state) ? "Фильтры (" + active(state) + ")" : "Фильтры";
   }
 
@@ -158,7 +201,7 @@
       head.append(el("strong", "", "Фильтры"), key(btn("Сбросить", function () {
         Core.FACETS.forEach(function (f) { pending[f] = []; });
         renderFacets();
-      }), "reset"), key(btn("Применить", function () { closeDrawer(true); }), "apply"));
+      }), "reset"), key(btn("Применить", function () { closeDrawer(true); }, "btn primary"), "apply"));
       ui.facets.appendChild(head);
     }
     Core.FACETS.forEach(function (f) {
