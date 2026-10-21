@@ -19,9 +19,9 @@ from brands.norm import is_generic, norm_name, translit
 
 INDEX_LEVELS = {"registry", "company_report"}
 # Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days;
-# 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days. Сайт собирается только на
-# своей версии.
-CONTRACT = 5
+# 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days; 6 — categories[].coverage
+# (охват и свежесть полки по итогам обхода), meta.shelf_date. Сайт собирается только на своей версии.
+CONTRACT = 6
 # Окно свежей полки для долей (решение владельца 2026-10-12) — общее со сборкой: resolve.shelf_cutoff.
 SHELF_FRESH_DAYS = resolve.SHELF_FRESH_DAYS
 JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
@@ -145,6 +145,42 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
             "steps": steps, "as_of": as_of, "stale": stale}
 
 
+def _crawl_runs(con: sqlite3.Connection) -> dict[str, dict[str, list[sqlite3.Row]]]:
+    """Итоги обхода полки (shelf_crawl): категория → начало прогона → строки магазинов."""
+    runs: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    for r in con.execute("SELECT run_at, shop, category_id, products, complete FROM shelf_crawl ORDER BY id"):
+        runs[r["category_id"]][r["run_at"]].append(r)
+    return runs
+
+
+def _coverage(ids: set[str], crawls, brands: list[dict], settings) -> dict:
+    """Охват полки категории (ниши или раздела с его нишами) для блока «Выборка» сайта. Прогон полный, когда полны все
+    его строки в этих нишах; listed — товаров в списках категорий за прогон, по магазинам (товар в двух магазинах —
+    дважды): им сравнивается состав выборки. fresh_items и owned_items — свежие товары, как у долей, и те из них, у
+    чьего бренда установлена группа. Итогов обхода нет (база до них) — поля обхода пусты."""
+    runs: dict[str, list] = defaultdict(list)
+    for c in sorted(ids):
+        for run_at, rows in crawls.get(c, {}).items():
+            runs[run_at] += rows
+    order = sorted(runs)
+    last = order[-1] if order else None
+    full = [r for r in order if all(row["complete"] for row in runs[r])]
+    shops: dict[str, bool] = {}
+    for row in runs.get(last, []):
+        shops[row["shop"]] = shops.get(row["shop"], True) and bool(row["complete"])
+    place = {s: i for i, s in enumerate(settings.magnit_shops)}
+    prev = [r for r in full if r < last] if last else []
+    items = [(n, bool(b["tops"])) for b in brands for c, n in b["shelf"].items() if c in ids]
+    return {"crawled_at": last[:10] if last else None,
+            "shops": [{"code": s, "name": settings.magnit_shop_names.get(s), "complete": ok}
+                      for s, ok in sorted(shops.items(), key=lambda s: (place.get(s[0], len(place)), s[0]))],
+            "partial": not all(shops.values()),
+            "full_at": full[-1][:10] if full else None,
+            "listed": sum(row["products"] for row in runs[last]) if last else None,
+            "listed_prev_full": sum(row["products"] for row in runs[prev[-1]]) if prev else None,
+            "fresh_items": sum(n for n, _ in items), "owned_items": sum(n for n, owned in items if owned)}
+
+
 def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     edges = resolve.load_build_edges(con, build_id)
     by_subject = resolve.index(edges)
@@ -265,15 +301,19 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     rechecked = {f"{s}|{r}|{o}": at[:10] for s, r, o, at in con.execute(RECHECKED_SQL)}
     build = con.execute("SELECT created_at FROM build WHERE id = ?", (build_id,)).fetchone()
     data_date = con.execute(DATA_DATE_SQL, (build_id,)).fetchone()[0]
+    crawls = _crawl_runs(con)
     return {
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
                  "contract": CONTRACT, "data_date": max(data_date, latest[:10]) if latest else data_date,
+                 "shelf_date": latest[:10] if latest else None,  # самое свежее наблюдение полки
                  "stale_days": settings.stale_days, "shelf_fresh_days": SHELF_FRESH_DAYS,
                  "license": "CC BY 4.0", "attribution": ATTRIBUTION, "retailers": settings.retailer_names,
                  "counts": {"brands": len(brands), "orgs": len(orgs), "edges": len(edges)}},
         "brands": brands, "orgs": orgs,
         "groups": [{**g, "by_category": dict(g["by_category"])} for _, g in sorted(groups.items())],
-        "categories": [{"id": c.id, "name": c.name, "parent": c.parent, "brands": counts_by_category.get(c.id, 0)}
+        "categories": [{"id": c.id, "name": c.name, "parent": c.parent, "brands": counts_by_category.get(c.id, 0),
+                        "coverage": _coverage({c.id} | {s.id for s in settings.categories.values() if s.parent == c.id},
+                                              crawls, brands, settings)}
                        for c in settings.categories.values()],
         "trademarks": trademarks,
         "edges": [{"subject": e.subject, "relation": e.relation, "object": e.object, "share": e.share_exact,
