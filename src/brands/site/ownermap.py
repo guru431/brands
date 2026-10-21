@@ -2,8 +2,6 @@
 (спецификация 2026-10-13-brands-owner-map-design); там же индекс поиска по карте и список групп."""
 from __future__ import annotations
 
-import json
-
 from markupsafe import Markup, escape
 
 from brands.site import market, text, tree
@@ -168,15 +166,16 @@ def _brand_id(url: str) -> str:
 
 
 def index(sheet: dict) -> list[dict]:
-    """Индекс поиска по карте (static/map.js): группы в порядке листа, затем марки по названию. t — g или b, k — slug
-    группы или id бренда (адрес участка #g=<k>, #b=<k>), n — название, s — подпись строки, u — страница группы,
-    g — дерево марки, x y w h — прямоугольник на листе. Марка в нескольких деревьях — одна строка: ведёт к первому
+    """Индекс поиска по карте — файл /map/index.json (static/map.js): группы в порядке листа, затем марки по названию.
+    t — g или b, k — slug группы или id бренда (адрес участка #g=<k>, #b=<k>), n — название, s — подпись строки,
+    u — страница группы, g — дерево марки, x y w h — плашка марки на листе. Прямоугольник группы скрипт берёт из SVG
+    (дерево с id «g=<slug>»): #g= работает и без индекса. Марка в нескольких деревьях — одна строка: ведёт к первому
     дереву, подпись называет всех владельцев."""
     groups, brands, owners = [], {}, {}
     for t in sheet["trees"]:
         root = t["root"]
         groups.append({"t": "g", "k": t["slug"], "n": root["name"], "s": text.plural(len(_brand_urls(root)), BRANDS),
-                       "u": root["url"], "x": t["x"], "y": t["y"], "w": t["w"], "h": t["h"]})
+                       "u": root["url"]})
         for n in _brand_nodes(root):
             key = _brand_id(n["url"])
             brands.setdefault(key, {"t": "b", "k": key, "n": n["name"], "u": root["url"], "g": t["slug"],
@@ -190,13 +189,6 @@ def index(sheet: dict) -> list[dict]:
     for key, entry in brands.items():
         entry["s"] = ", ".join(owners[key]) if key in owners else "владелец не установлен"
     return groups + sorted(brands.values(), key=lambda e: (e["n"].casefold(), e["k"]))
-
-
-def index_json(sheet: dict) -> Markup:
-    """Индекс для <script type="application/json">: кириллица как есть, а < > & — \\u-последовательностями, чтобы
-    название с «</script>» не закрыло тег."""
-    raw = json.dumps(index(sheet), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    return Markup(raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
 
 
 def group_rows(sheet: dict) -> list[dict]:

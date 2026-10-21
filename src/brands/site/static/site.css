@@ -415,7 +415,6 @@ svg.map .n-lost text { fill: var(--muted); }
 .map-find { margin: 0 0 12px; }
 .map-search { max-width: 420px; }
 .map-search input { width: 100%; }
-.map-find .hint:empty { display: none; }
 .map-picked { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; }
 .map-picked-name { font-weight: 650; margin-right: 4px; }
 .map-groups { margin: 0 0 12px; }

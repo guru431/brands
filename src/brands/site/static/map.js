@@ -88,23 +88,36 @@
     if (moved) { e.preventDefault(); moved = false; }
   }, true);
 
-  /* Поиск по карте. Индекс (ownermap.index): группа и марка → прямоугольник на листе. Выбор прокручивает панель к
-     участку, подсвечивает его и пишет адрес #g=<slug> или #b=<id>; на узком экране — без масштаба. */
-  var find = document.querySelector("div.map-find"), data = document.getElementById("map-index");
-  if (!find || !data) return;
-  var entries;
-  try { entries = JSON.parse(data.textContent); } catch (e) { return; }
+  /* Поиск по карте. Индекс /map/index.json (ownermap.index) догружается при первом фокусе в поле или по адресу #b=.
+     Выбор прокручивает панель к участку, подсвечивает его и пишет адрес #g=<slug> или #b=<id>; на узком экране — без
+     масштаба. Группе индекс не нужен: её участок — дерево с id «g=<slug>» в SVG, так #g= работает и без скрипта. */
+  var find = document.querySelector("div.map-find");
+  if (!find) return;
+  var box = find.querySelector("div.map-search");
   var input = document.getElementById("map-q"), list = document.getElementById("map-q-results");
   var status = document.getElementById("map-q-status"), picked = find.querySelector("p.map-picked");
   var pickedName = picked.querySelector("span.map-picked-name"), open = picked.querySelector("a.map-open");
   var TYPES = { g: "Группа", b: "Бренд" }, LIMIT = 10;
-  var byKey = {}, found = [], active = -1, lit = [], current = null;
+  var entries = null, loading = null, byKey = {}, found = [], active = -1, lit = [], current = null, seq = 0;
+  var again = null;  // что повторяет «Повторить»: поиск по вводу или участок из адреса
 
   /* Как norm в search.js: регистр, ё/е, кавычки; дефис — как пробел (там слова по нему делит MiniSearch). */
   function norm(s) {
     return s.toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’‘]/g, "").replace(/[\s\-‐–—]+/g, " ").trim();
   }
-  entries.forEach(function (e, i) { e.i = i; e.key = norm(e.n); byKey[e.t + "=" + e.k] = e; });
+  function load() {
+    if (loading) return loading;
+    loading = fetch("/map/index.json", { credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) throw new Error("map/index.json: HTTP " + r.status);
+      return r.json();
+    }).then(function (rows) {
+      rows.forEach(function (e, i) { e.i = i; e.key = norm(e.n); byKey[e.t + "=" + e.k] = e; });
+      entries = rows;
+    });
+    // сбой (сеть, 5xx) не запоминается: следующий фокус, ввод или «Повторить» загрузят индекс заново
+    loading.catch(function () { loading = null; });
+    return loading;
+  }
 
   /* Совпадение: 0 — полное, 1 — начало названия, 2 — начало слова, 3 — внутри слова; нет — −1. */
   function rank(e, q) {
@@ -112,9 +125,8 @@
     if (at < 0) return -1;
     return e.key === q ? 0 : at === 0 ? 1 : e.key.charAt(at - 1) === " " ? 2 : 3;
   }
-  function search(text) {
+  function match(text) {
     var q = norm(text), out = [];
-    if (!q) return out;
     entries.forEach(function (e) { var r = rank(e, q); if (r >= 0) out.push({ r: r, e: e }); });
     out.sort(function (a, b) { return a.r - b.r || (a.e.t === b.e.t ? a.e.i - b.e.i : a.e.t === "g" ? -1 : 1); });
     return out.slice(0, LIMIT).map(function (x) { return x.e; });
@@ -150,6 +162,33 @@
     input.setAttribute("aria-expanded", results.length ? "true" : "false");
     select(results.length ? 0 : -1);
   }
+  /* Состояние под полем, как в поиске сайта (search.js): «загружаем», «найдено N» (только для диктора), «ничего не
+     найдено», «не удалось загрузить» с повтором; без состояния — пусто. */
+  function say(state, n) {
+    status.textContent = "";
+    status.className = state && state !== "found" ? "results status" : "sr";
+    if (state === "loading") status.textContent = "Загружаем поиск по карте…";
+    else if (state === "found") status.textContent = "Найдено вариантов: " + n;
+    else if (state === "none") status.textContent = "На карте ничего не найдено.";
+    else if (state === "error") {
+      var retry = document.createElement("button");
+      retry.type = "button"; retry.className = "btn"; retry.textContent = "Повторить";
+      retry.addEventListener("click", function () { input.focus(); again(); });
+      status.append("Не удалось загрузить поиск по карте. ", retry);
+    }
+  }
+  /* Номер запроса: ответ показывается, только если после него не было ввода, Escape и ухода фокуса. */
+  function search() {
+    var q = input.value, my = ++seq;
+    if (!norm(q)) { render([]); say(""); return; }
+    if (!entries) say("loading");
+    load().then(function () {
+      if (my !== seq || input.value !== q) return;
+      var results = match(q);
+      render(results);
+      say(results.length ? "found" : "none", results.length);
+    }).catch(function () { if (my === seq) { render([]); again = search; say("error"); } });
+  }
 
   /* Начало участка в панели: середина, а если участок больше панели — его левый или верхний край у поля панели. */
   function toward(start, size, room) {
@@ -173,11 +212,22 @@
     lit = [];
     current = null;
   }
+  /* Группа из SVG: участок — сдвиг дерева (transform) и его подложка rect.hit; название и страница — у плашки
+     владельца (её <title> и ссылка). Нет такого дерева — null. */
+  function group(slug) {
+    var tree = document.getElementById("g=" + slug);
+    if (!tree) return null;
+    var at = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(tree.getAttribute("transform"));
+    var hit = tree.querySelector("rect.hit"), top = tree.querySelector("g.n-top");
+    return { t: "g", k: slug, n: top.querySelector("title").textContent, u: top.parentNode.getAttribute("href"),
+             x: Number(at[1]) + Number(hit.getAttribute("x")), y: Number(at[2]) + Number(hit.getAttribute("y")),
+             w: Number(hit.getAttribute("width")), h: Number(hit.getAttribute("height")) };
+  }
   function show(e) {
     unlight();
     current = e;
-    var box = document.getElementById("g=" + (e.t === "g" ? e.k : e.g));
-    if (box) light(box);
+    var tree = document.getElementById("g=" + (e.t === "g" ? e.k : e.g));
+    if (tree) light(tree);
     if (e.t === "b") {  // марка в нескольких деревьях подсвечивается в каждом
       var links = svg.querySelectorAll("a"), href = "/brand/" + e.k + "/";
       for (var i = 0; i < links.length; i++) if (links[i].getAttribute("href") === href) light(links[i]);
@@ -189,10 +239,12 @@
     reveal(e);
   }
   function choose(i) {
-    var e = found[i];
+    var e = found[i] && (found[i].t === "g" ? group(found[i].k) : found[i]);
     if (!e) return;
+    seq++;
     input.value = e.n;
     render([]);
+    say("");
     show(e);
     history.replaceState(null, "", "#" + e.t + "=" + encodeURIComponent(e.k));
   }
@@ -201,36 +253,49 @@
     unlight();
     picked.hidden = true;
     input.value = "";
-    status.textContent = "";
+    seq++;
     render([]);
+    say("");
     history.replaceState(null, "", location.pathname + location.search);
     fit();
   }
+  /* Участок из адреса: #g= — сразу по SVG, #b= — после загрузки индекса. Испорченный адрес карту не трогает. */
   function fromHash() {
-    var m = /^#([gb])=(.+)$/.exec(location.hash), e = null;
-    try { e = m && byKey[m[1] + "=" + decodeURIComponent(m[2])]; } catch (err) { e = null; }  // испорченный %
-    if (e) show(e);
-    return e;
+    var m = /^#([gb])=(.+)$/.exec(location.hash), key, my;
+    if (!m) return;
+    try { key = decodeURIComponent(m[2]); } catch (err) { return; }
+    if (m[1] === "g") {
+      var e = group(key);
+      if (e) show(e);
+      return;
+    }
+    my = ++seq;
+    if (!entries) say("loading");
+    load().then(function () {
+      if (my !== seq) return;
+      say("");
+      if (byKey["b=" + key]) show(byKey["b=" + key]);
+    }).catch(function () { if (my === seq) { again = fromHash; say("error"); } });
   }
 
-  input.addEventListener("input", function () {
-    var results = search(input.value);
-    render(results);
-    status.textContent = norm(input.value) && !results.length ? "Ничего не нашлось" : "";
-  });
+  input.addEventListener("focus", function () { load().catch(function () {}); });
+  input.addEventListener("input", search);
   input.addEventListener("keydown", function (ev) {
     if (ev.key === "ArrowDown" && found.length) { ev.preventDefault(); select((active + 1) % found.length); }
     else if (ev.key === "ArrowUp" && found.length) { ev.preventDefault(); select((active - 1 + found.length) % found.length); }
     else if (ev.key === "Enter" && found.length) { ev.preventDefault(); choose(active >= 0 ? active : 0); }
-    else if (ev.key === "Escape") { render([]); }
+    else if (ev.key === "Escape") { seq++; render([]); say(""); }
   });
   input.addEventListener("blur", function () {
-    setTimeout(function () { list.hidden = true; input.setAttribute("aria-expanded", "false"); }, 150);
+    seq++;
+    // фокус ушёл из поля поиска (кнопка «Повторить» — внутри) — выдача и состояние закрываются
+    setTimeout(function () { if (!box.contains(document.activeElement)) { render([]); say(""); } }, 150);
   });
   picked.querySelector("button.map-overview").addEventListener("click", overview);
   /* Ссылка списка групп (#g=…) меняет адрес; «Назад» к адресу без участка — обзор. */
   window.addEventListener("hashchange", function () {
-    if (!fromHash() && !location.hash && current) overview();
+    if (location.hash) fromHash();
+    else if (current) overview();
   });
   /* Браузер сам прокручивает к дереву с id из адреса — после загрузки участок снова ставится в середину. */
   window.addEventListener("load", function () { if (current) reveal(current); });

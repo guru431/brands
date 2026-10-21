@@ -108,6 +108,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     w.page("shelf.html", pages.shelf_page(d, site.base_url))
     owner_map = pages.map_page(d, site.base_url)
     w.page("map.html", owner_map)
+    w.file("/map/index.json", _json(owner_map["index"]))  # поиск по карте: map.js догружает при первом фокусе в поле
     w.page("scan.html", pages.scan_page(d, site.base_url))
     w.file("/scan/brands.json", _json(scan.scan_index(d)))
     w.file("/scan/hit.txt", "")  # счётчик сканера: scan.js запрашивает файл с исходом в адресе — считает журнал Apache

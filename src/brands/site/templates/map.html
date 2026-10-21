@@ -8,7 +8,7 @@
     <p class="sub">{{ counts }}.</p>
   </div>
   <section class="block tight">
-    {# поиск по карте показывает map.js: индекс — ниже, в map-index (ownermap.index) #}
+    {# поиск по карте показывает map.js; индекс /map/index.json (ownermap.index) он догружает при первом фокусе #}
     <div class="map-find" hidden>
       <div class="search map-search" role="search">
         <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg>
@@ -16,8 +16,8 @@
         <input id="map-q" type="search" placeholder="Найти на карте: группа или бренд" role="combobox" autocomplete="off"
                aria-expanded="false" aria-controls="map-q-results" aria-autocomplete="list">
         <ul id="map-q-results" class="results" role="listbox" hidden></ul>
+        <p id="map-q-status" class="sr" aria-live="polite"></p>
       </div>
-      <p id="map-q-status" class="hint" aria-live="polite"></p>
       <p class="map-picked" hidden>
         <span class="map-picked-name"></span>
         <a class="btn map-open" href="">Открыть группу</a>
@@ -54,6 +54,5 @@
 </article>
 {% endblock %}
 {% block scripts %}
-<script type="application/json" id="map-index">{{ index }}</script>
 <script src="/static/map.js?v={{ assets }}" defer></script>
 {% endblock %}
