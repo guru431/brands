@@ -334,6 +334,63 @@ def step_gaps(ctx: Ctx) -> dict:
                     resolve_ru=lambda name: manufacturers.exact_org(ctx.con, ctx.egrul, name))
 
 
+def _queue_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--out", type=Path, help="записать отчёт и в этот файл (Markdown)")
+    p.add_argument("--limit", type=int, help="строк в таблице очереди")
+
+
+@command("owner-pages-queue", "очередь ручного пополнения owner-pages: открытые концы по свежим товарам полки",
+         configure=_queue_args)
+def cmd_owner_pages_queue(ctx: Ctx, args) -> int:
+    import sys
+
+    from brands import owner_queue
+
+    if not ctx.settings.db_path.is_file():  # команда базу не создаёт
+        print(f"{ctx.settings.db_path}: базы нет", file=sys.stderr)
+        return 1
+    text = owner_queue.render(ctx.con, ctx.settings, owner_queue.queue(ctx.con, ctx.settings), limit=args.limit)
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+    print(text, end="")
+    return 0
+
+
+def _page_try_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("org", help="id юрлица в базе: ru:<ИНН>, xx:…, nm:…, lei:…")
+    p.add_argument("url")
+    p.add_argument("--kind", required=True, help="company_report или press")
+    p.add_argument("--pdf-pages", help="страницы PDF, например 3-5")
+    p.add_argument("--text-from", help="строка, с которой читать длинный документ")
+    p.add_argument("--own-site", action="store_true", help="страница на собственном сайте юрлица")
+    p.add_argument("--subsidiary-name", help="группа, чей отчёт перечисляет юрлицо среди дочерних")
+    p.add_argument("--subsidiary-country", help="страна группы, например CH")
+    p.add_argument("--note", help="пояснение к записи")
+
+
+@command("owner-page-try", "проверить новую запись owner-pages: формат, robots.txt, текст, LLM — без записи в базу",
+         configure=_page_try_args)
+def cmd_owner_page_try(ctx: Ctx, args) -> int:
+    import sys
+
+    from brands import owner_queue
+
+    if not ctx.settings.db_path.is_file():
+        print(f"{ctx.settings.db_path}: базы нет", file=sys.stderr)
+        return 1
+    record = {"org": args.org, "url": args.url, "kind": args.kind}
+    for key, value in (("pdf_pages", args.pdf_pages), ("text_from", args.text_from), ("note", args.note)):
+        if value is not None:
+            record[key] = value
+    if args.own_site:
+        record["own_site"] = True
+    if args.subsidiary_name is not None or args.subsidiary_country is not None:
+        record["subsidiary_of"] = {"name": args.subsidiary_name or "", "country": args.subsidiary_country or ""}
+    code, lines = owner_queue.try_page(ctx.con, ctx.http, ctx.llm, record)
+    print("\n".join(lines), file=sys.stderr if code else sys.stdout)
+    return code
+
+
 def _owners(raw: str | None) -> str:
     import json
 
