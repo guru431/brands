@@ -12,12 +12,17 @@ PAO_CODE = "12247"
 EGRUL_URL = "https://egrul.nalog.ru/#inn={inn}"
 
 
+def upsert_card_org(con: sqlite3.Connection, card: CompanyCard) -> str:
+    """Юрлицо по выписке ЕГРЮЛ: название, ОГРН, ОПФ, ОКВЭД, сайт и статус — без учредителей."""
+    return store.upsert_org(con, store.Org(id=store.ru_org_id(card.inn), name=card.name or card.inn,
+                                           name_en=card.name_en, kind="ru", country="RU", inn=card.inn, ogrn=card.ogrn,
+                                           opf_code=card.opf_code, okved=card.okved, website=card.website,
+                                           status="liquidated" if card.liquidated else "active"))
+
+
 def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_id: int) -> list[str]:
     subject = store.ref("org", org_id)
-    store.upsert_org(con, store.Org(id=org_id, name=card.name or card.inn, name_en=card.name_en, kind="ru",
-                                    country="RU", inn=card.inn, ogrn=card.ogrn, opf_code=card.opf_code,
-                                    okved=card.okved, website=card.website,
-                                    status="liquidated" if card.liquidated else "active"))
+    upsert_card_org(con, card)
     discovered: list[str] = []
     controlled = False
     for f in card.founders_ru:

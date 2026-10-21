@@ -7,15 +7,15 @@ import re
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
 
-from brands import clock, store
+from brands import clock, makers, store
 from brands.config import Profile
 from brands.db import tx
 from brands.http import FetchError
-from brands.llm import LlmError, choose_candidate
+from brands.llm import choose_candidate
 from brands.norm import org_forms, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
 from brands.sources.gleif import LeiRecord, is_person, latin_name, name_key
-from brands.steps import foreign
+from brands.steps import foreign, owners
 
 FOREIGN_CONTEXT = ("Зарубежный производитель с этикетки товара в «Магните» (разделы: {sections}); в ЕГРЮЛ не найден. "
                    "Бренды этого производителя на полке: {brands}.")
@@ -225,72 +225,105 @@ def _mark(con, name_norm: str, org_id: str | None, status: str, confidence: floa
                 "WHERE name_norm = ?", (org_id, status, confidence, method, clock.now_iso(), name_norm))
 
 
-def link_brands(con: sqlite3.Connection, label_errors: Collection[tuple[str, str]] = ()) -> int:
-    """label_errors — пары (производитель, бренд) из settings.label_errors: ошибки карточек, звена не будет."""
-    rows = con.execute(
-        "SELECT s.brand_id, s.manufacturer_norm, s.source_id, m.org_id, m.method, m.confidence "
-        "FROM shelf_item s JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm "
-        "WHERE m.status = 'resolved'").fetchall()
-    banned = store.label_error_brands(con, label_errors)
-    created = 0
+def link_brands(con: sqlite3.Connection, settings) -> tuple[int, int]:
+    """Звенья «бренд → производитель» по строкам полки: юрлицо пары — makers.label_orgs. Утверждение с карточки строки
+    (у прежней пары — прежние method и confidence названия) и, если у пары своя декларация (makers.REGISTRY), —
+    утверждение из реестра с номером декларации. Пара из settings.label_errors (ошибка карточки) звена не получает.
+    Возвращает (новые утверждения с карточек, новые утверждения из реестра)."""
+    retailer_inns = [inn for inns in settings.retailer_inns.values() for inn in inns]
+    orgs = makers.label_orgs(con, retailer_inns)
+    banned = store.label_error_brands(con, settings.label_errors)
+    names = {r[0]: (r[1], r[2], r[3]) for r in con.execute(
+        "SELECT name_norm, org_id, method, confidence FROM manufacturer_name WHERE status = 'resolved'")}
+    checks = {(r[0], r[1]): (r[2], r[3], r[4], r[5]) for r in con.execute(
+        "SELECT brand_id, name_norm, outcome, org_id, source_id, decl_no FROM maker_check")}
+    rows = con.execute("SELECT brand_id, manufacturer_norm, source_id FROM shelf_item "
+                       "WHERE COALESCE(manufacturer_norm, '') != ''").fetchall()
+    cards = registry = 0
     with tx(con):
-        for r in rows:
-            if (r["manufacturer_norm"], r["brand_id"]) in banned:
+        for brand_id, norm, source_id in rows:
+            org = orgs.get((brand_id, norm))
+            if org is None or (norm, brand_id) in banned:
                 continue
-            if store.add_claim(con, subject=store.ref("brand", r["brand_id"]), relation="manufacturer",
-                               obj=store.ref("org", r["org_id"]), source_id=r["source_id"], method=r["method"],
-                               confidence=r["confidence"]):
-                created += 1
-    return created
+            subject, obj = store.ref("brand", brand_id), store.ref("org", org)
+            prior = names.get(norm)
+            method, confidence = prior[1:] if prior and prior[0] == org else ("parser", 1.0)
+            cards += bool(store.add_claim(con, subject=subject, relation="manufacturer", obj=obj, source_id=source_id,
+                                          method=method, confidence=confidence))
+            outcome, checked_org, decl_source, decl_no = checks.get((brand_id, norm), (None,) * 4)
+            if outcome in makers.REGISTRY and checked_org == org and decl_source:
+                registry += bool(store.add_claim(con, subject=subject, relation="manufacturer", obj=obj,
+                                                 source_id=decl_source, method="parser", quote=decl_no))
+    return cards, registry
 
 
-def run(con: sqlite3.Connection, egrul, llm, settings, gleif=None) -> dict[str, int]:
-    """gleif — клиент GLEIF для названий с латиницей, не найденных в ЕГРЮЛ; None — только ЕГРЮЛ."""
-    counts = {"resolved": 0, "unresolved": 0, "errors": 0, "claims": 0, "stopped": 0, "foreign": 0}
-    retailer_inns = {inn for inns in settings.retailer_inns.values() for inn in inns}
-    pending = con.execute(
-        "SELECT name_norm, raw_name FROM manufacturer_name WHERE status = 'pending' "
-        "OR (status = 'unresolved' AND resolved_at < ?) ORDER BY name_norm", (clock.days_ago_iso(RETRY_DAYS),),
-    ).fetchall()
-    for row in pending:
+LIQUIDATED = "ликвидировано"
+_CARD_OUTCOMES = ("replaced", "new", "new_section")
+
+
+def _reject(con: sqlite3.Connection, where: str, value: str, reason: str) -> None:
+    with tx(con):
+        con.execute(f"UPDATE maker_check SET rejected = ?, rejected_at = ? WHERE {where} = ? AND org_id IS NULL",
+                    (reason, clock.now_iso(), value))
+
+
+def _waiting(rows, retry: str) -> list[str]:
+    """Значения (ИНН или название), которых ждут пары без юрлица: ликвидированное не запрашивается больше никогда,
+    прочий отказ — через RETRY_DAYS."""
+    blocked = {r[0] for r in rows if r[1] == LIQUIDATED or (r[1] and (r[2] or "") >= retry)}
+    return sorted({r[0] for r in rows} - blocked)
+
+
+def run(con: sqlite3.Connection, egrul, settings, gleif=None) -> dict[str, int]:
+    """Юрлица пар по сверке с реестром деклараций (maker_check, шаг declarations): российское — по выписке ЕГРЮЛ
+    найденного ИНН (ликвидированное не принимается), зарубежное — единственная действующая запись GLEIF с названием из
+    декларации; gleif=None — без зарубежных. Затем звенья брендов (link_brands). Поиска ЕГРЮЛ по названию и LLM здесь
+    нет: новое звено — только когда этикетка и реестр называют одно юрлицо (решение владельца 2026-10-21)."""
+    counts = {"cards": 0, "rejected": 0, "foreign": 0, "claims": 0, "registry_claims": 0, "errors": 0, "stopped": 0}
+    retry = clock.days_ago_iso(RETRY_DAYS)
+    marks = ", ".join("?" * len(_CARD_OUTCOMES))
+    rows = con.execute(f"SELECT inn, rejected, rejected_at FROM maker_check WHERE outcome IN ({marks}) "
+                       f"AND inn IS NOT NULL AND org_id IS NULL", _CARD_OUTCOMES).fetchall()
+    for inn in _waiting(rows, retry):
         if egrul.used >= egrul.limit * LIMIT_SHARE:
             counts["stopped"] = 1
             break
-        profiles, on_shelf = name_profiles(con, settings, row["name_norm"])
-        if not search_queries(row["raw_name"], profiles, settings.label_abbreviations):
-            with tx(con):
-                _mark(con, row["name_norm"], None, "unresolved", None, None)
-            counts["unresolved"] += 1
-            continue
-        record = None
         try:
-            candidate, confidence, method, namesakes = resolve_name(
-                egrul, llm, row["raw_name"], settings.llm_min_confidence, retailer_inns, profiles,
-                settings.label_abbreviations, on_shelf=on_shelf)
-            if candidate is None and not namesakes and gleif is not None and has_latin(row["raw_name"]):
-                record, foreign_conf = resolve_foreign(gleif, llm, row["raw_name"], shelf_brands(con, row["name_norm"]),
-                                                       settings.llm_min_confidence, profiles)
-                if record is not None or foreign_conf > confidence:  # и у отвергнутой записи: видно, как близко к порогу
-                    confidence, method = foreign_conf, "llm"
+            card, _ = egrul.company(inn)
         except EgrulLimit:
             counts["stopped"] = 1
             break
-        except (EgrulError, LlmError, FetchError):
-            # отказ — не повод повторять каждую ночь (спецификация 4.3): следующая попытка через RETRY_DAYS
-            with tx(con):
-                _mark(con, row["name_norm"], None, "unresolved", None, None)
+        except EgrulError:  # выписка не получилась — повтор через RETRY_DAYS
+            _reject(con, "inn", inn, "выписка не получена")
             counts["errors"] += 1
             continue
+        if card.liquidated:
+            _reject(con, "inn", inn, LIQUIDATED)
+            counts["rejected"] += 1
+            continue
         with tx(con):
-            if record is not None:
-                _mark(con, row["name_norm"], foreign.org_for_record(con, record), "resolved", confidence, method)
-                counts["resolved"] += 1
-                counts["foreign"] += 1
-            elif candidate is None:
-                _mark(con, row["name_norm"], None, "unresolved", confidence, method)
-                counts["unresolved"] += 1
-            else:
-                _mark(con, row["name_norm"], _save_org(con, candidate), "resolved", confidence, method)
-                counts["resolved"] += 1
-    counts["claims"] = link_brands(con, settings.label_errors)
+            org_id = owners.upsert_card_org(con, card)
+            con.execute("UPDATE maker_check SET org_id = ?, rejected = NULL, rejected_at = NULL "
+                        "WHERE inn = ? AND org_id IS NULL", (org_id, inn))
+        counts["cards"] += 1
+    if gleif is not None:
+        rows = con.execute("SELECT foreign_name, rejected, rejected_at FROM maker_check WHERE outcome = 'foreign' "
+                           "AND foreign_name IS NOT NULL AND org_id IS NULL").fetchall()
+        for name in _waiting(rows, retry):
+            try:
+                found = gleif_candidates(gleif, name)
+            except FetchError:
+                _reject(con, "foreign_name", name, "GLEIF недоступен")
+                counts["errors"] += 1
+                continue
+            if len(found) != 1:  # тёзки или нет записи: зарубежное название без ИНН одно не решает
+                _reject(con, "foreign_name", name, f"GLEIF: записей {len(found)}")
+                counts["rejected"] += 1
+                continue
+            with tx(con):
+                org_id = foreign.org_for_record(con, found[0])
+                con.execute("UPDATE maker_check SET org_id = ?, rejected = NULL, rejected_at = NULL "
+                            "WHERE foreign_name = ? AND org_id IS NULL", (org_id, name))
+            counts["foreign"] += 1
+    counts["claims"], counts["registry_claims"] = link_brands(con, settings)
     return counts

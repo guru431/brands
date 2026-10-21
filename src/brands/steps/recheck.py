@@ -94,11 +94,12 @@ def _retailer(con, claim, ctx):
 
 
 def _declarations(con, claim, ctx):
-    """Утверждение из реестра деклараций: держится, пока сверка пары (maker_check) называет то же юрлицо по
-    декларации самой пары."""
+    """Утверждение из реестра деклараций: держится, пока пара ещё на полке (карточка, перечитанная по жалобе, могла
+    назвать другого производителя) и её сверка (maker_check) называет то же юрлицо по декларации самой пары."""
     marks = ", ".join("?" * len(makers.REGISTRY))
-    row = con.execute(f"SELECT decl_no FROM maker_check WHERE brand_id = ? AND 'org:' || org_id = ? "
-                      f"AND outcome IN ({marks})",
+    row = con.execute(f"SELECT k.decl_no FROM maker_check k JOIN shelf_item s ON s.brand_id = k.brand_id "
+                      f"AND s.manufacturer_norm = k.name_norm WHERE k.brand_id = ? AND 'org:' || k.org_id = ? "
+                      f"AND k.outcome IN ({marks}) LIMIT 1",
                       (claim["subject"].removeprefix("brand:"), claim["object"], *makers.REGISTRY)).fetchone()
     if row:
         return CONFIRMED, f"сверка с реестром деклараций подтверждает пару ({row[0]})"
