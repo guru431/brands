@@ -191,23 +191,11 @@
     render();
   }
 
-  /* «Скопировать ссылку»: Clipboard API, без него (или при отказе) — поле с адресом, выделенное для копирования. */
+  /* «Скопировать ссылку»: общее копирование share.js — Clipboard API, без него (или при отказе) — поле с адресом,
+     выделенное для копирования. share.js подключён на странице до compare.js. */
   function copyLink() {
-    var url = location.href;
-    ui.copied.textContent = "";
-    var done = function () { ui.copied.textContent = "Ссылка скопирована."; };
-    var manual = function () {
-      var field = el("input", "copy-field");
-      field.readOnly = true;
-      field.value = url;
-      field.setAttribute("aria-label", "Адрес сравнения");
-      ui.copied.append("Скопируйте адрес из поля: ", field);
-      field.focus();
-      field.select();
-    };
-    var clip = window.navigator && navigator.clipboard;
-    if (clip && clip.writeText) clip.writeText(url).then(done, manual);
-    else manual();
+    window.KvShare.copy(location.href, ui.copied, { done: "Ссылка скопирована.", manual: "Скопируйте адрес из поля: ",
+                                                    label: "Адрес сравнения" });
   }
 
   /* Выбор стороны: прежняя цепочка, итог и граф убираются сразу, сторона показывает загрузку; ответ на прежний

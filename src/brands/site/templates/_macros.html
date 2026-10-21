@@ -80,6 +80,10 @@
 
 {% macro bar(width, rest=False) %}<span class="bar{% if rest %} rest{% endif %}"><i style="width: {{ width }}%"></i></span>{% endmacro %}
 
+{# «Скопировать ссылку», «Скопировать справку», «Отправить…»: текст справки собран при сборке, кнопки рисует share.js;
+   без JS блок скрыт и страница работает как раньше #}
+{% macro share_box(share, title) %}{% if share %}<div class="share-actions" data-share-url="{{ share.url }}" data-share-title="{{ title }}" data-share-text="{{ share.text }}" hidden></div>{% endif %}{% endmacro %}
+
 {% macro share_note() %}<p class="share-note"><b>Доля полки</b> — доля товаров в каталоге «Магнита», а не доля продаж.</p>{% endmacro %}
 
 {% macro owner_card(c) %}

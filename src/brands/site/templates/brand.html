@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, report, step, scheme_view, share_note %}
+{% from "_macros.html" import link, links, report, step, scheme_view, share_note, share_box %}
 {% block main %}
 <article class="card" data-graph="/brand/{{ brand.id }}/graph.json" data-slug="{{ brand.id }}">
   <p class="crumbs">{% if categories %}{{ links(categories) }} / {% endif %}{{ brand.name }}</p>
@@ -51,6 +51,7 @@
         <a class="btn" href="{{ actions.compare }}">Сравнить</a>
         {% if actions.group %}<a class="btn" href="{{ actions.group }}">{{ actions.group_label }}</a>{% endif %}
         {% if actions.sources %}<a class="btn" href="{{ actions.sources }}">Источники</a>{% endif %}
+        {{ share_box(share, title) }}
       </nav>
 
       <section class="panel pad" id="evidence">
@@ -186,4 +187,5 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/card.js?v={{ assets }}" defer></script>
+<script src="/static/share.js?v={{ assets }}" defer></script>
 {% endblock %}

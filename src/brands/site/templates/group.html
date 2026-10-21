@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, bar, kpis, scheme_view, share_note %}
+{% from "_macros.html" import link, links, bar, kpis, scheme_view, share_note, share_box %}
 {% block main %}
 <article class="wide">
   <p class="crumbs"><a href="/companies/">Компании</a> / {{ card.name }}</p>
@@ -12,6 +12,7 @@
     </p>
     <p class="muted">Верхнее юрлицо группы: {{ link(company) }}. В группе {{ total }}.
       <a href="/explore/#owner={{ org.slug }}">Бренды группы в режиме изучения</a></p>
+    {{ share_box(share, title) }}
   </div>
   {% if niches %}
   {{ kpis(stats, note=true) }}
@@ -104,4 +105,7 @@
   </section>
   {% endif %}
 </article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/share.js?v={{ assets }}" defer></script>
 {% endblock %}

@@ -612,6 +612,11 @@ body.graph-open { overflow: hidden; }
 /* «Другие группы в нише» на карточке бренда: справочник марок с другой вершиной цепочки */
 .other-groups > p { margin: 6px 0 10px; }
 .other-groups li small { display: block; }
+/* «Поделиться» (share.js): кнопки копирования и итог для скринридера; поле справки — когда буфер недоступен */
+.share-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.share-status { font-size: 0.9rem; color: var(--ink-2); }
+.share-status:empty { display: none; }
+.share-status textarea.copy-field { display: block; width: min(100%, 520px); min-height: 7.5em; margin: 6px 0 0; }
 
 /* Выборка ниши (страница категории): охват и свежесть полки, предупреждение о неполном обходе */
 .sample { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px; margin: 4px 0 0; }

@@ -263,6 +263,36 @@ def _basis(chains: list[dict], views: list[dict]) -> dict | None:
             "bound": list(dict.fromkeys(v["steps"][-1]["name"] for v in views))}
 
 
+SHELF_CAVEAT = "по каталогу «Магнита», не продажи"
+FRESH = "(страница обновляется)"  # ссылка ведёт на текущую страницу, а не на снимок справки
+ITEMS_GEN = ("товара", "товаров", "товаров")
+
+
+def _brand_share(brand: dict, url: str, owners: list[dict], basis: dict | None, answer: dict, shelf: list[dict],
+                 split: dict | None, private_label: list[str]) -> str:
+    """«Скопировать справку» карточки бренда: результат, основание, дата, доля полки с оговоркой и ссылка на
+    доказательства. Собирается при сборке — скрипт её только копирует."""
+    who = "; ".join(f"{o['name']} ({o['country']})" if o["country"] else o["name"] for o in owners)
+    head = (f"верхний владелец — {who}" if len(owners) == 1 else f"верхние владельцы — {who}" if owners
+            else "владелец не установлен")
+    lines = [f"«{brand['name']}»: {head}{'; совместное владение' if answer['joint'] else ''}."]
+    if private_label:
+        lines.append(f"Собственная марка сети: {', '.join(private_label)}.")
+    if basis:
+        caveat = " — общий производитель не доказывает прав на марку" if basis["by_maker"] else ""
+        levels = f"; звенья — {', '.join(basis['levels'])}" if basis["levels"] else ""
+        lines.append(f"Основание: {'; '.join(basis['start'])}{caveat}{levels}.")
+    if answer["as_of"]:
+        lines.append(f"По данным на {answer['as_of']}{' (устарело)' if answer['stale'] else ''}.")
+    if shelf:
+        main = shelf[0]
+        tail = (f"; товары марки поделены между {split['groups']} поровну, условно" if split else "")
+        lines.append(f"Доля полки: {main['share']} ниши «{main['niche']['name']}» ({main['items']}) — "
+                     f"{SHELF_CAVEAT}{tail}.")
+    lines.append(f"Цепочка и источники {FRESH}: {url}#evidence" if basis else f"Подробнее {FRESH}: {url}")
+    return "\n".join(lines)
+
+
 OTHER_GROUPS = 8  # марок в блоке «Другие группы в нише»; остальные — на странице ниши
 
 
@@ -329,28 +359,32 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
                 "brand": {"@type": "Brand", "name": brand["name"]}} for o in owners if o["url"]]
     chains = [chain_view(d, c, f"brand:{brand['id']}") for c in brand["chains"]]
     owner = owner_card(d, tops[0]) if tops else None
+    answer, basis = {"owners": owners, **answer_basis(brand)}, _basis(brand["chains"], chains)
+    shelf = [{"niche": {"name": d.categories[n]["name"], "url": d.category_url(n)},
+              "items": f"{text.plural(k, ITEMS)} из {round(market.whole(d, n))}",
+              "share": text.share(market.pct(k, market.whole(d, n)))} for n, k in on_shelf]
+    split = _brand_split(d, brand, tops, sum(k for _, k in on_shelf))
+    private_label = [d.meta["retailers"].get(r, r) for r in brand["private_label_of"]]
     return {
         "path": path, "title": f"Кому принадлежит «{brand['name']}»", "brand": brand,
         "description": (f"«{brand['name']}»: верхний владелец — {', '.join(o['name'] for o in owners)}."
                         if owners else f"«{brand['name']}»: владелец не установлен."),
         "categories": [{"name": d.categories[c]["name"], "url": d.category_url(c)}
                        for c in brand["categories"] if c in d.categories],
-        "answer": {"owners": owners, **answer_basis(brand)},
-        "basis": _basis(brand["chains"], chains),
+        "answer": answer, "basis": basis,
+        "share": {"url": base + path,
+                  "text": _brand_share(brand, base + path, owners, basis, answer, shelf, split, private_label)},
         # действия под ответом: работают без JS; «Источники» — к цепочке, где у каждого звена источник и дата
         "actions": {"compare": f"/compare/#a={quote(brand['id'])}", "group": owner["url"] if owner else None,
                     "group_label": f"Все марки группы — {owner['brands_n']}" if owner else "",
                     "sources": "#evidence" if chains else None},
-        "private_label": [d.meta["retailers"].get(r, r) for r in brand["private_label_of"]],
+        "private_label": private_label,
         "chains": chains,
         "unconfirmed": unconfirmed_view(d, brand),
         "makers": [org_link(d, m) for m in brand["manufacturers"]],
         "namesakes": [{"name": d.brands[i]["name"], "url": d.brand_url(i)} for i in d.namesakes.get(brand["id"], [])],
         "owner": owner,
-        "shelf": [{"niche": {"name": d.categories[n]["name"], "url": d.category_url(n)},
-                   "items": f"{text.plural(k, ITEMS)} из {round(market.whole(d, n))}",
-                   "share": text.share(market.pct(k, market.whole(d, n)))} for n, k in on_shelf],
-        "split": _brand_split(d, brand, tops, sum(k for _, k in on_shelf)),
+        "shelf": shelf, "split": split,
         "rivals": _niche_rivals(d, on_shelf[0][0]) if on_shelf else None,
         "other_groups": _other_groups(d, brand, tops, on_shelf[0][0]) if on_shelf else None,
         "scheme": tree.svg(scheme) if scheme else "", "scheme_tree": scheme,
@@ -438,7 +472,17 @@ def group_page(d: Data, ref: str, base: str) -> dict:
                 seen.add(r["ref"])
                 rivals.append(r["ref"])
     scheme = tree.group_tree(d, ref)
+    url = base + d.group_url(ref)
+    lines = [f"{card['name']}: {card['brands_label']}."]
+    if niches:
+        total = market.market(d).total
+        lines = [f"{card['name']}: {card['brands_label']}, {card['share']} всей полки "
+                 f"({text.amount(market.owner_items(d, ref), ITEMS)} из {text.number(total)}) — {SHELF_CAVEAT}.",
+                 f"Сильнее всего: «{d.categories[niches[0]['niche']]['name']}» — {text.share(niches[0]['share'])}, "
+                 f"№ {niches[0]['pos']} из {niches[0]['of']}."]
+    lines.append(f"Данные на {text.ru_date(d.built)}; цепочки и источники — на страницах брендов {FRESH}: {url}")
     return {
+        "share": {"url": url, "text": "\n".join(lines)},
         "path": d.group_url(ref), "title": f"{d.name(ref)}: бренды и компании группы", "org": org,
         "description": f"Бренды и компании группы {d.name(ref)}.",
         "card": card, "registry": org["name"] if org["name"] != d.name(ref) else "",
@@ -575,7 +619,21 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
         concentration = f"{lead} {round(100 * len(covered) / len(brands))}% брендов категории"
         if unknown:
             concentration += f"; у {text.plural(len(unknown), ('бренда', 'брендов', 'брендов'))} владелец не установлен"
+    share = None
+    if shelf:
+        url = base + d.category_url(category_id)
+        parts = [f"{d.name(r['ref'])} — {text.share(r['share'])}" for r in table[:3]]
+        if table[3:]:
+            parts.append(f"остальные владельцы — {text.share(sum(r['share'] for r in table[3:]))}")
+        if lost["items"]:
+            parts.append(f"владелец не установлен — {text.share(lost['share'])}")
+        whole = text.plural(round(market.whole(d, category_id)), ITEMS_GEN)
+        share = {"url": url, "text": f"{cat['name']}: {'; '.join(parts)}.\n"
+                                     f"Доля полки — от {whole} в каталоге «Магнита», не продажи; "
+                                     f"наблюдение полки {shelf['sample']['observed']}.\n"
+                                     f"Подробнее {FRESH}: {url}"}
     return {
+        "share": share,
         "path": d.category_url(category_id), "title": f"{cat['name']}: кому принадлежат бренды", "category": cat,
         "description": f"{cat['name']}: группы-владельцы и их бренды.",
         "parent": ({"name": d.categories[cat["parent"]]["name"], "url": d.category_url(cat["parent"])}
