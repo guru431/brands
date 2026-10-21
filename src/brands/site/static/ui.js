@@ -1,4 +1,4 @@
-/* Интерфейс «Кто владеет»: тема (светлая по умолчанию, тёмная — по кнопке) и вкладки. Подключается в <head> без defer,
+/* Интерфейс «Кто владеет»: тема (светлая по умолчанию, тёмная — по кнопке), вкладки и меню шапки. Подключается в <head> без defer,
    чтобы тёмная тема применилась до отрисовки. Без JS сайт светлый, а панели вкладок стоят друг под другом. */
 (function () {
   "use strict";
@@ -77,10 +77,33 @@
     show(0);
   }
 
+  /* Меню шапки — details («Меню» на телефоне, «О проекте» на широком экране): без скрипта открываются и закрываются
+     щелчком по кнопке. Скрипт добавляет закрытие по Escape и щелчку мимо меню; фокус возвращается на кнопку. */
+  function menus(list) {
+    function close(menu, refocus) {
+      menu.open = false;
+      var summary = menu.querySelector("summary");
+      if (refocus && summary) summary.focus();
+    }
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape") return;
+      for (var i = 0; i < list.length; i++) if (list[i].open) close(list[i], true);
+    });
+    document.addEventListener("click", function (ev) {
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i].open || list[i].contains(ev.target)) continue;
+        var active = document.activeElement;
+        // фокус ушёл на то, по чему щёлкнули, — его не отнимаем; остался в меню или потерян — на кнопку
+        close(list[i], !active || active === document.body || list[i].contains(active));
+      }
+    });
+  }
+
   function start() {
     var i, buttons = document.querySelectorAll(".theme"), boxes = document.querySelectorAll("[data-tabs]");
     for (i = 0; i < buttons.length; i++) theme(buttons[i]);
     for (i = 0; i < boxes.length; i++) tabs(boxes[i]);
+    menus(document.querySelectorAll("details.menu, details.nav-more"));
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

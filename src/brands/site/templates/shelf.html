@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, matrix_table %}
+{% block main %}
+<article class="wide">
+  <div class="pagehead">
+    <h1 class="page-title">{{ title }}</h1>
+    {% if market %}
+    <p class="lead">Ниши каталога «Магнита» и владельцы, чьи марки занимают в них больше всего полки. Доля полки — доля
+      товаров в каталоге, а не продаж; <a href="/methodology/#shelf">как она считается и что в выборку не входит</a>.</p>
+    {% else %}
+    <p class="lead">Разделы и ниши справочника со ссылками на их страницы.</p>
+    {% endif %}
+  </div>
+
+  <section class="block tight" id="catalog">
+    <div class="head"><div><h2>Разделы и ниши</h2>
+      <p>{% if market %}У каждой ниши — число брендов и товаров на полке.{% else %}У каждой ниши — число брендов.{% endif %}</p></div></div>
+    <div class="catalog">
+      {% for c in catalog %}
+      <div class="panel pad">
+        <h3>{{ link(c) }} <span class="muted small">{{ c.brands }}{% if c["items"] %} · {{ c["items"] }}{% endif %}</span></h3>
+        {% if c.children %}
+        <ul class="plain">
+          {% for s in c.children %}<li>{{ link(s) }} <span class="muted small">{{ s.brands }}{% if s["items"] %} · {{ s["items"] }}{% endif %}</span></li>{% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  {% if sections %}
+  <section class="block" id="matrix" data-tabs>
+    <div class="head">
+      <div><h2>Кто где преобладает</h2>
+        <p>Десять крупнейших владельцев раздела и их доля полки в каждой нише. Цвет клетки показывает долю — шкала под
+          таблицей.</p></div>
+      <a class="more" href="/companies/">Все компании →</a>
+    </div>
+    {% for s in sections %}
+    <div data-pane>
+      <h3 class="pane-title"><a href="{{ s.url }}">{{ s.name }}</a></h3>
+      <div class="panel pad">{{ matrix_table(s.matrix) }}</div>
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+</article>
+{% endblock %}

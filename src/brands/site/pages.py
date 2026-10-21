@@ -557,19 +557,51 @@ def changes_page(d: Data, base: str) -> dict:
             "days": days, "jsonld": [], "indexable": False, "lastmod": d.built}  # журнал — noindex (2а, раздел 4)
 
 
+def _catalog(d: Data) -> list[dict]:
+    """Разделы и их ниши в порядке конфига: число брендов и товаров на полке (без товаров — пустая строка). Раздел или
+    ниша без брендов не выводится: в конфиге они есть до первого обхода каталога."""
+    def entry(c: dict) -> dict:
+        ids = market.category_ids(d, c["id"])
+        count, items = sum(1 for b in d.brands.values() if set(b["categories"]) & ids), round(market.whole(d, c["id"]))
+        return {"name": c["name"], "url": d.category_url(c["id"]), "count": count,
+                "brands": text.plural(count, BRANDS), "items": text.plural(items, ITEMS) if items else ""}
+
+    out = []
+    for c in d.categories.values():
+        section = entry(c) if not c["parent"] else None
+        if section and section["count"]:
+            children = (entry(s) for s in d.categories.values() if s["parent"] == c["id"])
+            out.append({**section, "children": [s for s in children if s["count"]]})
+    return out
+
+
+def _sections(d: Data) -> list[dict]:
+    """Матрицы «кто где преобладает» разделов с товарами."""
+    out = []
+    for c in d.categories.values():
+        if not c["parent"]:
+            mx = matrix_view(d, c["id"])
+            if mx:
+                out.append({"id": c["id"], "name": c["name"], "url": d.category_url(c["id"]), "matrix": mx})
+    return out
+
+
+def shelf_page(d: Data, base: str) -> dict:
+    """Полка: каталог разделов и ниш со ссылками на их страницы и матрицы всех разделов (прежде — на главной)."""
+    has_items = bool(market.market(d).total)
+    return {"path": "/shelf/", "title": "Полка: ниши и кто где преобладает" if has_items else "Разделы и ниши",
+            "description": "Разделы и ниши каталога «Магнита» и крупнейшие владельцы в каждой нише по доле полки.",
+            "market": has_items, "catalog": _catalog(d), "sections": _sections(d),
+            "jsonld": [], "indexable": True, "lastmod": d.built}
+
+
 def home_page(d: Data, base: str) -> dict:
     # примеры под поиском: марки с цепочкой не короче двух звеньев, сначала те, у кого больше товаров на полке
     examples = sorted((b for b in d.brands.values() if _chain_length(b) >= 2),
                       key=lambda b: (-sum(b["shelf"].values()), -_chain_length(b), b["name"].casefold(), b["id"]))[:5]
 
-    def count(category_id: str) -> int:
-        ids = market.category_ids(d, category_id)
-        return sum(1 for b in d.brands.values() if set(b["categories"]) & ids)
-
     roots = [c for c in d.categories.values() if not c["parent"]]
     cards = [owner_card(d, ref) for ref in market.ranking(d)]
-    sections = [{"id": c["id"], "name": c["name"], "url": d.category_url(c["id"]), "matrix": matrix_view(d, c["id"])}
-                for c in roots]
     collections = [("top", "Крупнейшие по полке", cards),
                    ("foreign", "Международные группы", [c for c in cards if c["foreign"]]),
                    ("ru", "Российские компании", [c for c in cards if not c["foreign"]]),
@@ -580,7 +612,7 @@ def home_page(d: Data, base: str) -> dict:
                   _stat(len(d.groups), OWNERS),
                   _stat(len(d.orgs), ("компания в цепочках", "компании в цепочках", "компаний в цепочках")),
                   _stat(round(market.market(d).total), ITEMS_IN_CATALOG)],
-        "sections": [s for s in sections if s["matrix"]],
+        "sections": _sections(d),
         "collections": [{"id": key, "name": name, "cards": found[:6]} for key, name, found in collections if found],
         "niche_groups": [{"section": {"name": c["name"], "url": d.category_url(c["id"])},
                           "niches": [niche_tile(d, n) for n in market.niches_of(d, c["id"])]}
@@ -589,9 +621,7 @@ def home_page(d: Data, base: str) -> dict:
         "description": "Цепочки владения брендами с полок российских сетей: от бренда до верхнего владельца, "
                        "с источником и датой у каждого звена.",
         "examples": [{**brand_link(d, b["id"]), "owners": ", ".join(d.name(t) for t in b["tops"])} for b in examples],
-        "categories": [{"name": c["name"], "url": d.category_url(c["id"]), "count": count(c["id"]),
-                        "children": [{"name": s["name"], "url": d.category_url(s["id"]), "count": count(s["id"])}
-                                     for s in d.categories.values() if s["parent"] == c["id"]]} for c in roots],
+        "categories": _catalog(d),
         "recent": [describe_change(d, c) for c in d.changes[:10]],
         "jsonld": [{"@context": "https://schema.org", "@type": "WebSite", "name": "Кто владеет", "url": base + "/"}],
         "indexable": True, "lastmod": d.built,

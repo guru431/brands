@@ -96,6 +96,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
 
     w.page("home.html", pages.home_page(d, site.base_url))
     w.page("companies.html", pages.companies_page(d, site.base_url))
+    w.page("shelf.html", pages.shelf_page(d, site.base_url))
     owner_map = pages.map_page(d, site.base_url)
     w.page("map.html", owner_map)
     w.page("scan.html", pages.scan_page(d, site.base_url))

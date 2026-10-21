@@ -107,10 +107,26 @@ p { margin: 0; }
   letter-spacing: -0.02em; }
 .logo:hover { text-decoration: none; }
 .logo svg { width: 26px; height: 26px; }
-.nav { display: flex; gap: 4px; }
-.nav a { color: var(--ink-2); font-size: 0.94rem; padding: 6px 10px; border-radius: 8px; white-space: nowrap; }
-.nav a:hover, .nav a[aria-current="page"] { background: var(--surface); color: var(--ink); text-decoration: none;
-  box-shadow: inset 0 0 0 1px var(--line); }
+.nav { display: flex; align-items: center; gap: 2px; }
+.nav a, .nav summary, .menu-list a { color: var(--ink-2); font-size: 0.94rem; padding: 6px 10px; border-radius: 8px;
+  white-space: nowrap; }
+.nav a:hover, .nav summary:hover, .menu-list a:hover { background: var(--surface); color: var(--ink);
+  text-decoration: none; box-shadow: inset 0 0 0 1px var(--line); }
+/* текущий раздел: подложка и черта снизу — отметка видна не только цветом */
+.nav a[aria-current="page"], .nav-more.is-current > summary, .menu-list a[aria-current="page"] { background: var(--surface);
+  color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line), inset 0 -2px 0 var(--accent); }
+/* «О проекте» — details: без JS открывается и закрывается щелчком; ui.js закрывает его по Escape и щелчку мимо */
+.nav-more, .menu { position: relative; }
+.nav summary, .menu summary { list-style: none; cursor: pointer; }
+.nav summary::-webkit-details-marker, .menu summary::-webkit-details-marker { display: none; }
+.nav summary::after, .menu summary::after { content: ""; display: inline-block; width: 0.42em; height: 0.42em;
+  margin: 0 2px 0 7px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; rotate: 45deg; translate: 0 -0.2em; }
+.nav-more[open] > summary::after, .menu[open] > summary::after { rotate: -135deg; translate: 0 0.1em; }
+.nav-drop { position: absolute; z-index: 40; left: 0; top: calc(100% + 6px); display: grid; min-width: 200px;
+  padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow-lift); }
+.scan-link { white-space: nowrap; }
+.menu { display: none; }
 .top .grow { flex: 1; }
 .search { position: relative; margin: 0; }
 .search input { width: 260px; font: inherit; font-size: 0.94rem; color: var(--ink); background: var(--surface);
@@ -149,6 +165,11 @@ p { margin: 0; }
   color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
 a.chip:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
 .chip .n { color: var(--muted); font-size: 0.8rem; }
+/* /shelf/: разделы карточками, ниши списком */
+.catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; align-items: start; }
+.catalog h3 { margin: 0 0 10px; }
+.catalog h3 .muted { font-weight: 400; }
+.catalog .plain li { margin: 0 0 4px; }
 
 /* Блок цифр */
 .kpis { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--surface); border: 1px solid var(--line);
@@ -439,6 +460,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-
   .btn, .tab { padding-top: 10px; padding-bottom: 10px; }
   .seg span { padding: 10px 14px; }
   .theme { width: 44px; height: 44px; }
+  .nav a, .nav summary, .menu-list a { padding-top: 12px; padding-bottom: 12px; }
   /* текстовое действие стоит в строке: зона касания растёт отступами, строка — нет */
   button.link { padding: 12px 0; margin: -12px 0; }
   .search input, .picker input, .facet-q, .scan-form input, .copy-field, .report-form select { min-height: 44px; }
@@ -560,12 +582,33 @@ body.graph-open { overflow: hidden; }
 .prose pre { overflow-x: auto; margin: 0 0 0.9rem; padding: 12px 14px; background: var(--surface-2);
   border: 1px solid var(--line); border-radius: 10px; font-size: 0.85rem; line-height: 1.45; }
 
+/* Шапка: до 1200 px разделы — второй строкой (в одну строку с поиском и «Штрихкодом» нужно около 1190 px; шесть
+   пунктов помещаются без прокрутки и при 701 px); до 700 px — меню телефона */
+@media (max-width: 1200px) {
+  .nav { order: 5; width: 100%; padding-bottom: 8px; }
+  :target { scroll-margin-top: 124px; }
+}
 @media (max-width: 900px) {
   .grid, .niches { grid-template-columns: repeat(2, 1fr); }
   .cols { grid-template-columns: 1fr; }
-  .nav { order: 5; width: 100%; overflow-x: auto; padding-bottom: 8px; }
-  :target { scroll-margin-top: 124px; }
   .foot .wrap { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  /* строка 1 — знак, «Меню», тема; строка 2 — поиск и «Штрихкод». Меню — details: без JS открывается и закрывается */
+  .nav, .top .grow { display: none; }
+  .top .wrap { gap: 8px 10px; }
+  /* основа 150 px не помещается в первую строку и уводит поле во вторую, где рядом встаёт «Штрихкод» и при 320 px */
+  .top .search { order: 4; flex: 1 1 150px; min-width: 0; padding-bottom: 10px; }
+  .top .search input { width: 100%; }
+  .top .scan-link { order: 5; margin-bottom: 10px; }
+  .top-hero .scan-link { display: none; }  /* на главной штрихкод — действием первого экрана и в меню */
+  /* margin-left вместо .grow: на один промежуток меньше — при 320 px знак, «Меню» и тема в одной строке */
+  .menu { display: block; position: static; margin-left: auto; }  /* список встаёт под шапкой во всю её ширину */
+  .menu-list { position: absolute; z-index: 40; left: 0; right: 0; top: 100%; display: grid; max-height: 75vh;
+    overflow-y: auto; padding: 8px 16px 14px; background: var(--surface); border-bottom: 1px solid var(--line);
+    box-shadow: var(--shadow-lift); }
+  .menu-list a { font-size: 1rem; padding: 10px 12px; }
+  .menu-list .sep { height: 1px; margin: 6px 12px; background: var(--line); }
 }
 @media (max-width: 719px) {
   .compare-pick, .compare-cols { grid-template-columns: 1fr; }
@@ -594,10 +637,6 @@ body.graph-open { overflow: hidden; }
   .kpi:nth-child(n+3) { border-top: 1px solid var(--line); }
   .kpi b { font-size: 1.5rem; }
   .grid, .niches { grid-template-columns: 1fr; }
-  .top .search { order: 4; width: 100%; padding-bottom: 10px; }
-  .top .search input { width: 100%; }
-  :target { scroll-margin-top: 180px; }
-  .block:target { scroll-margin-top: 120px; }  /* главная: в шапке нет строки поиска */
   .rowline { grid-template-columns: 1fr auto; gap: 4px 12px; }
   .rowline .bar { grid-column: 1 / -1; grid-row: 2; }
   .head { flex-direction: column; align-items: start; gap: 8px; }
