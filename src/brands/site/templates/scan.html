@@ -13,7 +13,8 @@
       <p><button class="btn" type="button" data-agree>Понятно, включить сканер</button></p>
     </div>
     <div data-tool hidden>
-      <div class="scan-cam" data-cam hidden><video playsinline muted></video></div>
+      <div class="scan-cam" data-cam hidden><video playsinline muted></video>
+        <p><button class="btn" type="button" data-camera-stop>Выключить камеру</button></p></div>
       <p><button class="btn" type="button" data-camera hidden>Включить камеру</button>
         <span class="muted small" data-cam-note></span></p>
       <form class="scan-form">
@@ -22,6 +23,8 @@
         <button class="btn" type="submit">Найти</button>
       </form>
       <div class="scan-result" data-result aria-live="polite"></div>
+      <p class="muted small scan-revoke"><button class="link" type="button" data-revoke>Отозвать согласие</button> —
+        сканер выключится и снова спросит, прежде чем отправлять штрихкоды в Open Food Facts.</p>
     </div>
     <noscript><p>Сканер работает только с включённым JavaScript. Бренд можно найти и по названию — поиск вверху
       страницы.</p></noscript>

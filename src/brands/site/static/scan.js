@@ -11,15 +11,16 @@
   var result = box.querySelector("[data-result]");
   var camBox = box.querySelector("[data-cam]"), video = camBox.querySelector("video");
   var camButton = box.querySelector("[data-camera]"), camNote = box.querySelector("[data-cam-note]");
+  var camStop = camBox.querySelector("[data-camera-stop]"), revokeButton = box.querySelector("[data-revoke]");
   var FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
   var NO_CAMERA = "Камера в этом браузере штрихкоды не распознаёт — введите цифры под штрихкодом.";
-  var BY_NAME = " Бренд можно найти и по названию — поиск вверху страницы.";
   var WAIT = 10000;  // мс: дольше ответа не ждём — запрос отменяется, поиск можно повторить
   var index = null, seen = {}, detector = null, stream = null, timer = null;
   var attempt = 0, asking = null;  // номер поиска и его запрос к Open Food Facts: новый поиск отменяет прежний
 
   function agreed() { try { return window.localStorage.getItem("scan-consent") === "1"; } catch (e) { return false; } }
   function remember() { try { window.localStorage.setItem("scan-consent", "1"); } catch (e) { /* приватный режим */ } }
+  function forget() { try { window.localStorage.removeItem("scan-consent"); } catch (e) { /* приватный режим */ } }
 
   function el(tag, text, cls) {
     var e = document.createElement(tag);
@@ -89,15 +90,53 @@
         say.apply(null, parts);
       }
     } else if (r.state === "unknown_brand") {
-      say(el("p", "Марки «" + r.brand + "» у нас пока нет." + BY_NAME),
+      say(stopped("Марки нет на сайте.", "Марки «" + r.brand + "» у нас пока нет."),
           el("p", "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "».",
-             "muted small"));
+             "muted small"),
+          byName(r.brand));
     } else if (r.state === "no_brand") {
-      say(el("p", "Open Food Facts знает этот товар" + (r.product ? " («" + r.product + "»)" : "") +
-             ", но марка у него не указана." + BY_NAME));
+      say(stopped("Марка не указана.", "Open Food Facts знает этот товар" + (r.product ? " («" + r.product + "»)" : "") +
+                  ", но марка у него не указана."), byName(""));
     } else {
-      say(el("p", "Open Food Facts не знает штрихкод " + code + "." + BY_NAME));
+      say(stopped("Штрихкод не найден.", "Open Food Facts не знает штрихкод " + code + ": в открытой базе есть не все товары."),
+          byName(""));
     }
+  }
+
+  /* Где остановился поиск: этап — жирным, затем пояснение. */
+  function stopped(stage, text) {
+    var p = el("p");
+    p.appendChild(el("b", stage));
+    p.appendChild(document.createTextNode(" " + text));
+    return p;
+  }
+
+  /* Не нашли по штрихкоду — поиск по названию: поле с маркой из ответа передаёт её поиску в шапке (search.js: поле #q
+     и его событие input). Поля на странице нет — ссылка на каталог брендов. */
+  function byName(name) {
+    var q = document.getElementById("q");
+    if (!q) {
+      var p = el("p", "Бренд можно найти и по названию — в ");
+      p.appendChild(link("каталоге брендов", "/explore/"));
+      p.appendChild(document.createTextNode("."));
+      return p;
+    }
+    var f = el("form", "", "scan-form scan-name"), label = el("label", "Найти бренд по названию");
+    var field = el("input"), go = el("button", "Искать", "btn");
+    field.setAttribute("autocomplete", "off");
+    field.setAttribute("required", "");
+    field.value = name;
+    go.setAttribute("type", "submit");
+    label.appendChild(field);
+    f.appendChild(label);
+    f.appendChild(go);
+    f.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      q.value = field.value.trim();
+      q.focus();
+      q.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    return f;
   }
 
   /* --- запросы: индекс сайта — один раз, Open Food Facts — по коду, без cookie и без адреса страницы --- */
@@ -153,7 +192,7 @@
     var id = ++attempt;
     if (asking) { asking.cancel(); asking = null; }
     if (!codes.length) {
-      say(el("p", "Это не похоже на штрихкод товара: нужны все цифры под ним — 8, 12 или 13."));
+      say(stopped("Код не распознан.", "Это не похоже на штрихкод товара: нужны все цифры под ним — 8, 12 или 13."));
       return;
     }
     var key = codes.join(" ");
@@ -177,7 +216,7 @@
       again.setAttribute("type", "button");
       again.addEventListener("click", function () { lookup(codes, via); });
       row.appendChild(again);
-      say(el("p", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз."), row);
+      say(stopped("Сбой связи.", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз."), row);
       hit("o=error&via=" + via);
     }).then(function () { if (id === attempt) asking = null; });
   }
@@ -216,11 +255,12 @@
     camNote.textContent = "";
     window.navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then(function (s) {
       stream = s;
+      if (tool.hidden) { stopCamera(); return null; }  // согласие отозвано, пока браузер спрашивал разрешение
       video.srcObject = s;
       camBox.hidden = false;
       camButton.hidden = true;
       return video.play();
-    }).then(watch).catch(function () {
+    }).then(function () { if (stream) watch(); }).catch(function () {
       stopCamera();
       camNote.textContent = "Камера недоступна: разрешите доступ к ней в браузере или введите цифры под штрихкодом.";
     });
@@ -244,11 +284,27 @@
   function open() {
     consent.hidden = true;
     tool.hidden = false;
+    camButton.hidden = true;  // покажет findCamera, если браузер распознаёт штрихкоды
     findCamera();
+  }
+
+  /* Отзыв согласия: запись удалена, камера выключена, незавершённый поиск отменён — снова экран согласия. */
+  function revoke() {
+    forget();
+    stopCamera();
+    attempt++;
+    if (asking) { asking.cancel(); asking = null; }
+    result.textContent = "";
+    input.value = "";
+    camNote.textContent = "";
+    tool.hidden = true;
+    consent.hidden = false;
   }
 
   box.querySelector("[data-agree]").addEventListener("click", function () { remember(); open(); });
   camButton.addEventListener("click", startCamera);
+  camStop.addEventListener("click", stopCamera);
+  revokeButton.addEventListener("click", revoke);
   form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.readings(core.cleanCode(input.value)), "manual"); });
   document.addEventListener("visibilitychange", function () { if (document.hidden && stream) stopCamera(); });
   if (agreed()) open(); else consent.hidden = false;

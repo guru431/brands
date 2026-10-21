@@ -394,6 +394,9 @@ svg.map .n-lost text { fill: var(--muted); }
 .scan-result:not(:empty) { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .scan-result h2 { margin: 0 0 0.4rem; }
 .scan-result .tags { margin: 0 0 0.8rem; }
+.scan-cam p { margin: 8px 0 0; }
+.scan-result .scan-name { margin-top: 12px; }
+.scan-revoke { margin: 18px 0 0; }
 .scan + .prose { margin-top: 14px; }
 
 /* Кнопки и граф связей (graph.js, card.js) */
