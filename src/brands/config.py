@@ -70,6 +70,8 @@ class Settings:
     magnit_shop_type: str
     magnit_max_pages: int
     magnit_categories: dict[str, str]
+    # подписи магазинов для сайта (блок «Выборка»): код → «город, регион»; магазин без подписи показывается кодом
+    magnit_shop_names: Mapping[str, str]
     generic_brand_names: frozenset[str]
     # (производитель с этикетки — org_query, бренд — match_key): ошибки карточек, звено «бренд → производитель» не ставится
     label_errors: frozenset[tuple[str, str]]
@@ -178,6 +180,13 @@ def _display_names(raw: dict) -> Mapping[str, str]:
     return MappingProxyType({str(k): v.strip() for k, v in raw.items()})
 
 
+def _shop_names(raw: dict) -> Mapping[str, str]:
+    for key, value in raw.items():
+        if not (isinstance(value, str) and value.strip()):
+            raise ValueError(f"magnit.shop_names.{key}: подпись магазина — непустая строка")
+    return MappingProxyType({str(k): v.strip() for k, v in raw.items()})
+
+
 def _brand_variants(raw: dict) -> Mapping[str, str]:
     """[brand_variants]: «вариант» = «бренд» → ключ сравнения варианта → название бренда."""
     out = {}
@@ -235,6 +244,7 @@ def load(path: Path | None = None) -> Settings:
         magnit_shop_type=magnit["shop_type"],
         magnit_max_pages=int(magnit["max_pages"]),
         magnit_categories=dict(magnit["categories"]),
+        magnit_shop_names=_shop_names(magnit.get("shop_names", {})),
         generic_brand_names=frozenset(magnit["generic_brand_names"]),
         label_errors=frozenset((org_query(maker), match_key(brand)) for maker, brand in magnit.get("label_errors", [])),
         brand_variants=variants,

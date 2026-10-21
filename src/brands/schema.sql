@@ -71,6 +71,24 @@ CREATE TABLE IF NOT EXISTS shelf_item (
     PRIMARY KEY (retailer, sku)
 );
 
+-- Итоги обхода полки (шаг shelf): строка на магазин и раздел каталога «Магнита» за прогон, только числа — без
+-- товаров и без людей. run_at — начало прогона, общее у его строк. Полный обход (complete = 1) дочитан до страницы без
+-- новых товаров; иначе reason: first_page_error — первая страница не открылась, page_error — не открылась следующая,
+-- shop_mismatch — каталог другого магазина, max_pages — страницы кончились раньше товаров. Строки не удаляются.
+CREATE TABLE IF NOT EXISTS shelf_crawl (
+    id INTEGER PRIMARY KEY,
+    run_at TEXT NOT NULL,
+    shop TEXT NOT NULL,
+    category_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    pages INTEGER NOT NULL,
+    products INTEGER NOT NULL,
+    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+    reason TEXT CHECK (reason IS NULL OR reason IN ('first_page_error', 'page_error', 'shop_mismatch', 'max_pages')),
+    CHECK ((complete = 1) = (reason IS NULL))
+);
+CREATE INDEX IF NOT EXISTS shelf_crawl_category ON shelf_crawl(category_id, run_at);
+
 CREATE TABLE IF NOT EXISTS manufacturer_name (
     name_norm TEXT PRIMARY KEY,
     raw_name TEXT NOT NULL,

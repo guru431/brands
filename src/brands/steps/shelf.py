@@ -1,4 +1,5 @@
-"""Шаг 1. Полка: бренды и производители в категориях «Магнита» из конфига ([magnit.categories]). Берутся только факты."""
+"""Шаг 1. Полка: бренды и производители в категориях «Магнита» из конфига ([magnit.categories]). Берутся только факты.
+Итоги обхода — по строке на магазин и категорию за прогон в shelf_crawl: по ним сайт отличает неполный обход."""
 from __future__ import annotations
 
 import sqlite3
@@ -41,24 +42,29 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
     # бренд и производитель в карточке от магазина не зависят, а адрес с другим shopCode мимо кеша: пара
     # (карточка, категория) читается за прогон один раз — категория бренда по-прежнему берётся из каждой категории
     read: set[tuple[str, str]] = set()
+    run_at = clock.now_iso()
     for shop in settings.magnit_shops:
         for cat_path, category_id in settings.magnit_categories.items():
             seen: set[str] = set()
+            reason = "max_pages"  # цикл дошёл до max_pages, а новые товары ещё шли
             for page in range(1, settings.magnit_max_pages + 1):
                 url = magnit.category_url(cat_path, shop=shop, shop_type=settings.magnit_shop_type, page=page)
                 fetched = http.get(url, max_age_days=1, headers=magnit.shop_cookie(shop))
                 counts["pages"] += 1
                 if fetched.status != 200:
                     counts["errors"] += page == 1  # первая страница категории недоступна — ошибка источника
+                    reason = "first_page_error" if page == 1 else "page_error"
                     break
                 html = fetched.text()
                 if magnit.page_shop(html) != shop:
                     # cookie не сработала (редирект её сбросил, сайт сменил механизм, в кеше страница без cookie):
                     # это каталог магазина по умолчанию — полка тихо свелась бы к одному магазину
                     counts["errors"] += 1
+                    reason = "shop_mismatch"
                     break
                 fresh = [p for p in magnit.parse_category(html) if p not in seen]
                 if not fresh:
+                    reason = None
                     break
                 seen.update(fresh)
                 for path in fresh:
@@ -66,6 +72,10 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                         continue
                     read.add((path, category_id))
                     read_product(con, http, settings, shop, path, category_id, counts)
+            with tx(con):
+                con.execute("INSERT INTO shelf_crawl(run_at, shop, category_id, path, pages, products, complete, reason) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (run_at, shop, category_id, cat_path, page, len(seen), int(reason is None), reason))
     return counts
 
 
