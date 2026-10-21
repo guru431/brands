@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import re
 import shutil
 import sqlite3
@@ -22,6 +23,19 @@ PASSPORT_URL = "https://fsa.gov.ru/opendata/7736638268-rds/"
 # Поля CSV, которые читает parse_rows (structure-20241001.csv, сверено 2026-10-21).
 FIELDS = ("Номер ДС", "Дата рег", "Статус", "Тип заявителя", "Заявитель", "ИНН Заявителя", "Тип изготовителя",
           "Изготовитель", "ИНН производителя", "Торговая марка", "Полное наименование")
+# Старый формат (structure-20190917.csv) — апрель — октябрь 2022 года в архиве за 2022 год (проверено 2026-10-21):
+# поля по-английски, торговой марки нет (марка — в наименовании и сведениях о продукции); вид лица заявителя — в
+# person_applicant_type, а applicant_type — его роль («Изготовитель», «Поставщик»).
+OLD_FIELDS = ("id_decl", "reg_number", "decl_status", "decl_type", "date_beginning", "date_finish", "declaration_scheme",
+              "product_object_type_decl", "product_type", "product_group", "product_name", "asproduct_info",
+              "product_tech_reg", "organ_to_certification_name", "organ_to_certification_reg_number", "basis_for_decl",
+              "old_basis_for_decl", "applicant_type", "person_applicant_type", "applicant_ogrn", "applicant_inn",
+              "applicant_name", "manufacturer_type", "manufacturer_ogrn", "manufacturer_inn", "manufacturer_name")
+_FROM_OLD = {"Номер ДС": "reg_number", "Дата рег": "date_beginning", "Статус": "decl_status",
+             "Тип заявителя": "person_applicant_type", "Заявитель": "applicant_name", "ИНН Заявителя": "applicant_inn",
+             "Тип изготовителя": "manufacturer_type", "Изготовитель": "manufacturer_name",
+             "ИНН производителя": "manufacturer_inn"}
+_OLD_PRODUCT = ("product_name", "asproduct_info")
 PUBLISHER = "fsa.gov.ru"
 TEXT_LIMIT = 400  # знаков полного наименования: дальше марку бренда проба не искала
 _ARCHIVE_RE = re.compile(r"data-\d{8}-structure-\d{8}\.7z")
@@ -138,7 +152,9 @@ def open_member(path: Path, member: str) -> Iterator[TextIO]:
 
 
 def _clean(value) -> str:
-    return value.replace("﻿", "").strip() if isinstance(value, str) else ""
+    """Значение поля без BOM и пробелов; литерал null (старый формат) — пусто."""
+    value = value.replace("﻿", "").strip() if isinstance(value, str) else ""
+    return "" if value == "null" else value
 
 
 def _side(kind, name, inn) -> tuple[str | None, str | None]:
@@ -151,7 +167,7 @@ def _side(kind, name, inn) -> tuple[str | None, str | None]:
     inn = inn if len(inn) == 10 and inn.isdigit() else None
     if inn is None and "юридическ" not in kind and not foreign_holder_is_org(name):
         return None, None
-    return name, inn
+    return mask_person_inns(name), inn  # казахстанский БИН в названии — 12 цифр, как ИИН человека
 
 
 def _reg_date(value) -> str | None:
@@ -162,15 +178,42 @@ def _reg_date(value) -> str | None:
     return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
 
 
+def _require(needed, fieldnames) -> None:
+    missing = [f for f in needed if f not in (fieldnames or ())]
+    if missing:
+        raise FormatError(f"в CSV выпуска нет полей: {', '.join(missing)}")
+
+
+def _records(fh: TextIO) -> Iterator[dict]:
+    """Строки CSV полями текущего формата (FIELDS) из любого из трёх форматов выпусков: текущего (шапка по-русски,
+    «;») и старого (OLD_FIELDS) — с шапкой через «|» или без шапки через запятую. Иное — FormatError."""
+    first = fh.readline()
+    if not first.strip():
+        return
+    lines = itertools.chain([first], fh)
+    if "Номер ДС" in first:
+        reader = csv.DictReader(lines, delimiter=";")
+        _require(FIELDS, reader.fieldnames)
+        yield from reader
+        return
+    if "reg_number" in first:
+        reader = csv.DictReader(lines, delimiter="|" if first.count("|") > first.count(",") else ",")
+        _require((*_FROM_OLD.values(), *_OLD_PRODUCT), reader.fieldnames)
+    elif len(next(csv.reader([first]))) == len(OLD_FIELDS):
+        reader = csv.DictReader(lines, fieldnames=OLD_FIELDS)
+    else:
+        raise FormatError(f"шапки нет, а полей в строке не {len(OLD_FIELDS)}, как в structure-20190917.csv")
+    for raw in reader:
+        row = {new: raw.get(old) for new, old in _FROM_OLD.items()}
+        product = " ".join(v for v in (_clean(raw.get(f)) for f in _OLD_PRODUCT) if v)
+        yield row | {"Торговая марка": "", "Полное наименование": product}
+
+
 def parse_rows(fh: TextIO) -> Iterator[Decl]:
     """Декларации CSV выпуска без недействительных и без физлиц. Текст — торговая марка и начало полного наименования,
     12-значные числа в нём замаскированы; текст, где упомянут ИП, не берётся вместе с декларацией (в нём ФИО)."""
     csv.field_size_limit(max(csv.field_size_limit(), 1 << 24))  # бывает наименование в сотни тысяч знаков
-    reader = csv.DictReader(fh, delimiter=";")
-    missing = [f for f in FIELDS if f not in (reader.fieldnames or ())]
-    if missing:
-        raise FormatError(f"в CSV выпуска нет полей: {', '.join(missing)}")
-    for raw in reader:
+    for raw in _records(fh):
         if "недействител" in _clean(raw.get("Статус")).lower():
             continue
         maker = _side(raw.get("Тип изготовителя"), raw.get("Изготовитель"), raw.get("ИНН производителя"))
