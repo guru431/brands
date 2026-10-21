@@ -8,12 +8,39 @@
     <p class="sub">{{ counts }}.</p>
   </div>
   <section class="block tight">
+    {# поиск по карте показывает map.js: индекс — ниже, в map-index (ownermap.index) #}
+    <div class="map-find" hidden>
+      <div class="search map-search" role="search">
+        <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg>
+        <label class="sr" for="map-q">Найти на карте группу или бренд</label>
+        <input id="map-q" type="search" placeholder="Найти на карте: группа или бренд" role="combobox" autocomplete="off"
+               aria-expanded="false" aria-controls="map-q-results" aria-autocomplete="list">
+        <ul id="map-q-results" class="results" role="listbox" hidden></ul>
+      </div>
+      <p id="map-q-status" class="hint" aria-live="polite"></p>
+      <p class="map-picked" hidden>
+        <span class="map-picked-name"></span>
+        <a class="btn map-open" href="">Открыть группу</a>
+        <button class="btn map-overview" type="button">Вернуться к обзору</button>
+      </p>
+    </div>
     <p class="map-tools" hidden>
       <button class="btn" type="button" data-zoom="in" aria-label="Приблизить">+</button>
       <button class="btn" type="button" data-zoom="out" aria-label="Отдалить">−</button>
       <button class="btn" type="button" data-zoom="fit">Вся карта</button>
       <span class="muted small">Карту можно тянуть мышью; Ctrl + колесо — масштаб.</span>
     </p>
+    {% if groups %}
+    {# вход к участку карты на телефоне и без скрипта: id дерева на карте — «g=<slug>» #}
+    <details class="map-groups">
+      <summary>Группы списком — {{ groups|length }}</summary>
+      <ul>
+        {% for g in groups %}
+        <li><a href="#g={{ g.slug }}">{{ g.name }}</a> <span class="muted">· {{ g.brands }} ·</span> <a href="{{ g.url }}">страница группы</a></li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
     <div class="panel map-view">{{ map }}</div>
     <p class="legend">
       <span><i class="k-top"></i>владелец{% if shares %} и его доля всей полки{% endif %}</span>
@@ -27,5 +54,6 @@
 </article>
 {% endblock %}
 {% block scripts %}
+<script type="application/json" id="map-index">{{ index }}</script>
 <script src="/static/map.js?v={{ assets }}" defer></script>
 {% endblock %}

@@ -1,6 +1,8 @@
 """Карта владельцев: деревья всех групп на одном листе и поле брендов без владельца. Раскладка и SVG — при сборке
-(спецификация 2026-10-13-brands-owner-map-design)."""
+(спецификация 2026-10-13-brands-owner-map-design); там же индекс поиска по карте и список групп."""
 from __future__ import annotations
+
+import json
 
 from markupsafe import Markup, escape
 
@@ -102,7 +104,8 @@ def sheet(d: Data) -> dict:
         if root:
             placed |= _brand_urls(root)
             body, w, h = tree.draw(root)
-            trees.append({"ref": ref, "root": root, "body": body, "w": w, "h": h, "rank": rank})
+            trees.append({"ref": ref, "root": root, "body": body, "w": w, "h": h, "rank": rank,
+                          "slug": d.orgs[ref]["slug"]})  # all_owners — только владельцы из orgs
     trees.sort(key=lambda t: (-t["h"], t["rank"]))
     missing = sum(1 for b in d.brands.values() if b["tops"] and d.brand_url(b["id"]) not in placed)
     pills = _lost(d)
@@ -134,10 +137,11 @@ def sheet(d: Data) -> dict:
 
 def svg(sheet: dict) -> Markup:
     """Лист карты: дерево группы — <g class="grp"> с подложкой, поле «без владельца» — <g class="lost">.
+    id дерева «g=<slug>» — адрес участка: ссылка #g=<slug> ведёт к нему и без скрипта.
     --w — натуральная ширина листа: на узком экране карта показывается в этом размере (site.css)."""
     parts = []
     for t in sheet["trees"]:
-        parts.append(f'<g class="grp" transform="translate({t["x"]:g} {t["y"]:g})">'
+        parts.append(f'<g class="grp" id="g={escape(t["slug"])}" transform="translate({t["x"]:g} {t["y"]:g})">'
                      f'<rect class="hit" x="{-HIT}" y="{-HIT}" width="{t["w"] + 2 * HIT:g}" '
                      f'height="{t["h"] + 2 * HIT:g}" rx="10"/>{t["body"]}</g>')
     pills, width, height = sheet["lost"], sheet["width"], sheet["height"]
@@ -150,3 +154,55 @@ def svg(sheet: dict) -> Markup:
                      f'{"".join(tree.pill(p) for p in pills)}</g>')
     return Markup(f'<svg class="tree map" aria-label="Карта владельцев" width="{width:g}" height="{height:g}" '
                   f'viewBox="0 0 {width:g} {height:g}" style="--w:{width:g}px">{"".join(parts)}</svg>')
+
+
+def _brand_nodes(node: dict):
+    if node["kind"] == "brand":
+        yield node
+    for child in node["children"]:
+        yield from _brand_nodes(child)
+
+
+def _brand_id(url: str) -> str:
+    return url.removeprefix("/brand/").rstrip("/")  # обратное к Data.brand_url
+
+
+def index(sheet: dict) -> list[dict]:
+    """Индекс поиска по карте (static/map.js): группы в порядке листа, затем марки по названию. t — g или b, k — slug
+    группы или id бренда (адрес участка #g=<k>, #b=<k>), n — название, s — подпись строки, u — страница группы,
+    g — дерево марки, x y w h — прямоугольник на листе. Марка в нескольких деревьях — одна строка: ведёт к первому
+    дереву, подпись называет всех владельцев."""
+    groups, brands, owners = [], {}, {}
+    for t in sheet["trees"]:
+        root = t["root"]
+        groups.append({"t": "g", "k": t["slug"], "n": root["name"], "s": text.plural(len(_brand_urls(root)), BRANDS),
+                       "u": root["url"], "x": t["x"], "y": t["y"], "w": t["w"], "h": t["h"]})
+        for n in _brand_nodes(root):
+            key = _brand_id(n["url"])
+            brands.setdefault(key, {"t": "b", "k": key, "n": n["name"], "u": root["url"], "g": t["slug"],
+                                    "x": t["x"] + n["x"], "y": t["y"] + n["y"], "w": n["w"], "h": tree.HEIGHT})
+            if root["name"] not in owners.setdefault(key, []):
+                owners[key].append(root["name"])
+    for p in sheet["lost"]:
+        key = _brand_id(p["url"])
+        brands[key] = {"t": "b", "k": key, "n": p["name"], "u": None, "g": None,
+                       "x": p["x"], "y": p["y"], "w": p["w"], "h": tree.HEIGHT}
+    for key, entry in brands.items():
+        entry["s"] = ", ".join(owners[key]) if key in owners else "владелец не установлен"
+    return groups + sorted(brands.values(), key=lambda e: (e["n"].casefold(), e["k"]))
+
+
+def index_json(sheet: dict) -> Markup:
+    """Индекс для <script type="application/json">: кириллица как есть, а < > & — \\u-последовательностями, чтобы
+    название с «</script>» не закрыло тег."""
+    raw = json.dumps(index(sheet), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return Markup(raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
+
+
+def group_rows(sheet: dict) -> list[dict]:
+    """Список групп над картой — вход на узком экране и без скрипта, со ссылкой на участок карты. По числу марок, затем
+    по названию: алфавит полного названия собрал бы группы по правовой форме («АО «…», «ООО «…»)."""
+    rows = [{"name": t["root"]["name"], "slug": t["slug"], "url": t["root"]["url"], "n": len(_brand_urls(t["root"]))}
+            for t in sheet["trees"]]
+    rows.sort(key=lambda r: (-r["n"], r["name"].casefold(), r["slug"]))
+    return [{**r, "brands": text.plural(r["n"], BRANDS)} for r in rows]

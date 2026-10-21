@@ -833,4 +833,5 @@ def map_page(d: Data, base: str) -> dict:
     return {"path": "/map/", "title": "Карта владельцев",
             "description": "Все владельцы брендов с полки на одной карте: от владельца через его компании — к маркам.",
             "counts": counts, "map": ownermap.svg(sheet), "shares": sheet["shares"], "missing": sheet["missing"],
+            "index": ownermap.index_json(sheet), "groups": ownermap.group_rows(sheet),
             "jsonld": [], "indexable": True, "lastmod": d.built}
