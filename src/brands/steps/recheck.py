@@ -6,12 +6,13 @@ import hashlib
 import sqlite3
 from urllib.parse import urlsplit
 
-from brands import clock, notify, ocr, owner_pages, resolve, store
+from brands import clock, makers, notify, ocr, owner_pages, resolve, store
 from brands.db import tx
 from brands.evidence import mentions_any
 from brands.http import FetchError, RobotsDenied
 from brands.llm import LlmError
 from brands.norm import match_key, org_query
+from brands.sources import fsa
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER as GIRBO, GirboError
 from brands.steps import foreign, gaps, girbo, manufacturers, owners, reports, shelf
@@ -85,11 +86,23 @@ def _retailer(con, claim, ctx):
         return UNAVAILABLE, "карточка товара не открылась"
     now = con.execute("SELECT manufacturer_norm FROM shelf_item WHERE retailer = ? AND sku = ?",
                       (item["retailer"], item["sku"])).fetchone()
-    norms = {r[0] for r in con.execute("SELECT name_norm FROM manufacturer_name WHERE 'org:' || org_id = ?",
-                                       (claim["object"],))}
-    if now and now[0] in norms:
+    retailer_inns = [inn for inns in ctx.settings.retailer_inns.values() for inn in inns]
+    org = makers.label_orgs(con, retailer_inns).get((claim["subject"].removeprefix("brand:"), now[0] if now else None))
+    if org and f"org:{org}" == claim["object"]:  # юрлицо пары — по тому же правилу, что у сборки
         return CONFIRMED, "карточка товара называет того же производителя"
     return REFUTED, "карточка товара называет другого производителя"
+
+
+def _declarations(con, claim, ctx):
+    """Утверждение из реестра деклараций: держится, пока сверка пары (maker_check) называет то же юрлицо по
+    декларации самой пары."""
+    marks = ", ".join("?" * len(makers.REGISTRY))
+    row = con.execute(f"SELECT decl_no FROM maker_check WHERE brand_id = ? AND 'org:' || org_id = ? "
+                      f"AND outcome IN ({marks})",
+                      (claim["subject"].removeprefix("brand:"), claim["object"], *makers.REGISTRY)).fetchone()
+    if row:
+        return CONFIRMED, f"сверка с реестром деклараций подтверждает пару ({row[0]})"
+    return REFUTED, "сверка с реестром деклараций пару больше не подтверждает"
 
 
 def _owner_page(con, claim, ctx) -> owner_pages.OwnerPage | None:
@@ -262,6 +275,8 @@ def check_claim(con: sqlite3.Connection, claim: dict, ctx) -> tuple[str, str]:
         return _egrul(con, claim, ctx)
     if kind == "registry" and publisher == "gleif":
         return _gleif(con, claim, ctx)
+    if kind == "registry" and publisher == fsa.PUBLISHER and relation == "manufacturer":
+        return _declarations(con, claim, ctx)
     if relation == "holder":
         return _rospatent(con, claim, ctx)
     if kind == "retailer" and relation == "manufacturer":

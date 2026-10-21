@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 from brands import clock, owner_pages, store
 from brands.db import tx
+from brands.makers import label_orgs
 
 LEVEL_RANK = {"registry": 3, "company_report": 2, "press": 1, "unconfirmed": 0}
 KIND_LEVEL = {"registry": "registry", "company_report": "company_report", "retailer": "company_report",
@@ -182,33 +183,34 @@ def shelf_cutoff(con: sqlite3.Connection) -> str:
     return (dt.datetime.fromisoformat(latest) - dt.timedelta(days=SHELF_FRESH_DAYS)).isoformat() if latest else ""
 
 
-def shelf_makers(con: sqlite3.Connection,
-                 label_errors: Collection[tuple[str, str]] = ()) -> dict[str, frozenset[str]]:
+def shelf_makers(con: sqlite3.Connection, label_errors: Collection[tuple[str, str]] = (),
+                 retailer_inns: Collection[str] = ()) -> dict[str, frozenset[str]]:
     """Текущие производители брендов по этикеткам: бренд → юрлица, которые называют его свежие строки shelf_item
-    (окно shelf_cutoff, как у долей полки; manufacturer_norm разрешён в manufacturer_name). У бренда без свежих строк —
-    по всем его строкам: история остаётся, а в доли он и так не идёт. Бренд на полке без разрешённого производителя —
-    пустое множество. Строка из label_errors (ошибка карточки) производителя не называет: звено, опубликованное до
-    записи пары в конфиг, становится устаревшим."""
+    (окно shelf_cutoff, как у долей полки; юрлицо пары «бренд + этикетка» — makers.label_orgs). У бренда без свежих
+    строк — по всем его строкам: история остаётся, а в доли он и так не идёт. Бренд на полке без юрлица пары — пустое
+    множество. Строка из label_errors (ошибка карточки) производителя не называет: звено, опубликованное до записи
+    пары в конфиг, становится устаревшим."""
     makers: dict[str, set[str]] = defaultdict(set)
     banned = store.label_error_brands(con, label_errors)
-    rows = con.execute(
-        "SELECT s.brand_id, m.org_id, s.manufacturer_norm, s.observed_at >= ? FROM shelf_item s "
-        "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved'",
-        (shelf_cutoff(con),)).fetchall()
-    on_shelf = {r[0] for r in rows if r[3]}
-    for brand_id, org_id, maker_norm, fresh in rows:
+    orgs = label_orgs(con, retailer_inns)
+    rows = con.execute("SELECT brand_id, manufacturer_norm, observed_at >= ? FROM shelf_item",
+                       (shelf_cutoff(con),)).fetchall()
+    on_shelf = {r[0] for r in rows if r[2]}
+    for brand_id, maker_norm, fresh in rows:
         if brand_id in on_shelf and not fresh:
             continue  # товар пропал с полки, а свежие товары бренда есть
+        org_id = orgs.get((brand_id, maker_norm))
         named = org_id and (maker_norm, brand_id) not in banned
         makers[f"brand:{brand_id}"] |= {f"org:{org_id}"} if named else set()
     return {brand: frozenset(orgs) for brand, orgs in makers.items()}
 
 
 def _stale_label(c: dict, makers: dict[str, frozenset[str]]) -> bool:
-    """Звено «бренд → производитель» с этикетки, которого текущие строки полки бренда больше не называют (этикетка
-    сменилась). Утверждение остаётся историей; бренд без строк полки не проверяется."""
-    return (c["source_kind"] == "retailer" and c["relation"] == "manufacturer" and c["subject"] in makers
-            and c["object"] not in makers[c["subject"]])
+    """Звено «бренд → производитель» — с карточки или из реестра деклараций, — которого текущие строки полки бренда
+    больше не называют (этикетка сменилась или реестр опроверг пару). Утверждение остаётся историей; бренд без строк
+    полки не проверяется."""
+    return (c["source_kind"] in ("retailer", "registry") and c["relation"] == "manufacturer"
+            and c["subject"] in makers and c["object"] not in makers[c["subject"]])
 
 
 def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset(),
@@ -359,12 +361,13 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
     # слитый дубль не «потерял владельца», а у разделённых тёзок владелец не сменился — данные исправлены: такие бренды
     # не идут ни в журнал изменений, ни в расчёт предохранителя
     fixed = merged | {f"brand:{b}" for pair in split for b in pair}
-    retailer_refs = frozenset(f"org:ru:{inn}" for inns in settings.retailer_inns.values() for inn in inns)
+    retailer_inns = [inn for inns in settings.retailer_inns.values() for inn in inns]
+    retailer_refs = frozenset(f"org:ru:{inn}" for inn in retailer_inns)
     inactive = frozenset(r[0] for r in con.execute(
         "SELECT DISTINCT c.object FROM claim c JOIN tm_registry t ON t.reg_no = substr(c.object, 4) "
         "WHERE c.relation = 'uses_trademark' AND t.actual = 0"))
     edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
-                        inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors))
+                        inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors, retailer_inns))
     controlled = consolidated(con, edges, owner_pages.load(settings.owner_pages_path))
     tops = top_owners(edges, controlled)
     # юрлица, где источники называют разных контролирующих владельцев: цепочка на них остановлена

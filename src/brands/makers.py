@@ -1,0 +1,34 @@
+"""Юрлицо пары «бренд + производитель с этикетки» — одно правило для шага manufacturers, сборки (resolve.shelf_makers)
+и перепроверки (recheck): новое звено — только по сверке с реестром деклараций (maker_check), прежнее — пока реестр
+ему строго не противоречит (спецификация 2026-10-21-brands-declarations, раздел 4)."""
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Collection
+
+# исходы, у которых есть декларация самой пары: звено получает и утверждение из реестра
+REGISTRY = ("confirmed", "replaced", "new")
+_OWN_ORG = ("confirmed", "replaced", "new", "new_section", "foreign")
+
+
+def label_orgs(con: sqlite3.Connection, retailer_inns: Collection[str]) -> dict[tuple[str, str], str | None]:
+    """Пара строк полки (brand_id, manufacturer_norm) → id юрлица (без «org:») или None. По сверке — юрлицо из
+    maker_check (пока manufacturers его не завёл — None), у removed — None. Без сверки (none или строки нет) — прежнее
+    юрлицо названия, но только если звено «бренд → производитель» к нему уже стоит или это сама сеть: прежнее
+    сопоставление по догадке новых звеньев не даёт."""
+    claimed = {(s.removeprefix("brand:"), o.removeprefix("org:")) for s, o in con.execute(
+        "SELECT subject, object FROM claim WHERE relation = 'manufacturer'")}
+    retailers = {f"ru:{inn}" for inn in retailer_inns}
+    out: dict[tuple[str, str], str | None] = {}
+    for brand_id, norm, outcome, checked_org, prior in con.execute(
+            "SELECT DISTINCT s.brand_id, s.manufacturer_norm, k.outcome, k.org_id, m.org_id FROM shelf_item s "
+            "LEFT JOIN maker_check k ON k.brand_id = s.brand_id AND k.name_norm = s.manufacturer_norm "
+            "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved' "
+            "WHERE COALESCE(s.manufacturer_norm, '') != ''"):
+        if outcome in _OWN_ORG:
+            out[(brand_id, norm)] = checked_org
+        elif outcome == "removed":
+            out[(brand_id, norm)] = None
+        else:
+            out[(brand_id, norm)] = prior if prior and ((brand_id, prior) in claimed or prior in retailers) else None
+    return out
