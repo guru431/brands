@@ -10,6 +10,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from brands import export
 from brands.config import SiteSettings
 from brands.fsutil import replace_dir
 from brands.site import explore, market, pages, scan
@@ -85,6 +86,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     if not site.public and not site.htpasswd_path:
         raise ValueError("[site] htpasswd_path пуст при public = false: закрыть сайт паролем нечем")
     d = Data.load(export_dir)
+    export.verify(export_dir)  # до записи: выгрузка с битой ссылкой не становится сайтом и не уходит в publish
     out = out_dir or site.out_dir
     tmp = out.with_name(out.name + ".new")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -117,9 +119,10 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     w.page("changes.html", changes)
     items = [item for day in changes["days"] for item in day["items"]][:RSS_ITEMS]
     w.text("rss.xml", "/changes/rss.xml", items=[{**i, "pub_date": _rfc822(i["iso"])} for i in items])
+    dataset = pages.data_view(json.loads((export_dir / "dataset" / export.MANIFEST).read_text(encoding="utf-8")))
     for path, template, title in STATIC_PAGES:
         w.page(template, {"path": path, "title": title, "jsonld": [], "indexable": True, "lastmod": d.built,
-                          "files": sorted(p.name for p in (export_dir / "dataset").iterdir())})
+                          "dataset": dataset})
     w.text("404.html", "/404.html", title="Страница не найдена", robots="noindex, nofollow",
            canonical=site.base_url + "/404.html")
     w.page("report-thanks.html", {"path": "/report/thanks/", "title": "Спасибо за сообщение", "jsonld": [],

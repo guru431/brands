@@ -12,16 +12,22 @@ from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
-from brands import clock, owner_pages, resolve
+from brands import clock, owner_pages, resolve, store
 from brands.display import org_display
 from brands.fsutil import replace_dir
 from brands.norm import is_generic, norm_name, translit
+from brands.site.text import END_LABELS, LEVELS
 
 INDEX_LEVELS = {"registry", "company_report"}
 # Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days;
 # 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days; 6 — categories[].coverage
-# (охват и свежесть полки по итогам обхода), meta.shelf_date. Сайт собирается только на своей версии.
+# (охват и свежесть полки по итогам обхода), meta.shelf_date, meta.data_build, dataset/manifest.json. Сайт собирается
+# только на своей версии.
 CONTRACT = 6
+# Версия схемы открытого датасета (dataset/*.csv, паспорт — dataset/manifest.json). Своя, а не CONTRACT: контракт
+# растёт с каждым полем JSON для сайта, а читателю CSV новый номер нужен только при ломающей правке колонок — удалении,
+# переименовании, смене порядка или смысла. Новая колонка в конце и новое объявленное значение номер не меняют.
+DATASET_SCHEMA = 1
 # Окно свежей полки для долей (решение владельца 2026-10-12) — общее со сборкой: resolve.shelf_cutoff.
 SHELF_FRESH_DAYS = resolve.SHELF_FRESH_DAYS
 JSON_FILES =("meta", "brands", "orgs", "groups", "categories", "trademarks", "edges", "sources", "changes")
@@ -44,12 +50,12 @@ CHANGES_SQL = ("SELECT c.build_id AS build, substr(b.created_at, 1, 10) AS date,
 RECHECKED_SQL = ("SELECT c.subject, c.relation, c.object, MAX(k.checked_at) FROM claim_check k "
                  "JOIN claim c ON c.id = k.claim_id WHERE k.result = 'confirmed' "
                  "GROUP BY c.subject, c.relation, c.object")
-# Дата данных — последняя принятая сборка с изменениями, а без изменений — первая принятая: ночная сборка на тех же
+# Сборка и дата данных — последняя принятая сборка с изменениями, а без изменений — первая принятая: ночная сборка на тех же
 # данных её не сдвигает, и сайт собирается в те же байты. Наблюдение полки новее этой сборки сдвигает дату к себе
 # (collect): товары читаются из живой shelf_item, и обход меняет доли без записи в журнале изменений.
-DATA_DATE_SQL = ("SELECT substr(created_at, 1, 10) FROM build WHERE id = COALESCE("
-                 "(SELECT MAX(c.build_id) FROM change_log c JOIN build b ON b.id = c.build_id AND b.status = 'ok' "
-                 "WHERE c.build_id <= ?), (SELECT MIN(id) FROM build WHERE status = 'ok'))")
+DATA_BUILD_SQL = ("SELECT id, substr(created_at, 1, 10) FROM build WHERE id = COALESCE("
+                  "(SELECT MAX(c.build_id) FROM change_log c JOIN build b ON b.id = c.build_id AND b.status = 'ok' "
+                  "WHERE c.build_id <= ?), (SELECT MIN(id) FROM build WHERE status = 'ok'))")
 
 
 def _edge_state(raw: str | None) -> dict | None:
@@ -300,10 +306,13 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
 
     rechecked = {f"{s}|{r}|{o}": at[:10] for s, r, o, at in con.execute(RECHECKED_SQL)}
     build = con.execute("SELECT created_at FROM build WHERE id = ?", (build_id,)).fetchone()
-    data_date = con.execute(DATA_DATE_SQL, (build_id,)).fetchone()[0]
+    data_build, data_date = con.execute(DATA_BUILD_SQL, (build_id,)).fetchone()
     crawls = _crawl_runs(con)
     return {
+        # data_build — сборка, на которой данные последний раз менялись (от неё data_date): ночная сборка без изменений
+        # её не сдвигает, поэтому паспорт датасета с ней — те же байты
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
+                 "data_build": data_build,
                  "contract": CONTRACT, "data_date": max(data_date, latest[:10]) if latest else data_date,
                  "shelf_date": latest[:10] if latest else None,  # самое свежее наблюдение полки
                  "stale_days": settings.stale_days, "shelf_fresh_days": SHELF_FRESH_DAYS,
@@ -337,23 +346,214 @@ def _write_csv(path: Path, header: list[str], rows: list[list]) -> None:
         writer.writerows(rows)
 
 
-def _write_dataset(path: Path, data: dict) -> None:
+MANIFEST = "manifest.json"
+# Описания отношений edges.csv; коды — store.RELATIONS (тест сверяет, что описаны все).
+RELATION_NOTES = {
+    "uses_trademark": "бренд выпускается под товарным знаком (object — tm:<номер знака>)",
+    "holder": "правообладатель товарного знака (subject — tm:<номер>, object — юрлицо)",
+    "manufacturer": "производитель по этикетке товара; производитель — не владелец марки",
+    "owner": "участник или акционер юрлица (share — доля, %)",
+    "sold_in": "бренд продаётся в сети (object — retailer:<сеть>)",
+    "chain_end": "конец цепочки владения: дальше данных нет или они не публикуются (object — end:<код>, см. end_codes)",
+}
+SOURCE_KIND_NOTES = {"registry": "государственный или международный реестр", "company_report": "отчёт компании",
+                     "press": "статья или страница о владельцах", "retailer": "карточка товара в каталоге сети"}
+DATASET_RULES = [
+    "Производитель — не владелец: связь manufacturer говорит, кто сделал товар по этикетке, а не кому принадлежит "
+    "марка. Владение идёт по знаку (uses_trademark → holder) и по участникам юрлиц (owner) до конца цепочки.",
+    "top_owner_ids — верхние владельцы бренда через «;». Если их несколько, на сайте товары бренда в доле полки "
+    "делятся между ними поровну — это договорённость проекта, а не измерение.",
+    "Доля полки на сайте — доля товаров в каталоге «Магнита», а не доля продаж; в датасете долей нет.",
+    "Физические лица не публикуются: конец цепочки persons — доля у частных лиц, без имён и ИНН.",
+    "Уровень level — сила подтверждения связи; unconfirmed — один источник, связь в цепочку не входит.",
+]
+COMPATIBILITY = {
+    "compatible": ["новая колонка в конце файла", "новое значение перечисления, объявленное в manifest.json",
+                   "новый файл датасета"],
+    "breaking": ["удаление или переименование колонки", "смена порядка колонок", "смена смысла или формата значения",
+                 "удаление значения перечисления"],
+    "rule": "schema растёт на единицу при ломающем изменении; совместимые изменения номер не меняют",
+}
+
+
+def _col(name: str, description: str, *, required: bool = False, values: dict | None = None,
+         many: bool = False) -> dict:
+    out = {"name": name, "description": description, "required": required, "list": many}
+    if values is not None:
+        out["values"] = values
+    return out
+
+
+def dataset_columns(settings) -> dict[str, list[dict]]:
+    """Колонки файлов датасета с описаниями; values — все допустимые значения (перечисление), list — значения
+    через «;». Заголовки CSV берутся отсюда же."""
+    dates = "дата ГГГГ-ММ-ДД"
+    return {
+        "brands.csv": [
+            _col("id", "id бренда; страница — /brand/<id>/", required=True),
+            _col("name", "название бренда", required=True),
+            _col("kind", "вид марки", required=True,
+                 values={"maker": "марка производителя", "private_label": "собственная марка сети"}),
+            _col("categories", "ниши бренда на полке (id категорий сайта)", many=True),
+            _col("retailers", "сети, где бренд продаётся", values=dict(sorted(settings.retailer_names.items())),
+                 many=True),
+            _col("top_owner_ids", "верхние владельцы (id из orgs.csv); пусто — владелец не установлен", many=True),
+            _col("top_owner_names", "названия верхних владельцев в том же порядке", many=True),
+            _col("as_of", f"самая старая проверка звеньев цепочки, {dates}; пусто — цепочки нет"),
+        ],
+        "orgs.csv": [
+            _col("id", "org:ru:<ИНН> — российское юрлицо; иначе иностранное (org:lei:<LEI> или "
+                       "org:<вид>:<страна>:<номер или название>)", required=True),
+            _col("name", "название по реестру", required=True),
+            _col("kind", "юрисдикция", required=True, values={"ru": "российское", "foreign": "иностранное"}),
+            _col("country", "страна, код ISO 3166-1 alpha-2"),
+            _col("inn", "ИНН российского юрлица (10 цифр)"),
+            _col("ogrn", "ОГРН"),
+            _col("lei", "код LEI (GLEIF)"),
+            _col("status", "состояние", required=True, values={"active": "действует", "liquidated": "ликвидировано"}),
+        ],
+        "edges.csv": [
+            _col("subject", "кто: brand:<id>, tm:<номер знака> или org:<…>", required=True),
+            _col("relation", "отношение", required=True, values={r: RELATION_NOTES[r] for r in store.RELATIONS}),
+            _col("object", "на кого: org:<…>, tm:<номер>, retailer:<сеть> или end:<код> (end_codes)", required=True),
+            _col("share", "доля, % (0–100); пусто — не указана"),
+            _col("level", "уровень подтверждения", required=True, values=dict(LEVELS)),
+            _col("valid_from", f"с какой даты связь действует по источнику, {dates}"),
+            _col("checked_at", "когда связь последний раз подтверждена источником, ISO 8601", required=True),
+            _col("source_ids", "источники связи (id из sources.csv)", required=True, many=True),
+        ],
+        "sources.csv": [
+            _col("id", "id источника", required=True),
+            _col("url", "адрес", required=True),
+            _col("kind", "вид источника", required=True, values={k: SOURCE_KIND_NOTES[k] for k in store.SOURCE_KINDS}),
+            _col("publisher", "издатель", required=True),
+            _col("retrieved_at", "когда получен, ISO 8601", required=True),
+        ],
+    }
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_dataset(path: Path, data: dict, settings) -> None:
     names = {o["id"]: o["name"] for o in data["orgs"]}
-    _write_csv(path / "brands.csv", ["id", "name", "kind", "categories", "retailers", "top_owner_ids",
-                                     "top_owner_names", "as_of"],
-               [[b["id"], b["name"], b["kind"], ";".join(b["categories"]), ";".join(b["retailers"]),
-                 ";".join(b["tops"]), ";".join(names.get(t, "") for t in b["tops"]), b["as_of"] or ""]
-                for b in data["brands"]])
-    cols = ["id", "name", "kind", "country", "inn", "ogrn", "lei", "status"]
-    _write_csv(path / "orgs.csv", cols, [[o[c] or "" for c in cols] for o in data["orgs"]])
-    _write_csv(path / "edges.csv", ["subject", "relation", "object", "share", "level", "valid_from", "checked_at",
-                                    "source_ids"],
-               [[e["subject"], e["relation"], e["object"], "" if e["share"] is None else e["share"], e["level"],
-                 e["valid_from"] or "", e["checked_at"], ";".join(map(str, e["sources"]))] for e in data["edges"]])
-    _write_csv(path / "sources.csv", ["id", "url", "kind", "publisher", "retrieved_at"],
-               [[s["id"], s["url"], s["kind"], s["publisher"], s["retrieved_at"]] for s in data["sources"]])
+    columns = dataset_columns(settings)
+
+    def header(name: str) -> list[str]:
+        return [c["name"] for c in columns[name]]
+
+    rows = {
+        "brands.csv": [[b["id"], b["name"], b["kind"], ";".join(b["categories"]), ";".join(b["retailers"]),
+                        ";".join(b["tops"]), ";".join(names.get(t, "") for t in b["tops"]), b["as_of"] or ""]
+                       for b in data["brands"]],
+        "orgs.csv": [[o[c] or "" for c in header("orgs.csv")] for o in data["orgs"]],
+        "edges.csv": [[e["subject"], e["relation"], e["object"], "" if e["share"] is None else e["share"], e["level"],
+                       e["valid_from"] or "", e["checked_at"], ";".join(map(str, e["sources"]))] for e in data["edges"]],
+        "sources.csv": [[s["id"], s["url"], s["kind"], s["publisher"], s["retrieved_at"]] for s in data["sources"]],
+    }
+    for name, table in rows.items():
+        _write_csv(path / name, header(name), table)
     (path / "LICENSE.txt").write_text(LICENSE_TEXT + "\n".join(f"- {a}" for a in ATTRIBUTION) + "\n",
                                       encoding="utf-8")
+    meta = data["meta"]
+    checked = sorted(b["as_of"] for b in data["brands"] if b["as_of"])
+    files = [{"name": name, "bytes": (path / name).stat().st_size, "sha256": _sha256(path / name),
+              "rows": len(rows[name]) if name in rows else None, "columns": columns.get(name, [])}
+             for name in [*rows, "LICENSE.txt"]]
+    # без времени выгрузки (generated_at, built_at): паспорт копируется на сайт, а сайт на тех же данных — те же байты
+    _write_json(path / MANIFEST, {
+        "schema": DATASET_SCHEMA, "build_id": meta["data_build"], "data_date": meta["data_date"],
+        "shelf_date": meta["shelf_date"],
+        "chains_checked": {"from": checked[0] if checked else None, "to": checked[-1] if checked else None},
+        "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/",
+                    "attribution": "«Кто владеет», ktovladeet.ru", "sources": ATTRIBUTION},
+        "rules": DATASET_RULES, "end_codes": {code: END_LABELS[code] for code in store.END_CODES},
+        "compatibility": COMPATIBILITY, "files": files})
+
+
+class ExportError(ValueError):
+    """Выгрузка не прошла проверку: ссылка в никуда, пустое обязательное поле, файл датасета не по паспорту."""
+
+
+def _check_dataset(dataset: Path) -> list[str]:
+    """Файлы датасета против manifest.json: SHA-256 и размер, заголовки, обязательные поля и перечисления."""
+    manifest = json.loads((dataset / MANIFEST).read_text(encoding="utf-8"))
+    errors, listed = [], {f["name"] for f in manifest["files"]}
+    errors += [f"{p.name}: файла нет в manifest.json" for p in sorted(dataset.iterdir())
+               if p.name != MANIFEST and p.name not in listed]
+    for f in manifest["files"]:
+        file = dataset / f["name"]
+        if not file.is_file():
+            errors.append(f"{f['name']}: файла нет")
+            continue
+        if (_sha256(file), file.stat().st_size) != (f["sha256"], f["bytes"]):
+            errors.append(f"{f['name']}: SHA-256 или размер не совпадают с manifest.json")
+            continue
+        if not f["columns"]:
+            continue
+        with file.open(encoding="utf-8", newline="") as fh:
+            reader = csv.reader(fh)
+            if next(reader, None) != [c["name"] for c in f["columns"]]:
+                errors.append(f"{f['name']}: заголовок не совпадает с manifest.json")
+                continue
+            for n, row in enumerate(reader, 2):
+                for col, value in zip(f["columns"], row):
+                    if col["required"] and not value:
+                        errors.append(f"{f['name']}, строка {n}: пустое поле {col['name']}")
+                    parts = [v for v in value.split(";") if v] if col["list"] else [value] if value else []
+                    bad = [v for v in parts if "values" in col and v not in col["values"]]
+                    if bad:
+                        errors.append(f"{f['name']}, строка {n}: {col['name']} = {bad[0]!r} нет среди values")
+    return errors
+
+
+def verify(export_dir: Path) -> None:
+    """Независимая проверка выгрузки до сборки сайта: каждое ребро ссылается на бренд, юрлицо, знак, сеть или код конца
+    из выгрузки, каждый список sources — на её источники, обязательные поля не пусты, датасет — по manifest.json.
+    Нарушения — ExportError со списком: шаг site падает, и publish в цикле не запускается."""
+    def load(name: str):
+        return json.loads((export_dir / f"{name}.json").read_text(encoding="utf-8"))
+
+    brands, orgs, edges, sources = load("brands"), load("orgs"), load("edges"), load("sources")
+    meta, trademarks = load("meta"), load("trademarks")
+    known = {"brand": {b["id"] for b in brands}, "org": {o["id"][4:] for o in orgs},
+             "tm": {t["id"][3:] for t in trademarks}, "end": set(store.END_CODES), "retailer": set(meta["retailers"])}
+    source_ids = {s["id"] for s in sources}
+    errors: list[str] = []
+
+    def required(where: str, item: dict, fields: tuple[str, ...]) -> None:
+        errors.extend(f"{where} {item.get(fields[0]) or '?'}: пустое поле {f}" for f in fields
+                      if item.get(f) in (None, "", []))
+
+    def cited(where: str, ids) -> None:
+        errors.extend(f"{where}: источник {sid} не найден в sources.json" for sid in ids if sid not in source_ids)
+
+    for e in edges:
+        where = f"ребро {e['subject']}|{e['relation']}|{e['object']}"
+        required("ребро", e, ("subject", "relation", "object", "level", "checked_at", "sources"))
+        for side in ("subject", "object"):
+            kind, _, rest = (e[side] or "").partition(":")
+            if rest not in known.get(kind, ()):
+                errors.append(f"{where}: неизвестный {'субъект' if side == 'subject' else 'объект'} {e[side]}")
+        if e["relation"] not in store.RELATIONS or e["level"] and e["level"] not in LEVELS:
+            errors.append(f"{where}: неизвестное отношение или уровень")
+        cited(where, e["sources"])
+    for b in brands:
+        required("бренд", b, ("id", "name", "kind"))
+        for c in b["chains"]:
+            for s in c["steps"]:
+                cited(f"бренд {b['id']}, звено {s['kind']} {s['ref']}", s["sources"])
+    for o in orgs:
+        required("юрлицо", o, ("id", "slug", "name", "kind"))
+        for link in o["owners"] + o["ends"]:
+            cited(f"юрлицо {o['id']}", link["sources"])
+    for s in sources:
+        required("источник", s, ("id", "url", "kind", "publisher", "retrieved_at"))
+    errors += _check_dataset(export_dir / "dataset")
+    if errors:
+        more = f" (и ещё {len(errors) - 20})" if len(errors) > 20 else ""
+        raise ExportError(f"выгрузка не прошла проверку: {'; '.join(errors[:20])}{more}")
 
 
 def run(con: sqlite3.Connection, settings, out_dir: Path | None = None) -> dict[str, int]:
@@ -366,7 +566,7 @@ def run(con: sqlite3.Connection, settings, out_dir: Path | None = None) -> dict[
     shutil.rmtree(tmp, ignore_errors=True)
     for name in JSON_FILES:
         _write_json(tmp / f"{name}.json", data[name])
-    _write_dataset(tmp / "dataset", data)
+    _write_dataset(tmp / "dataset", data, settings)
     replace_dir(tmp, out)
     return {"build": build_id, "brands": len(data["brands"]), "orgs": len(data["orgs"]),
             "sources": len(data["sources"])}

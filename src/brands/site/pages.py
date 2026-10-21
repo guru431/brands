@@ -476,6 +476,29 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
     }
 
 
+ROWS = ("строка", "строки", "строк")
+
+
+def _size(n: int) -> str:
+    if n < 1024:
+        return f"{n} Б"
+    return f"{text.number(n / 1024)} КБ" if n < 1024 * 1024 else f"{text.number(n / 1024 / 1024)} МБ"
+
+
+def data_view(manifest: dict) -> dict:
+    """Паспорт датасета для страницы /data/ — из dataset/manifest.json выгрузки."""
+    span = manifest["chains_checked"]
+    first, last = text.ru_date(span["from"]), text.ru_date(span["to"])
+    return {"schema": manifest["schema"], "build": manifest["build_id"], "date": text.ru_date(manifest["data_date"]),
+            "shelf": text.ru_date(manifest["shelf_date"]),
+            "chains": "" if not first else first if first == last else f"с {first} по {last}",
+            "files": [{"name": f["name"], "size": _size(f["bytes"]), "sha256": f["sha256"],
+                       "rows": text.plural(f["rows"], ROWS) if f["rows"] is not None else ""}
+                      for f in manifest["files"]],
+            "rules": manifest["rules"], "compatible": manifest["compatibility"]["compatible"],
+            "breaking": manifest["compatibility"]["breaking"]}
+
+
 def _chain_length(brand: dict) -> int:
     return max((len(c["steps"]) for c in brand["chains"]
                 if all(s["level"] != "unconfirmed" for s in c["steps"])), default=0)

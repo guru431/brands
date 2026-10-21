@@ -549,6 +549,17 @@ body.graph-open { overflow: hidden; }
   .sample { grid-template-columns: 1fr; }
 }
 
+/* Паспорт датасета (/data/): файлы с SHA-256 и пример чтения */
+.dataset-files { overflow-x: auto; margin: 0 0 0.9rem; }
+.dataset-files table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+.dataset-files th, .dataset-files td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line);
+  vertical-align: top; }
+.dataset-files th { color: var(--muted); font-weight: 600; }
+.dataset-files td:nth-child(2), .dataset-files td:nth-child(3) { white-space: nowrap; }
+.dataset-files code { font-size: 0.78rem; overflow-wrap: anywhere; word-break: break-all; }
+.prose pre { overflow-x: auto; margin: 0 0 0.9rem; padding: 12px 14px; background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: 10px; font-size: 0.85rem; line-height: 1.45; }
+
 @media (max-width: 900px) {
   .grid, .niches { grid-template-columns: repeat(2, 1fr); }
   .cols { grid-template-columns: 1fr; }
