@@ -4,7 +4,7 @@
 {% macro more_brands(more) %}{% if more %} и <a href="{{ more['url'] }}">ещё {{ more['count'] }}</a>{% endif %}{% endmacro %}
 {% block main %}
 <article class="wide">
-  <p class="crumbs">{% if has_shelf %}<a href="/#niches">Ниши</a>{% else %}<a href="/#categories">Категории</a>{% endif %}{% if parent %} / {{ link(parent) }}{% endif %} / {{ category.name }}</p>
+  <p class="crumbs">{% if has_shelf %}<a href="/shelf/">Ниши</a>{% else %}<a href="/#categories">Категории</a>{% endif %}{% if parent %} / {{ link(parent) }}{% endif %} / {{ category.name }}</p>
   <div class="pagehead">
     <h1>{{ title }}</h1>
     <p class="muted"><a href="/explore/#cat={{ category.id }}">Все бренды категории в режиме изучения</a></p>
