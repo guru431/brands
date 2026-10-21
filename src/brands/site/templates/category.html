@@ -11,6 +11,13 @@
   </div>
 
   {% if market %}
+  {% if market.sample.partial or market.sample.shift %}
+  <div class="sample-alert" role="note">
+    {% if market.sample.partial %}<p><b>Обход неполный.</b> В последнем обходе часть магазинов не дочитана — доли могут сдвинуться не из-за ассортимента.</p>{% endif %}
+    {% if market.sample.shift %}<p>{{ market.sample.shift }}</p>{% endif %}
+    <p><a href="#sample">Выборка</a></p>
+  </div>
+  {% endif %}
   {{ kpis(market.stats, note=true) }}
 
   {% if matrix %}
@@ -42,6 +49,20 @@
         {% endif %}
       </div>
       {{ share_note() }}
+    </div>
+  </section>
+
+  {% set sample = market.sample %}
+  <section class="block tight" id="sample">
+    <div class="panel pad">
+      <div class="head"><div><h2>Выборка</h2><p>По каким товарам посчитаны доли.</p></div></div>
+      <dl class="sample">
+        <div><dt>Магазины</dt><dd>{% for s in sample.shops %}<span{% if s.incomplete %} class="partial"{% endif %}>{{ s.name }}{% if s.incomplete %} (не дочитан){% endif %}</span>{% if not loop.last %}, {% endif %}{% else %}итогов обхода ещё нет{% endfor %}</dd></div>
+        <div><dt>Наблюдение полки</dt><dd>{% if sample.has_crawl %}последний обход — {{ sample.observed }}; {% if sample.full %}полный обход — {{ sample.full }}{% else %}полного обхода ещё не было{% endif %}{% else %}последнее наблюдение — {{ sample.observed }}{% endif %}</dd></div>
+        <div><dt>Свежие товары</dt><dd>{{ sample["items"] }}, из них с установленной группой — {{ sample.owned }}</dd></div>
+        <div><dt>Проверка цепочек</dt><dd>{{ sample.chains or "цепочек владения пока нет" }}</dd></div>
+      </dl>
+      <p class="share-note">Выборка — каталог «Магнита» в перечисленных магазинах, а не весь рынок России. Свежие товары — замеченные не раньше чем за {{ shelf_days }} до последнего наблюдения полки.</p>
     </div>
   </section>
 

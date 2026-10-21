@@ -399,6 +399,31 @@ def _row_brands(d: Data, category_id: str, brands: list[tuple[str, float]], face
             "more": {"count": rest, "url": f"/explore/#cat={category_id}&{facet}"} if rest > 0 else None}
 
 
+def sample_view(d: Data, category_id: str) -> dict:
+    """Блок «Выборка» ниши: магазины последнего обхода, даты наблюдения полки и проверки цепочек — раздельно, свежие
+    товары и доля тех, у кого группа установлена, предупреждения о неполном обходе и о смене состава выборки."""
+    cov = d.categories[category_id]["coverage"]
+    ids = market.category_ids(d, category_id)
+    checked = sorted(b["as_of"] for b in d.brands.values() if b["as_of"] and any(b["shelf"].get(c) for c in ids))
+    chains = ""
+    if checked:
+        first, last = text.ru_date(checked[0]), text.ru_date(checked[-1])
+        chains = first if first == last else f"с {first} по {last}"
+    shift, shift_text = market.sample_shift(cov), ""
+    if shift is not None and abs(shift) > market.SAMPLE_SHIFT:
+        sign = "+" if shift > 0 else "−"
+        shift_text = (f"В последнем обходе в списках магазинов {text.plural(cov['listed'], ITEMS)} против "
+                      f"{cov['listed_prev_full']} в прошлом полном обходе ({sign}{abs(round(100 * shift))}%): состав "
+                      f"выборки изменился, и доли могут сдвинуться не из-за ассортимента.")
+    return {"has_crawl": bool(cov["crawled_at"]),
+            "shops": [{"name": s["name"] or f"магазин {s['code']}", "incomplete": not s["complete"]}
+                      for s in cov["shops"]],
+            "observed": text.ru_date(cov["crawled_at"] or d.meta["shelf_date"]), "full": text.ru_date(cov["full_at"]),
+            "items": text.plural(cov["fresh_items"], ITEMS),
+            "owned": text.share(market.pct(cov["owned_items"], cov["fresh_items"])),
+            "partial": cov["partial"], "shift": shift_text, "chains": chains}
+
+
 def category_page(d: Data, category_id: str, base: str) -> dict:
     cat = d.categories[category_id]
     ids = market.category_ids(d, category_id)
@@ -422,7 +447,8 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
                       "items": text.amount(r["items"], ITEMS)} for r in table],
             # бренд без владельца — бренд без цепочки: в режиме изучения это уровень «нет»
             "unknown": {**_row_brands(d, category_id, lost["brands"], "lvl=none"), "share": text.share(lost["share"]),
-                        "bar": round(market.pct(lost["share"], lead), 1)} if lost["items"] else None}
+                        "bar": round(market.pct(lost["share"], lead), 1)} if lost["items"] else None,
+            "sample": sample_view(d, category_id)}
     rows = category_groups(d, category_id)
     unknown = sorted(b["id"] for b in brands if not b["tops"])
     concentration = ""

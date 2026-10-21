@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from brands.site.data import Data
 
 UNKNOWN = ""  # «владелец не установлен» среди владельцев
+# Порог пояснения на странице ниши: товаров в списках последнего обхода больше или меньше, чем в прошлом полном, на
+# такую долю — сменился состав выборки (магазины, сбой, перестройка каталога), и сдвиг долей может быть не про
+# ассортимент. 20% — заметно больше обычного колебания между обходами одной ниши.
+SAMPLE_SHIFT = 0.2
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,13 @@ def _market(d: Data) -> Market:
 
 def pct(part: float, whole: float) -> float:
     return 100 * part / whole if whole else 0.0
+
+
+def sample_shift(coverage: dict) -> float | None:
+    """Изменение числа товаров в списках последнего обхода против прошлого полного: 0.25 — на четверть больше.
+    Сравнивать не с чем (итогов обхода нет, полного обхода раньше не было) — None."""
+    listed, prev = coverage["listed"], coverage["listed_prev_full"]
+    return None if listed is None or not prev else listed / prev - 1
 
 
 def category_ids(d: Data, category_id: str) -> set[str]:

@@ -536,6 +536,19 @@ body.graph-open { overflow: hidden; }
 .compare-examples { margin-top: 28px; }
 .compare-examples li { margin: 6px 0; }
 
+/* Выборка ниши (страница категории): охват и свежесть полки, предупреждение о неполном обходе */
+.sample { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px; margin: 4px 0 0; }
+.sample dt { color: var(--muted); font-size: 0.82rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.sample dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.sample .partial { color: var(--stale); }
+.sample-alert { margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--stale); border-left-width: 4px;
+  border-radius: 10px; background: var(--surface); }
+.sample-alert p { margin: 4px 0; }
+.sample-alert b { color: var(--stale); }
+@media (max-width: 600px) {
+  .sample { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 900px) {
   .grid, .niches { grid-template-columns: repeat(2, 1fr); }
   .cols { grid-template-columns: 1fr; }
