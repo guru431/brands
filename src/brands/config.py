@@ -4,11 +4,11 @@ from __future__ import annotations
 import os
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from brands.norm import match_key, norm_name, org_query
+from brands.norm import match_key, org_query
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = ROOT / "config" / "brands.toml"
@@ -23,19 +23,6 @@ class Category:
     id: str
     name: str
     parent: str | None
-
-
-@dataclass(frozen=True)
-class Profile:
-    """Профиль раздела верхнего уровня для шага manufacturers (спецификация 2А, раздел 3): префиксы ОКВЭД, при которых
-    точное совпадение принимается без LLM, подсказка LLM и сокращения этикеток раздела. abbreviations — слова внутри
-    названия («Балтика ПК»), full_names — названия, которые этикетка пишет одним сокращением («МПК»)."""
-    id: str
-    name: str
-    okved: tuple[str, ...]
-    context: str
-    abbreviations: Mapping[str, str]
-    full_names: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -82,9 +69,6 @@ class Settings:
     # тёзки — одно название, разные марки: ключ сравнения названия → разделы верхнего уровня, где под ним другая марка
     brand_namesakes: Mapping[str, frozenset[str]]
     categories: dict[str, Category]
-    # профили разделов верхнего уровня (по id категории без parent, в порядке [categories]) и общие сокращения этикеток
-    profiles: dict[str, Profile]
-    label_abbreviations: dict[str, str]
     # читаемые названия юрлиц для сайта: id без «org:» → название (спецификация сайта 3, раздел 3.2)
     display_names: Mapping[str, str]
     retailer_inns: dict[str, tuple[str, ...]]
@@ -94,7 +78,6 @@ class Settings:
     breaker_min_brands: int
     egrul_daily_limit: int
     recheck_max: int
-    llm_min_confidence: float
     stale_days: int
     gaps_max_orgs: int
     trademark_web_confirm: bool
@@ -117,49 +100,11 @@ def _path(env: str, value: str) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
-def _abbreviations(raw: dict, where: str) -> dict[str, str]:
-    """Сокращения сравниваются со словами org_query: ключ и раскрытие приводятся так же (нижний регистр, «е» вместо
-    «ё»). Ключ — одно слово: раскрытие идёт по словам названия."""
-    out = {}
-    for key, value in raw.items():
-        if not (isinstance(value, str) and value):
-            raise ValueError(f"{where}: раскрытие сокращения — непустая строка")
-        short = norm_name(key)
-        if len(short.split()) != 1:
-            raise ValueError(f"{where}: сокращение {key!r} — одно слово")
-        out[short] = norm_name(value)
-    return out
-
-
 def _check_tree(categories: dict[str, Category]) -> None:
     """Дерево категорий — два уровня: parent — существующая категория верхнего уровня."""
     for c in categories.values():
         if c.parent is not None and (c.parent not in categories or categories[c.parent].parent is not None):
             raise ValueError(f"категория {c.id}: parent {c.parent!r} — не категория верхнего уровня")
-
-
-def _profiles(raw: dict, categories: dict[str, Category]) -> dict[str, Profile]:
-    tops = [c.id for c in categories.values() if c.parent is None]
-    wrong = sorted(set(raw) - set(tops))
-    if wrong:
-        raise ValueError(f"profiles: не категории верхнего уровня: {wrong}")
-    missing = [t for t in tops if t not in raw]
-    if missing:
-        raise ValueError(f"profiles: нет профиля у категорий верхнего уровня: {missing}")
-    profiles = {}
-    for cid in tops:
-        p = raw[cid]
-        okved, context = p.get("okved"), p.get("context")
-        # пустой префикс сделал бы правдоподобным любой ОКВЭД, строка вместо списка — префиксы из её символов
-        if not (isinstance(okved, list) and okved and all(isinstance(o, str) and o for o in okved)):
-            raise ValueError(f"profiles.{cid}: okved — непустой список непустых строк")
-        if not (isinstance(context, str) and context.strip()):
-            raise ValueError(f"profiles.{cid}: пустой context")
-        profiles[cid] = Profile(
-            cid, categories[cid].name, tuple(okved), context,
-            MappingProxyType(_abbreviations(p.get("abbreviations", {}), f"profiles.{cid}")),
-            MappingProxyType(_abbreviations(p.get("full_names", {}), f"profiles.{cid}.full_names")))
-    return profiles
 
 
 def _girbo(raw: dict) -> GirboSettings:
@@ -253,8 +198,6 @@ def load(path: Path | None = None) -> Settings:
         brand_variants=variants,
         brand_namesakes=_brand_namesakes(data.get("brand_namesakes", {}), categories, variants),
         categories=categories,
-        profiles=_profiles(data.get("profiles", {}), categories),
-        label_abbreviations=_abbreviations(data.get("label_abbreviations", {}), "label_abbreviations"),
         display_names=_display_names(data.get("display_names", {})),
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
@@ -263,7 +206,6 @@ def load(path: Path | None = None) -> Settings:
         breaker_min_brands=int(rules["breaker_min_brands"]),
         egrul_daily_limit=int(rules["egrul_daily_limit"]),
         recheck_max=int(rules["recheck_max"]),
-        llm_min_confidence=float(rules["llm_min_confidence"]),
         stale_days=int(rules["stale_days"]),
         gaps_max_orgs=int(rules["gaps_max_orgs"]),
         trademark_web_confirm=bool(rules["trademark_web_confirm"]),

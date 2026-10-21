@@ -13,11 +13,6 @@ ROLE = "bulk"
 MAX_TEXT = 20000
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 
-CHOOSE_SYSTEM = (
-    "Ты сопоставляешь название компании с записями реестра юрлиц (ЕГРЮЛ или GLEIF). Выбирай только из перечисленных "
-    "кандидатов. Если ни один не подходит уверенно — верни null. Ответ — только JSON вида "
-    '{"index": <номер кандидата или null>, "confidence": <число от 0 до 1>, "reason": "<коротко>"}.'
-)
 EXTRACT_SYSTEM = (
     "Ты извлекаешь из текста факты о владении компанией-субъектом, указанной пользователем. Нужны только "
     "утверждения самого текста: кто владеет субъектом (relation=owner) и обращаются ли акции субъекта на бирже "
@@ -107,21 +102,6 @@ def _is_number(value) -> bool:
 
 def _str(value) -> str:
     return value.strip() if isinstance(value, str) else ""
-
-
-def choose_candidate(llm, *, query: str, context: str, candidates: list[str]) -> tuple[int | None, float]:
-    if not candidates:
-        return None, 0.0
-    listing = "\n".join(f"{i}. {c}" for i, c in enumerate(candidates))
-    obj = llm.ask_json(system=CHOOSE_SYSTEM, user=f"Название: {query}\nКонтекст: {context}\nКандидаты:\n{listing}")
-    index, confidence = obj.get("index"), obj.get("confidence")
-    if index is None:
-        return None, 0.0
-    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(candidates):
-        raise LlmBadOutput(f"номер кандидата вне списка: {index!r}")
-    if not _is_number(confidence) or not 0 <= confidence <= 1:
-        raise LlmBadOutput(f"уверенность вне 0..1: {confidence!r}")
-    return index, float(confidence)
 
 
 @dataclass(frozen=True)
