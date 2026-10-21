@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import functools
 import hashlib
 import json
 import shutil
@@ -34,11 +35,19 @@ def assets_version(static: Path) -> str:
     return digest.hexdigest()[:10]
 
 
-def _env() -> Environment:
+@functools.cache
+def _templates() -> Environment:
+    """Одно окружение на процесс: шаблоны компилируются один раз, а не на каждую сборку (тесты собирают сайт сотни
+    раз, компиляция была половиной времени сборки). Изменённый файл шаблона Jinja перечитывает сама (auto_reload)."""
     env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, trim_blocks=True,
                       lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
     env.globals["heat_legend"] = heat_legend()  # шкала матрицы — из порогов text.HEAT, а не из текста шаблона
-    env.globals["assets"] = assets_version(HERE / "static")
+    return env
+
+
+def _env() -> Environment:
+    env = _templates()
+    env.globals["assets"] = assets_version(HERE / "static")  # на каждую сборку: статика могла смениться
     return env
 
 
