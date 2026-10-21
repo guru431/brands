@@ -148,6 +148,16 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
                                 valid_from=claim.date))
 
 
+def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, accepted: list[ExtractedClaim],
+         resolve_ru) -> int:
+    """Принятые утверждения страницы — одной транзакцией; так же пишет перепроверка (recheck). Копия страницы не
+    сохраняется: в source — адрес и sha256 текста. Возвращает число записанных."""
+    with tx(con):
+        source_id = store.add_source(con, url=page.url, kind=page.kind, publisher=registrable_domain(page.url),
+                                     content=text.encode("utf-8"))
+        return sum(int(_write(con, org, claim, source_id, resolve_ru)) for claim in accepted)
+
+
 def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) -> bool:
     """Одна страница юрлица: True — страница прочитана (утверждения записаны или отвергнуты)."""
     try:
@@ -175,10 +185,7 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
     counts["rejected"] += rejected
     if accepted:
         try:
-            with tx(con):  # копия страницы не сохраняется: в source — адрес и sha256 текста
-                source_id = store.add_source(con, url=page.url, kind=page.kind,
-                                             publisher=registrable_domain(page.url), content=text.encode("utf-8"))
-                written = sum(int(_write(con, org, claim, source_id, resolve_ru)) for claim in accepted)
+            written = save(con, org, page, text, accepted, resolve_ru)
         except EgrulLimit:
             raise  # капча или лимит: шаг останавливается, юрлицо остаётся в очереди
         except EgrulError:  # ЕГРЮЛ недоступен — страница не прочитана, юрлицо перепроверится в следующий запуск

@@ -2,6 +2,7 @@
 кодом, что его собрал; итог — строка claim_check. «Источник недоступен» звено не снимает, сама жалоба — тоже."""
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from urllib.parse import urlsplit
 
@@ -13,7 +14,7 @@ from brands.llm import LlmError
 from brands.norm import match_key, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER as GIRBO, GirboError
-from brands.steps import foreign, gaps, girbo, owners, reports, shelf
+from brands.steps import foreign, gaps, girbo, manufacturers, owners, reports, shelf
 
 CONFIRMED, REFUTED, UNAVAILABLE = "confirmed", "refuted", "unavailable"
 
@@ -106,6 +107,42 @@ def _page_text(page: owner_pages.OwnerPage, ctx) -> str | None:
         return None
 
 
+def _same_share(a: float | None, b: float | None) -> bool:
+    """Доли совпадают: обе не указаны или обе числа с разницей меньше 0,01; число против «не указана» — нет."""
+    return a is b is None or (a is not None and b is not None and abs(a - b) < 0.01)
+
+
+def _share_detail(where: str, found: float | None, was: float | None) -> str:
+    if found is None:
+        return f"доля {where} не указана (была {was:g}%)"
+    return f"доля {where} — {found:g}%" + (f" вместо {was:g}%" if was is not None else ", прежде не указана")
+
+
+def _known(con: sqlite3.Connection, url: str, content: bytes) -> bool:
+    """Такое содержимое по адресу уже записано: add_source вернул бы прежний источник и сдвинул его retrieved_at — а
+    это сняло бы прежние опровержения других утверждений того же источника (load_claims)."""
+    return con.execute("SELECT 1 FROM source WHERE url = ? AND content_sha256 = ?",
+                       (url, hashlib.sha256(content).hexdigest())).fetchone() is not None
+
+
+def _resolve_ru(con, ctx):
+    return lambda name: manufacturers.exact_org(con, ctx.egrul, name)  # как в cli.step_gaps и cli.step_girbo
+
+
+def _record_page(con, org, page: owner_pages.OwnerPage, text: str, accepted, ctx) -> str:
+    """Доля на странице другая: изменённая страница — новая версия источника, её утверждения вытесняют прежние
+    (resolve.current_claims), ночная сборка пересоберёт контроль. Текст прежний — только опровержение."""
+    if _known(con, page.url, text.encode("utf-8")):
+        return "текст страницы прежний — новое утверждение не записано"
+    try:
+        written = gaps.save(con, org, page, text, accepted, _resolve_ru(con, ctx))
+    except EgrulLimit:
+        raise
+    except EgrulError:
+        return "новая версия страницы не записана: ЕГРЮЛ недоступен"
+    return f"по новой версии страницы записано утверждений: {written}"
+
+
 def _press(con, claim, ctx):
     page = _owner_page(con, claim, ctx)
     if page is None:  # без записи не известны ни pdf_pages, ни own_site — чтение могло бы ложно опровергнуть звено
@@ -129,27 +166,52 @@ def _press(con, claim, ctx):
         return UNAVAILABLE, "юрлица-владельца нет в базе"
     # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
     keys = {match_key(org_query(n)) for n in (target or ()) if n}
+    shares = []  # доли записей страницы с тем же отношением
     for x in accepted:
         if claim["relation"] == "chain_end" and claim["object"] == "end:public_company" and x.relation == "listed":
-            return CONFIRMED, "страница по-прежнему это подтверждает"
+            return CONFIRMED, "страница по-прежнему это подтверждает"  # у биржи доли нет
         if claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}":
-            return CONFIRMED, "страница по-прежнему это подтверждает"
+            shares.append(x.share)
         if claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys:
-            return CONFIRMED, "страница по-прежнему это подтверждает"
+            shares.append(x.share)
+    if any(_same_share(s, claim["share_exact"]) for s in shares):
+        return CONFIRMED, "страница по-прежнему это подтверждает"
+    if shares:  # отношение страница подтверждает, долю — нет: это её слово, а не заглушка без названия
+        return REFUTED, (_share_detail("на странице", shares[0], claim["share_exact"]) + "; "
+                         + _record_page(con, org, page, text, accepted, ctx))
     if not named:
         return UNAVAILABLE, "на странице нет названия юрлица"
     return REFUTED, "страница больше этого не подтверждает"
 
 
-def _girbo_confirms(claim: dict, target, holders) -> bool:
-    """Эти записи дали бы то же звено при сборе (girbo.write): тот же конец цепочки по тем же правилам ролей или
-    тот же прямой акционер — по ИНН из цитаты либо по названию без ОПФ."""
+def _girbo_shares(claim: dict, target, holders) -> list[float | None]:
+    """Доли записей, которые дали бы то же отношение при сборе (girbo.write): тот же конец цепочки по тем же правилам
+    ролей (доля — из chain_ends) или тот же прямой акционер — по ИНН из цитаты либо по названию без ОПФ (доля — из
+    цитаты, quoted_share). Пусто — отношения в записях нет."""
     if claim["relation"] == "chain_end":
-        return claim["object"][4:] in {code for code, _, _ in girbo.chain_ends(holders)}
+        return [share for code, _, share in girbo.chain_ends(holders) if code == claim["object"][4:]]
     keys = {match_key(org_query(n)) for n in (target["name"], target["name_en"]) if n}
-    return any(h.role == "direct" and h.object_type == "company"
-               and ((target["inn"] and girbo.quoted_inn(h) == target["inn"])
-                    or match_key(org_query(h.object_name)) in keys) for h in holders)
+    return [girbo.quoted_share(h) for h in holders if h.role == "direct" and h.object_type == "company"
+            and ((target["inn"] and girbo.quoted_inn(h) == target["inn"])
+                 or match_key(org_query(h.object_name)) in keys)]
+
+
+def _record_girbo(con, org, source: sqlite3.Row, pdf: bytes, accepted, ctx) -> str:
+    """Доля в пояснениях другая: другой документ по тому же адресу — новый снимок ГИР БО (resolve.current_claims),
+    его записи пишутся, как при сборе (girbo.write). Документ прежний — только опровержение."""
+    if _known(con, source["url"], pdf):
+        return "документ прежний — новое утверждение не записано"
+    try:
+        with tx(con):  # копии нет: в source — адрес PDF и sha256 его байтов
+            source_id = store.add_source(con, url=source["url"], kind="company_report", publisher=GIRBO, content=pdf,
+                                         published_at=source["published_at"])
+            written = girbo.write(con, org["id"], accepted, source_id, _resolve_ru(con, ctx),
+                                  dict.fromkeys(girbo.COUNTS, 0))
+    except EgrulLimit:
+        raise
+    except EgrulError:
+        return "новый документ не записан: ЕГРЮЛ недоступен"
+    return f"по новому документу записано утверждений: {written}"
 
 
 def _girbo(con, claim, ctx):
@@ -160,8 +222,9 @@ def _girbo(con, claim, ctx):
               if claim["relation"] == "owner" else None)
     if org is None or (claim["relation"] == "owner" and target is None):
         return UNAVAILABLE, "юрлица нет в базе"
+    source = _source(con, claim)
     try:
-        text, _, _ = girbo.read_text(ctx.girbo, _source(con, claim)["url"], ctx.settings)
+        text, pdf, _ = girbo.read_text(ctx.girbo, source["url"], ctx.settings)
         found = girbo.extract(ctx.llm, org["name"], text)
     except (GirboError, ocr.OcrError) as exc:
         return UNAVAILABLE, f"пояснения ГИР БО: {exc}"
@@ -170,8 +233,12 @@ def _girbo(con, claim, ctx):
     if found is None:  # при сборе слова о владельцах в этом документе были: не прочитался текст, а не изменился
         return UNAVAILABLE, "в тексте пояснений ГИР БО нет слов о владельцах — документ не прочитан"
     accepted = [h for h in found if girbo.accept(h, text)]
-    if _girbo_confirms(claim, target, accepted):
+    shares = _girbo_shares(claim, target, accepted)
+    if any(_same_share(s, claim["share_exact"]) for s in shares):
         return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"
+    if shares:  # отношение есть, доля другая
+        return REFUTED, (_share_detail("в пояснениях ГИР БО", shares[0], claim["share_exact"]) + "; "
+                         + _record_girbo(con, org, source, pdf, accepted, ctx))
     return REFUTED, "пояснения ГИР БО больше этого не подтверждают"
 
 
