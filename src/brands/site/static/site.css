@@ -480,6 +480,16 @@ body.graph-open { overflow: hidden; }
 .compare-col .tags { margin: -6px 0 14px; }
 .compare-notes .note { margin: 4px 0 0; }
 .compare-wait .error { margin: 0 0 10px; color: var(--stale); }
+.results.status { padding: 10px 12px; font-size: 0.9rem; color: var(--ink-2); }
+.results.status .btn { margin: 0 6px; }
+.pick-clear { margin-top: 6px; }
+.compare-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px; }
+.compare-actions .copied { font-size: 0.9rem; color: var(--ink-2); }
+.copy-field { width: min(100%, 420px); font: inherit; font-size: 0.85rem; padding: 4px 8px; margin-left: 4px;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.compare-why { margin: 6px 0 0; padding-left: 18px; font-size: 0.92rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.compare-examples { margin-top: 28px; }
+.compare-examples li { margin: 6px 0; }
 
 @media (max-width: 900px) {
   .grid, .niches { grid-template-columns: repeat(2, 1fr); }

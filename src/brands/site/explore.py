@@ -121,7 +121,54 @@ def explore_page(d: Data) -> dict:
             "rows": rows, "jsonld": [], "indexable": True, "lastmod": d.built}
 
 
+def _main_category(d: Data, brand: dict) -> str | None:
+    return next((c for c in brand["categories"] if c in d.categories), None)
+
+
+def _pair(d: Data, a: str, b: str, note: str) -> dict:
+    return {"href": f"/compare/#a={a}&b={b}", "a": d.brands[a]["name"], "b": d.brands[b]["name"], "note": note}
+
+
+def compare_examples(d: Data, limit: int = 4) -> list[dict]:
+    """Примеры пар для /compare/: по две крупнейшие группы (две их марки из разных ниш) и ниши (марки двух разных
+    верхних владельцев). Марки с цепочкой от знака — вперёд: их совпадение говорит об общем праве на марку."""
+    def order(ids):
+        return sorted(ids, key=lambda b: (not any(c["start"] == "trademark" for c in d.brands[b]["chains"]),
+                                          d.brands[b]["name"].casefold(), b))
+
+    pairs = []
+    groups = sorted((g for g in d.groups if g in d.orgs),
+                    key=lambda g: (-len(d.groups[g]["brands"]), d.name(g).casefold(), g))
+    for top in groups[:2]:
+        ids = order(b for b in d.groups[top]["brands"] if b in d.brands and _main_category(d, d.brands[b]))
+        if not ids:
+            continue
+        first, cat = ids[0], _main_category(d, d.brands[ids[0]])
+        other = next((b for b in ids if _main_category(d, d.brands[b]) != cat), None)
+        if other:
+            names = (d.categories[cat]["name"], d.categories[_main_category(d, d.brands[other])]["name"])
+            pairs.append(_pair(d, first, other, f"Одна группа — {d.name(top)}, разные ниши: «{names[0]}» и «{names[1]}»"))
+    niches = []
+    for c in sorted(d.categories):
+        rows = pages.category_groups(d, c)
+        if d.categories[c].get("parent") and len(rows) >= 2:
+            niches.append((-sum(len(ids) for _, ids in rows), d.categories[c]["name"].casefold(), c, rows))
+    for _, _, c, rows in sorted(niches)[:2]:
+        (top_a, ids_a), (top_b, ids_b) = rows[:2]
+        first = order(ids_a)[0]
+        other = next((b for b in order(ids_b) if not set(d.brands[b]["tops"]) & set(d.brands[first]["tops"])), None)
+        if other:
+            pairs.append(_pair(d, first, other, f"Одна ниша — «{d.categories[c]['name']}», разные верхние владельцы: "
+                                                f"{d.name(top_a)} и {d.name(top_b)}"))
+    seen, out = set(), []
+    for p in pairs:
+        if p["href"] not in seen:
+            seen.add(p["href"])
+            out.append(p)
+    return out[:limit]
+
+
 def compare_page(d: Data) -> dict:
     return {"path": "/compare/", "title": "Сравнить два бренда",
             "description": "Две цепочки владения рядом и общий владелец, если он есть.",
-            "jsonld": [], "indexable": False, "lastmod": d.built}
+            "examples": compare_examples(d), "jsonld": [], "indexable": False, "lastmod": d.built}

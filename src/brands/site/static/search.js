@@ -7,6 +7,10 @@
   var TYPES = { b: "Бренд", g: "Группа", o: "Компания" };
   var ORDER = { b: 0, g: 1, o: 2 };
   var engine = null, loading = null, items = [], active = -1, seq = 0;
+  var status = document.createElement("p");
+  status.className = "sr";
+  status.setAttribute("aria-live", "polite");
+  list.after(status);
 
   function norm(term) {
     term = term.toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’‘\-]/g, "");
@@ -79,18 +83,40 @@
     input.setAttribute("aria-expanded", results.length ? "true" : "false");
     select(results.length ? 0 : -1);
   }
+  /* Состояние выдачи вне listbox, объявляется диктору: «загружаем», «найдено N» (только для диктора), «ничего не
+     найдено», «не удалось загрузить» с повтором и ссылкой на все бренды; при пустом поле состояния нет. */
+  function link(text, url) {
+    var a = document.createElement("a");
+    a.href = url; a.textContent = text;
+    return a;
+  }
+  function say(state, n) {
+    status.textContent = "";
+    status.className = state && state !== "found" ? "results status" : "sr";
+    if (state === "loading") status.textContent = "Загружаем поиск…";
+    else if (state === "found") status.textContent = "Найдено вариантов: " + n;
+    else if (state === "none") status.append("Ничего не найдено. ", link("Все бренды", "/explore/"));
+    else if (state === "error") {
+      var retry = document.createElement("button");
+      retry.type = "button"; retry.className = "btn"; retry.textContent = "Повторить";
+      retry.addEventListener("click", function () { input.focus(); search(); });
+      status.append("Не удалось загрузить поиск. ", retry, " ", link("Все бренды", "/explore/"));
+    }
+  }
   function go(i) { if (items[i]) window.location.href = items[i].u; }
   /* Номер запроса: ответ показывается, только если после него не было ввода, очистки, Escape и ухода фокуса. */
-  function cancel() { seq++; render([]); }
+  function cancel() { seq++; render([]); say(""); }
   function search() {
     var q = input.value.trim(), my = ++seq;
-    if (q.length < 2) { render([]); return; }
+    if (q.length < 2) { render([]); say(""); return; }
+    if (!engine) say("loading");
     load().then(function () {
       if (my !== seq || input.value.trim() !== q) return;
       var found = engine.search(q).slice(0, 10);
       found.sort(function (a, b) { return ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
       render(found);
-    }).catch(function () { if (my === seq) render([]); });
+      say(found.length ? "found" : "none", found.length);
+    }).catch(function () { if (my === seq) { render([]); say("error"); } });
   }
 
   input.addEventListener("focus", preload);
@@ -103,6 +129,7 @@
   input.form.addEventListener("submit", function (ev) { ev.preventDefault(); go(active >= 0 ? active : 0); });
   input.addEventListener("blur", function () {
     seq++;
-    setTimeout(function () { if (document.activeElement !== input) render([]); }, 150);
+    // фокус ушёл из формы поиска (кнопка «Повторить» — внутри) — выдача и состояние закрываются
+    setTimeout(function () { if (!input.form.contains(document.activeElement)) { render([]); say(""); } }, 150);
   });
 })();

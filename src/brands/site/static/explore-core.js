@@ -308,18 +308,45 @@
     return best ? { kind: "nearest", ref: best } : null;
   }
 
-  /* Итог сравнения двух graph.json: {kind: "top" | "nearest", ref, byMaker} или null. Сначала совпадение ищется в
-     цепочках от товарного знака с обеих сторон — оно говорит об общем праве на марки. Нет такого — в любых цепочках;
-     тогда byMaker: хотя бы одна сторона дошла до общего звена от производителя с этикетки (как «по производителю» на
-     карточке), а общий изготовитель не доказывает, что права на обе марки у одной группы. */
+  /* Итог сравнения двух graph.json: {kind, ref, byMaker, top, paths} или null. Сначала совпадение ищется в цепочках
+     от товарного знака с обеих сторон — оно говорит об общем праве на марки. Нет такого — в любых цепочках; тогда
+     byMaker: хотя бы одна сторона дошла до общего звена от производителя с этикетки (как «по производителю» на
+     карточке), а общий изготовитель не доказывает, что права на обе марки у одной группы.
+     kind: "top" — общий верхний владелец; "maker" — у обеих марок один производитель с этикетки (top — их общий
+     верхний владелец, если он есть); "nearest" — общее промежуточное звено. paths — шаги каждой стороны от марки
+     до совпадения включительно. */
   function compare(a, b) {
     function marks(g) {
       return g.chains.filter(function (c, i) { return ((g.chain_meta || [])[i] || {}).start === "trademark"; });
     }
-    var res = commonOwner(marks(a), marks(b));
-    if (res) return { kind: res.kind, ref: res.ref, byMaker: false };
-    res = commonOwner(a.chains, b.chains);
-    return res ? { kind: res.kind, ref: res.ref, byMaker: true } : null;
+    function path(chains, ref) {
+      for (var i = 0; i < chains.length; i++) {
+        for (var k = 0; k < chains[i].length; k++) {
+          if (chains[i][k].ref === ref && !chains[i][k].dashed) return chains[i].slice(0, k + 1);
+        }
+      }
+      return [];
+    }
+    function makerOf(chains) {
+      return chains.filter(function (c) { return c[0] && c[0].kind === "manufacturer" && !c[0].dashed; })
+                   .map(function (c) { return c[0].ref; });
+    }
+    var ca = marks(a), cb = marks(b), res = commonOwner(ca, cb), byMaker = !res, top = null;
+    if (byMaker) {
+      ca = a.chains; cb = b.chains;
+      res = commonOwner(ca, cb);
+      if (!res) return null;
+      var makersB = makerOf(cb), maker = makerOf(ca).filter(function (r) { return makersB.indexOf(r) >= 0; }).sort()[0];
+      if (maker) {
+        ca = ca.filter(function (c) { return c[0] && c[0].ref === maker; });
+        cb = cb.filter(function (c) { return c[0] && c[0].ref === maker; });
+        var up = commonOwner(ca, cb);
+        top = up && up.kind === "top" && up.ref !== maker ? up.ref : null;
+        res = { kind: "maker", ref: maker };
+      }
+    }
+    return { kind: res.kind, ref: res.ref, byMaker: byMaker, top: top,
+             paths: [path(ca, top || res.ref), path(cb, top || res.ref)] };
   }
 
   return {

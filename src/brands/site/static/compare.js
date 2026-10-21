@@ -79,6 +79,28 @@
     list.setAttribute("role", "listbox");
     list.setAttribute("aria-label", title);
     list.hidden = true;
+    var status = el("p", "sr"), clear = el("button", "btn pick-clear", "Очистить");
+    status.setAttribute("aria-live", "polite");
+    clear.type = "button";
+    clear.hidden = true;
+    clear.setAttribute("aria-label", "Очистить: " + title.toLowerCase());
+    clear.addEventListener("click", function () { cancel(); unpick(side); input.focus(); });
+
+    /* Состояние выдачи вне listbox: «загружаем», «найдено N» (только для экранного диктора), «ничего не найдено»,
+       «не удалось загрузить» с повтором; пустое поле — без состояния. */
+    function say(state, n) {
+      status.textContent = "";
+      status.className = state && state !== "found" ? "results status" : "sr";
+      if (state === "loading") status.textContent = "Загружаем поиск…";
+      else if (state === "found") status.textContent = "Найдено вариантов: " + n;
+      else if (state === "none") status.append("Ничего не найдено. ", link("Все бренды", "/explore/"));
+      else if (state === "error") {
+        var retry = el("button", "btn", "Повторить");
+        retry.type = "button";
+        retry.addEventListener("click", function () { input.focus(); search(); });
+        status.append("Не удалось загрузить поиск. ", retry, " ", link("Все бренды", "/explore/"));
+      }
+    }
 
     function mark(i) {
       active = i;
@@ -102,7 +124,7 @@
       input.setAttribute("aria-expanded", results.length ? "true" : "false");
       mark(results.length ? 0 : -1);
     }
-    function cancel() { seq++; show([]); }
+    function cancel() { seq++; show([]); say(""); }
     function pick(i) {
       var doc = items[i];
       if (!doc) return;
@@ -112,11 +134,14 @@
     }
     function search() {
       var q = input.value.trim(), my = ++seq;
-      if (q.length < 2) { show([]); return; }
+      if (q.length < 2) { show([]); say(""); return; }
+      if (!engine) say("loading");
       searchEngine().then(function (e) {
         if (my !== seq || input.value.trim() !== q) return;
-        show(e.search(q).slice(0, 8));
-      }).catch(function () { if (my === seq) show([]); });
+        var found = e.search(q).slice(0, 8);
+        show(found);
+        say(found.length ? "found" : "none", found.length);
+      }).catch(function () { if (my === seq) { show([]); say("error"); } });
     }
     input.addEventListener("focus", function () { searchEngine().catch(function () {}); });
     input.addEventListener("input", search);
@@ -129,11 +154,60 @@
     });
     input.addEventListener("blur", function () {
       seq++;
-      setTimeout(function () { if (document.activeElement !== input) show([]); }, 150);
+      // фокус ушёл из поля и его подсказок (кнопка «Повторить» — внутри) — выдача и состояние закрываются
+      setTimeout(function () { if (!box.contains(document.activeElement)) { show([]); say(""); } }, 150);
     });
-    box.append(label, input, list);
+    box.append(label, input, list, status, clear);
     box.input = input;
+    box.clear = clear;
     return box;
+  }
+
+  function unpick(side) {
+    req[side]++;
+    delete picks[side];
+    delete graphs[side];
+    failed[side] = null;
+    ui.inputs[side].value = "";
+    save();
+    render();
+  }
+
+  function swap() {
+    var old = {};
+    SIDES.forEach(function (s) {
+      old[s[0]] = { pick: picks[s[0]], graph: graphs[s[0]], failed: failed[s[0]], text: ui.inputs[s[0]].value };
+    });
+    [["a", "b"], ["b", "a"]].forEach(function (p) {
+      var to = p[0], from = old[p[1]];
+      req[to]++;  // ответы на запросы до перестановки уже не для этой стороны
+      if (from.pick) picks[to] = from.pick; else delete picks[to];
+      if (from.graph) graphs[to] = from.graph; else delete graphs[to];
+      failed[to] = from.failed;
+      ui.inputs[to].value = from.text;
+    });
+    save();
+    SIDES.forEach(function (s) { if (picks[s[0]] && !graphs[s[0]] && !failed[s[0]]) choose(s[0], picks[s[0]]); });
+    render();
+  }
+
+  /* «Скопировать ссылку»: Clipboard API, без него (или при отказе) — поле с адресом, выделенное для копирования. */
+  function copyLink() {
+    var url = location.href;
+    ui.copied.textContent = "";
+    var done = function () { ui.copied.textContent = "Ссылка скопирована."; };
+    var manual = function () {
+      var field = el("input", "copy-field");
+      field.readOnly = true;
+      field.value = url;
+      field.setAttribute("aria-label", "Адрес сравнения");
+      ui.copied.append("Скопируйте адрес из поля: ", field);
+      field.focus();
+      field.select();
+    };
+    var clip = window.navigator && navigator.clipboard;
+    if (clip && clip.writeText) clip.writeText(url).then(done, manual);
+    else manual();
   }
 
   /* Выбор стороны: прежняя цепочка, итог и граф убираются сразу, сторона показывает загрузку; ответ на прежний
@@ -202,12 +276,24 @@
         if (s.share) who.appendChild(el("span", "share", " " + s.share));
         li.append(el("span", "kind", s.label), who);
         if (s.level) li.appendChild(el("span", "badge lvl-" + s.level, s.level_label));
-        if (common.indexOf(s.ref) >= 0) li.appendChild(el("span", "note", " общий владелец"));
+        if (common.indexOf(s.ref) >= 0) li.appendChild(el("span", "note", " общее звено"));
         ol.appendChild(li);
       });
       col.appendChild(ol);
     });
     return col;
+  }
+
+  /* Итог одной фразой: три вида совпадения — общий изготовитель, общее звено цепочки, общий верхний владелец; при
+     совпадении через этикетку — «по производителю», а не доказанное общее право на марки. */
+  function verdict(res) {
+    if (!res) return "общая группа не найдена в опубликованных цепочках.";
+    var who = nodeName(res.ref);
+    if (res.kind === "maker") {
+      return "общий изготовитель — " + who + (res.top ? ", его верхний владелец — " + nodeName(res.top) : "") + ".";
+    }
+    if (res.kind === "top") return (res.byMaker ? "общая группа по производителю — " : "общий верхний владелец — ") + who + ".";
+    return (res.byMaker ? "общее звено по производителю — " : "общее звено цепочки владения — ") + who + ".";
   }
 
   /* Колонка стороны, чья цепочка ещё грузится или не загрузилась: прежняя цепочка в ней не остаётся. */
@@ -235,8 +321,12 @@
     ui.graph.textContent = "";
     if (graph) { graph.destroy(); graph = null; }
     ui.notes.textContent = "";
+    ui.copied.textContent = "";
     var picked = SIDES.filter(function (s) { return picks[s[0]]; }).map(function (s) { return s[0]; });
     var waiting = picked.filter(function (s) { return !graphs[s]; });
+    SIDES.forEach(function (s) { ui.clears[s[0]].hidden = !picks[s[0]]; });
+    ui.swap.hidden = !picked.length;
+    ui.copy.hidden = picked.length < 2;
     if (picked.length < 2 || waiting.length) {
       picked.forEach(function (s) { ui.cols.appendChild(graphs[s] ? column(s, []) : pending(s)); });
       var names = function (list) { return list.map(function (s) { return "«" + brandName(s) + "»"; }).join(" и "); };
@@ -249,17 +339,38 @@
       return;
     }
     var a = graphs.a, b = graphs.b, inB = orgs(b.chains);
+    if (picks.a === picks.b) {
+      ui.summary.textContent = "Выбран один и тот же бренд — «" + brandName("a") + "».";
+      var hint = el("p", "note", "Выберите во втором поле другую марку");
+      if (a.category) hint.append(" — например, из ниши ", link("«" + a.category.name + "»", a.category.url));
+      hint.append(".");
+      ui.notes.appendChild(hint);
+      ui.cols.appendChild(column("a", []));
+      return;
+    }
     var common = orgs(a.chains).filter(function (r) { return inB.indexOf(r) >= 0; });
     var res = Core.compare(a, b);
-    var pair = "«" + brandName("a") + "» и «" + brandName("b") + "»: ";
-    var what = !res ? "по опубликованным данным общих владельцев нет."
-      : (res.byMaker ? (res.kind === "top" ? "общая группа по производителю — " : "общее звено по производителю — ")
-                     : (res.kind === "top" ? "общий верхний владелец — " : "общий владелец — ")) + nodeName(res.ref) + ".";
-    ui.summary.textContent = pair + what;
-    ui.notes.textContent = "";
+    ui.summary.textContent = "«" + brandName("a") + "» и «" + brandName("b") + "»: " + verdict(res);
+    if (res) {
+      var why = el("ul", "compare-why");
+      SIDES.forEach(function (s, i) {
+        var names = [brandName(s[0])].concat(res.paths[i].map(function (x) { return x.name; }));
+        why.appendChild(el("li", "", "Путь «" + brandName(s[0]) + "»: " + names.join(" → ")));
+      });
+      ui.notes.appendChild(why);
+    }
     if (res && res.byMaker) {
       ui.notes.appendChild(el("p", "note", "Совпадение найдено через производителя с этикетки: общий изготовитель " +
                                           "не доказывает, что права на обе марки принадлежат одной группе."));
+    }
+    if (!res) {
+      SIDES.forEach(function (s) {
+        var g = graphs[s[0]], name = "«" + brandName(s[0]) + "»";
+        if (!g.chains.length) ui.notes.appendChild(el("p", "note", "У " + name + " цепочка владения пока не построена."));
+        else if ((g.chain_meta || []).some(function (m) { return m.open; })) {
+          ui.notes.appendChild(el("p", "note", "Цепочка " + name + " не доведена до конца — общий владелец может быть выше."));
+        }
+      });
     }
     SIDES.forEach(function (s) {
       var ans = graphs[s[0]].answer;
@@ -283,15 +394,42 @@
     ui.graph.appendChild(show);
   }
 
+  function button(text, onClick) {
+    var b = el("button", "btn", text);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  /* Выбор из адреса: при загрузке страницы и по переходу на другую пару (ссылки «Например», «Назад»). */
+  function fromHash() {
+    var want = Core.parseHash(location.hash);
+    SIDES.forEach(function (s) {
+      var side = s[0];
+      if (want[side] === picks[side] || (!want[side] && !picks[side])) return;
+      if (!want[side]) { unpick(side); return; }
+      ui.inputs[side].value = "";  // до ответа сторона называется slug из адреса, а не прежним брендом
+      choose(side, want[side]);
+    });
+    render();
+  }
+
   ui.inputs = {};
+  ui.clears = {};
   SIDES.forEach(function (s) {
     var p = picker(s[0], s[1]);
     ui.inputs[s[0]] = p.input;
+    ui.clears[s[0]] = p.clear;
     ui.pickers.appendChild(p);
   });
-  app.append(ui.pickers, ui.result, ui.cols, ui.graph);
+  ui.swap = button("Поменять местами", swap);
+  ui.copy = button("Скопировать ссылку", copyLink);
+  ui.copied = el("span", "copied");
+  ui.copied.setAttribute("aria-live", "polite");
+  var actions = el("div", "compare-actions");
+  actions.append(ui.swap, ui.copy, ui.copied);
+  app.append(ui.pickers, actions, ui.result, ui.cols, ui.graph);
   app.hidden = false;
-  var start = Core.parseHash(location.hash);
-  SIDES.forEach(function (s) { if (start[s[0]]) choose(s[0], start[s[0]]); });
-  render();
+  window.addEventListener("hashchange", fromHash);
+  fromHash();
 })();
