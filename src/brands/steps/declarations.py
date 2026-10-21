@@ -19,15 +19,50 @@ MAX_WORDS = 4  # бренд в тексте — склейка до стольк
 STRICT = ("exact", "skeleton")
 _CHUNK = 900
 
+# Товарная область декларации по коду — разделы верхнего уровня полки ([categories] конфига), где такой товар бывает.
+# Репетиция 2026-10-21: тёзки с этикетки из чужой области (печенье «Полет» и детектор «Полет», сушки «Бостон+» и швейное
+# ООО «Бостон») давали ложные звенья и замены. Код вне таблиц — ни одного раздела; кода нет — область неизвестна.
+FOOD = frozenset({"drinks", "dairy", "snacks", "sweets"})
+HOUSEHOLD, HYGIENE, BOTH = frozenset({"household"}), frozenset({"hygiene"}), frozenset({"household", "hygiene"})
+# ТН ВЭД: группа 1–24 — еда; дальше — по товарной позиции (4 знака), затем по группе (2 знака).
+_TNVED = {"3307": BOTH, "3401": BOTH, "3808": HOUSEHOLD, "8212": HYGIENE, "8510": HYGIENE, "9619": HYGIENE,
+          "30": HYGIENE, "33": HYGIENE, "34": HOUSEHOLD, "39": BOTH, "40": BOTH, "44": HOUSEHOLD, "48": BOTH, "56": BOTH,
+          "63": HOUSEHOLD, "73": HOUSEHOLD, "76": HOUSEHOLD, "82": HOUSEHOLD, "96": BOTH}
+# ОКПД2 (с точками): по подклассу, затем по разделу.
+_OKPD2 = {"20.41": BOTH, "20.42": HYGIENE, "01": FOOD, "03": FOOD, "10": FOOD, "11": FOOD, "13": HOUSEHOLD,
+          "17": BOTH, "20": HOUSEHOLD, "21": HYGIENE, "22": BOTH, "32": BOTH}
+
+
+def sections_of(codes: str | None) -> frozenset[str] | None:
+    """Разделы полки, к которым относятся коды декларации (объединение по всем кодам); кодов нет — None."""
+    if not codes:
+        return None
+    found: set[str] = set()
+    for code in codes.split(";"):
+        if "." in code:
+            found |= _OKPD2.get(code[:5], _OKPD2.get(code[:2], frozenset()))
+            continue
+        code = code.zfill(len(code) + len(code) % 2)  # ТН ВЭД без ведущего нуля: «401201109» — это 0401201109
+        if 1 <= int(code[:2]) <= 24:
+            found |= FOOD
+        else:
+            found |= _TNVED.get(code[:4], _TNVED.get(code[:2], frozenset()))
+    return frozenset(found)
+
 
 @dataclass(frozen=True)
 class Candidate:
-    """Юрлицо из деклараций бренда: самая свежая из них (reg_date, номер, выпуск)."""
+    """Юрлицо из деклараций бренда одной товарной области: самая свежая из них (reg_date, номер, выпуск)."""
     inn: str
     name: str
     reg_date: str
     number: str
     archive: str
+    sections: frozenset[str] | None  # sections_of кодов декларации; None — область неизвестна
+
+    def fits(self, sections: set[str]) -> bool:
+        """Декларация может относиться к товарам этих разделов полки: область та же или неизвестна."""
+        return self.sections is None or bool(self.sections & sections)
 
 
 def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) -> dict:
@@ -74,9 +109,10 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
     """Один проход по зеркалу: ключ бренда → юрлица деклараций, где ключ совпал со склейкой 1–MAX_WORDS подряд
     идущих слов текста. Склейка обрывается, как только она уже не начало ни одного ключа."""
     prefixes = {k[:i] for k in keys for i in range(1, len(k) + 1)}
-    best: dict[tuple[str, int], tuple[str, str, str]] = {}  # (ключ, decl_org.id) → самая свежая декларация
-    for text, maker_id, applicant_id, reg_date, number, archive in dcon.execute(
-            "SELECT text, maker_id, applicant_id, reg_date, number, archive FROM decl"):
+    # (ключ, decl_org.id, товарная область) → самая свежая декларация
+    best: dict[tuple[str, int, frozenset[str] | None], tuple[str, str, str]] = {}
+    for text, maker_id, applicant_id, reg_date, number, archive, codes in dcon.execute(
+            "SELECT text, maker_id, applicant_id, reg_date, number, archive, codes FROM decl"):
         words = ascii_words(text)
         found = set()
         for i in range(len(words)):
@@ -87,12 +123,14 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
                     break
                 if joined in keys:
                     found.add(joined)
-        decl = (reg_date or "", number, archive)
+        if not found:
+            continue
+        decl, area = (reg_date or "", number, archive), sections_of(codes)
         for key in found:
             for org in (maker_id, applicant_id):
-                if org is not None and decl[:2] > best.get((key, org), ("", ""))[:2]:
-                    best[(key, org)] = decl
-    ids = sorted({org for _, org in best})
+                if org is not None and decl[:2] > best.get((key, org, area), ("", ""))[:2]:
+                    best[(key, org, area)] = decl
+    ids = sorted({org for _, org, _ in best})
     orgs = {}
     for start in range(0, len(ids), _CHUNK):
         chunk = ids[start:start + _CHUNK]
@@ -100,8 +138,8 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
         orgs.update((r[0], (r[1], r[2])) for r in dcon.execute(
             f"SELECT id, inn, name FROM decl_org WHERE id IN ({marks})", chunk))
     out: dict[str, list[Candidate]] = defaultdict(list)
-    for (key, org), (reg_date, number, archive) in best.items():
-        out[key].append(Candidate(*orgs[org], reg_date, number, archive))
+    for (key, org, area), (reg_date, number, archive) in best.items():
+        out[key].append(Candidate(*orgs[org], reg_date, number, archive, area))
     return out
 
 
@@ -135,10 +173,14 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
 
     results: dict[tuple[str, str], tuple] = {}  # пара → (исход, inn, foreign_name, decl_no, source_id, прежнее юрлицо)
     open_pairs = []  # новые пары без строгих ИНН: new_section решается, когда известны исходы остальных пар названия
-    for (brand_id, norm), (key, _) in pairs.items():
-        mine = cands.get(key, []) if len(key) >= MIN_KEY else []
+    for (brand_id, norm), (key, sections) in pairs.items():
+        # только декларации той же товарной области, что товары пары на полке (или без кодов)
+        mine = [c for c in cands.get(key, []) if c.fits(sections)] if len(key) >= MIN_KEY else []
         kinds = [(c, org_match(norm, c.name)) for c in mine]
         strict = {c.inn for c, kind in kinds if kind in STRICT and c.inn}
+        # опровергнуть прежнее звено может только декларация с кодом той же области: без кода тёзка мог декларировать
+        # совсем другой товар (стиральный порошок «Аванта» против зубного порошка, выпуск 2022 года без кодов)
+        rivals = {c.inn for c, kind in kinds if kind in STRICT and c.inn and c.sections is not None}
         # ИНН любой декларации бренда — и под другим названием: прежнее юрлицо, которое декларирует бренд, не опровергнуто
         by_inn = {inn: _freshest(c for c in mine if c.inn == inn) for inn in {c.inn for c in mine if c.inn}}
         old = previous.get((brand_id, norm))
@@ -153,11 +195,11 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
                 results[(brand_id, norm)] = kept
             elif inn in by_inn:
                 results[(brand_id, norm)] = outcome("confirmed", inn, by_inn[inn], prior=prior)
-            elif len(strict) == 1:
-                (new,) = strict
+            elif len(rivals) == 1:
+                (new,) = rivals
                 results[(brand_id, norm)] = outcome("replaced", new, by_inn[new])
             else:
-                results[(brand_id, norm)] = outcome("removed") if strict else kept
+                results[(brand_id, norm)] = outcome("removed") if rivals else kept
         elif len(strict) == 1:
             (new,) = strict
             results[(brand_id, norm)] = outcome("new", new, by_inn[new])

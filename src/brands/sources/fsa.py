@@ -23,6 +23,7 @@ PASSPORT_URL = "https://fsa.gov.ru/opendata/7736638268-rds/"
 # Поля CSV, которые читает parse_rows (structure-20241001.csv, сверено 2026-10-21).
 FIELDS = ("Номер ДС", "Дата рег", "Статус", "Тип заявителя", "Заявитель", "ИНН Заявителя", "Тип изготовителя",
           "Изготовитель", "ИНН производителя", "Торговая марка", "Полное наименование")
+CODES = "Коды ОКПД2 / ТНВЭД"  # товарная область декларации; поля нет — область неизвестна, шаг не падает
 # Старый формат (structure-20190917.csv) — апрель — октябрь 2022 года в архиве за 2022 год (проверено 2026-10-21):
 # поля по-английски, торговой марки нет (марка — в наименовании и сведениях о продукции); вид лица заявителя — в
 # person_applicant_type, а applicant_type — его роль («Изготовитель», «Поставщик»).
@@ -54,7 +55,7 @@ CREATE TABLE IF NOT EXISTS decl_org (id INTEGER PRIMARY KEY, inn TEXT NOT NULL D
                                      UNIQUE (inn, name));
 CREATE TABLE IF NOT EXISTS decl (period TEXT NOT NULL, archive TEXT NOT NULL, number TEXT NOT NULL, reg_date TEXT,
                                  text TEXT NOT NULL, maker_id INTEGER REFERENCES decl_org(id),
-                                 applicant_id INTEGER REFERENCES decl_org(id));
+                                 applicant_id INTEGER REFERENCES decl_org(id), codes TEXT);
 CREATE INDEX IF NOT EXISTS decl_period ON decl(period);
 """
 
@@ -82,6 +83,7 @@ class Decl:
     maker_name: str | None
     applicant_inn: str | None
     applicant_name: str | None
+    codes: str | None = None  # коды ТН ВЭД / ОКПД2 через «;» (до пяти); в старом формате их нет
 
 
 def archive_names(passport_html: str) -> list[str]:
@@ -223,7 +225,17 @@ def parse_rows(fh: TextIO) -> Iterator[Decl]:
             continue
         yield Decl(number=_clean(raw.get("Номер ДС")), reg_date=_reg_date(raw.get("Дата рег")),
                    text=mask_person_inns(text), maker_inn=maker[1], maker_name=maker[0],
-                   applicant_inn=applicant[1], applicant_name=applicant[0])
+                   applicant_inn=applicant[1], applicant_name=applicant[0], codes=_codes(raw.get(CODES)))
+
+
+def _codes(value) -> str | None:
+    """Коды ТН ВЭД (цифры, пробелы внутри убираются) или ОКПД2 (с точками) — до пяти, через «;»; иного нет — None."""
+    found = []
+    for part in re.split(r"[;,]", _clean(value)):
+        code = re.sub(r"\s+", "", part)
+        if re.fullmatch(r"\d{2,10}|\d{2}(?:\.\d+)+", code):
+            found.append(code)
+    return ";".join(found[:5]) or None
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -264,13 +276,13 @@ def load_member(dcon: sqlite3.Connection, archive: str, member: Member, rows: It
         return orgs[key]
 
     count, batch = 0, []
-    insert = ("INSERT INTO decl(period, archive, number, reg_date, text, maker_id, applicant_id) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?)")
+    insert = ("INSERT INTO decl(period, archive, number, reg_date, text, maker_id, applicant_id, codes) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
     with tx(dcon):
         dcon.execute("DELETE FROM decl WHERE period = ?", (member.period,))
         for d in rows:
             batch.append((member.period, archive, d.number, d.reg_date, d.text, org_id(d.maker_inn, d.maker_name),
-                          org_id(d.applicant_inn, d.applicant_name)))
+                          org_id(d.applicant_inn, d.applicant_name), d.codes))
             if len(batch) >= _BATCH:
                 dcon.executemany(insert, batch)
                 count, batch = count + len(batch), []
