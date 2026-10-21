@@ -196,7 +196,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     tops = resolve.load_build_tops(con, build_id)
     # контроль по отчёту группы — тот же расчёт, что при сборке: вершины брендов в top_owner посчитаны с ним
     controlled = resolve.consolidated(con, edges, owner_pages.load(settings.owner_pages_path))
-    used: set[int] = {sid for e in edges for sid in e.source_ids}
+    used: set[int] = set()  # источники звеньев цепочек (_chain); итог — по выгружаемым связям после списка брендов
     history: dict[str, list[dict]] = defaultdict(list)
     for r in con.execute(CHANGES_SQL + "AND c.entity LIKE 'top:brand:%' ORDER BY c.id", (build_id,)):
         c = _change(r)
@@ -244,6 +244,11 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "indexable": bool(levels & INDEX_LEVELS),
             "history": history.get(row["id"], []),
         })
+    # связи неопубликованного бренда (псевдобренда) не выгружаются: в датасете и на сайте они ссылались бы на бренд,
+    # которого нет, — проверка выгрузки (verify) остановила бы сайт
+    published = {f"brand:{b['id']}" for b in brands}
+    edges = [e for e in edges if not e.subject.startswith("brand:") or e.subject in published]
+    used = {sid for e in edges for sid in e.source_ids}
 
     org_refs = sorted({r for e in edges for r in (e.subject, e.object) if r.startswith("org:")})
     slugs = org_slugs(org_refs)
