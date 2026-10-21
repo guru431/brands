@@ -65,6 +65,8 @@ class Settings:
     cache_dir: Path
     export_dir: Path
     reports_dir: Path
+    # зеркало реестра деклараций (шаг declarations): отдельная база, ~1,4 ГБ
+    declarations_path: Path
     owner_pages_path: Path
     magnit_shops: tuple[str, ...]
     magnit_shop_type: str
@@ -239,6 +241,7 @@ def load(path: Path | None = None) -> Settings:
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
         export_dir=_path("BRANDS_EXPORT", paths["export"]),
         reports_dir=_path("BRANDS_REPORTS", paths["reports"]),
+        declarations_path=_path("BRANDS_DECLARATIONS", paths.get("declarations", "data/declarations.sqlite")),
         owner_pages_path=_path("BRANDS_OWNER_PAGES", paths.get("owner_pages", "config/owner-pages.toml")),
         magnit_shops=tuple(magnit["shops"]),
         magnit_shop_type=magnit["shop_type"],
