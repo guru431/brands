@@ -19,18 +19,41 @@
           {% endif %}
         </p>
         {% if owner %}
-        <p class="meta">{% if owner.sub %}{{ owner.sub }} · {% endif %}{% if owner.url %}<a href="{{ owner.url }}">все марки владельца — {{ owner.brands_n }}</a>{% else %}{{ owner.brands_label }}{% endif %}</p>
+        <p class="meta">{% if owner.sub %}{{ owner.sub }} · {% endif %}{{ owner.brands_label }} у владельца</p>
         {% endif %}
+        {% if answer.joint or private_label %}
         <p class="tags">
-          {% if answer.as_of %}<span class="tag asof">По данным на {{ answer.as_of }}</span>{% endif %}
-          {% if answer.stale %}<span class="tag stale">устарело</span>{% endif %}
-          {% if answer.by_maker %}<span class="tag">по производителю</span>{% endif %}
           {% if answer.joint %}<span class="tag">совместное владение</span>{% endif %}
           {% if private_label %}<span class="tag">собственная марка сети: {{ private_label|join(", ") }}</span>{% endif %}
         </p>
+        {% endif %}
+        {% if basis %}
+        <dl class="basis">
+          <div><dt>Основание</dt><dd>{{ basis.start|join("; ") }}{% if basis.by_maker %} — <span class="caveat">общий производитель не доказывает прав на марку</span>{% endif %}{% if basis.levels %}; звенья — {{ basis.levels|join(", ") }}{% endif %}</dd></div>
+          <div><dt>Дата</dt><dd>{% if answer.as_of %}по данным на {{ answer.as_of }}{% endif %}{% if answer.stale %} <span class="tag stale">устарело</span>{% endif %}</dd></div>
+          <div><dt>Граница знания</dt><dd>{{ basis.bound|join("; ") }}</dd></div>
+        </dl>
+        {% else %}
+        <p class="meta">Цепочка владения пока не построена: владелец марки не установлен, а не отсутствует.</p>
+        {% endif %}
+        {% if namesakes %}<p class="meta">Под тем же названием — другая марка: {{ links(namesakes) }}</p>{% endif %}
+        <details class="explain"><summary>Что здесь означает «владелец»</summary>
+          <p>Верхний владелец — вершина цепочки компаний: на каждом шаге вверх — участник с долей больше половины (или
+            единственный), либо группа, которая называет компанию своей дочерней в годовом отчёте. Цепочка начинается с
+            правообладателя товарного знака марки. Если знак не найден, она начинается с производителя с этикетки — это
+            связь с изготовителем: марку могут выпускать по контракту, и общий производитель не доказывает прав на неё.</p>
+          <p>Граница знания — то, чем кончается цепочка: дальше данных нет или они не раскрываются. Это не значит, что
+            выше никого нет. Подробнее — в <a href="/methodology/">методологии</a>.</p>
+        </details>
       </section>
 
-      <section class="panel pad">
+      <nav class="card-actions" aria-label="Действия с карточкой">
+        <a class="btn" href="{{ actions.compare }}">Сравнить</a>
+        {% if actions.group %}<a class="btn" href="{{ actions.group }}">{{ actions.group_label }}</a>{% endif %}
+        {% if actions.sources %}<a class="btn" href="{{ actions.sources }}">Источники</a>{% endif %}
+      </nav>
+
+      <section class="panel pad" id="evidence">
         <div class="head"><div><h2>Цепочка владения</h2><p>От марки вверх — до последнего известного владельца; у каждого звена источник и дата.</p></div></div>
         {% for chain in chains %}
         <ol class="chain">
@@ -71,13 +94,6 @@
     </div>
 
     <aside class="stack">
-      {% if namesakes %}
-      <section class="panel pad">
-        <h3>Под тем же названием</h3>
-        <p>Другая марка: {{ links(namesakes) }}</p>
-      </section>
-      {% endif %}
-
       {% if shelf %}
       <section class="panel pad">
         <h3>На полке</h3>

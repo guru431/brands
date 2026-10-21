@@ -4,20 +4,28 @@
 
 {% macro badge(level, label) %}{% if level %}<span class="badge lvl-{{ level }}">{{ label }}</span>{% endif %}{% endmacro %}
 
+{% macro source(s) %}{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.url %}</a>{% endif %}{% if s.more %} и ещё {{ s.more }}{% endif %}{% if s.archived %} (архивная копия){% endif %}{% endmacro %}
+
+{# Источники звена: первые два видны сразу (издатель и дата), остальные раскрываются у этого же звена #}
 {% macro sources(items) %}
 {% if items %}
 <span class="src">Источник:
-{% for s in items %}
-{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.url %}</a>{% endif %}{% if s.more %} и ещё {{ s.more }}{% endif %}{% if s.archived %} (архивная копия){% endif %}{% if not loop.last %}; {% endif %}
+{% for s in items[:2] %}
+{{ source(s) }}{% if not loop.last %}; {% endif %}
 {% endfor %}
 </span>
+{% if items|length > 2 %}
+<details class="src-more"><summary>ещё {{ items|length - 2 }} {{ "источник" if items|length == 3 else "источника" if items|length < 7 else "источников" }}</summary>
+<span class="src">{% for s in items[2:] %}{{ source(s) }}{% if not loop.last %}; {% endif %}{% endfor %}</span>
+</details>
+{% endif %}
 {% endif %}
 {% endmacro %}
 
 {% macro report(item) %}
 {% if item.rechecked %}<span class="since">перепроверено {{ item.rechecked }}</span>{% endif %}
 {% if item.edge %}
-<details class="report-form"><summary>Ошибка в этом звене?</summary>
+<details class="report-form"><summary class="link">Ошибка в этом звене?</summary>
 <form method="post" action="/report.php">
   <input type="hidden" name="e" value="{{ item.edge }}">
   <label>Что не так

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from urllib.parse import quote
 
 from brands.site import market, ownermap, text, tree
 from brands.site.data import Data
@@ -246,6 +247,21 @@ def _niche_rivals(d: Data, niche: str, limit: int = 6) -> dict:
                       "share": text.share(r["share"])} for r in market.rows(d, niche)[:limit]]}
 
 
+START_LABELS = {"trademark": "по товарному знаку", "manufacturer": "по производителю с этикетки"}
+
+
+def _basis(chains: list[dict], views: list[dict]) -> dict | None:
+    """Основание и граница знания ответа: с чего начаты цепочки, какого уровня их звенья (без «не подтверждено» — оно
+    владельца не определяет) и чем каждая кончается. Без цепочки — None."""
+    if not chains:
+        return None
+    levels = {s["level"] for c in chains for s in c["steps"]}
+    return {"start": list(dict.fromkeys(START_LABELS.get(c["start"], "по цепочке владения") for c in chains)),
+            "levels": [label for level, label in text.LEVELS.items() if level in levels and level != "unconfirmed"],
+            "by_maker": any(c["start"] == "manufacturer" for c in chains),
+            "bound": list(dict.fromkeys(v["steps"][-1]["name"] for v in views))}
+
+
 def answer_basis(brand: dict) -> dict:
     """Оговорки короткого ответа «кто владеет»: дата «по данным на», «устарело», «по производителю» (общий изготовитель
     не доказывает права на марку) и «совместное владение». Одни и те же у карточки бренда, сравнения
@@ -267,6 +283,8 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
     jsonld = [{"@context": "https://schema.org", "@type": "Brand", "name": brand["name"], "url": base + path}]
     jsonld += [{"@context": "https://schema.org", "@type": "Organization", "name": o["name"], "url": base + o["url"],
                 "brand": {"@type": "Brand", "name": brand["name"]}} for o in owners if o["url"]]
+    chains = [chain_view(d, c, f"brand:{brand['id']}") for c in brand["chains"]]
+    owner = owner_card(d, tops[0]) if tops else None
     return {
         "path": path, "title": f"Кому принадлежит «{brand['name']}»", "brand": brand,
         "description": (f"«{brand['name']}»: верхний владелец — {', '.join(o['name'] for o in owners)}."
@@ -274,12 +292,17 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
         "categories": [{"name": d.categories[c]["name"], "url": d.category_url(c)}
                        for c in brand["categories"] if c in d.categories],
         "answer": {"owners": owners, **answer_basis(brand)},
+        "basis": _basis(brand["chains"], chains),
+        # действия под ответом: работают без JS; «Источники» — к цепочке, где у каждого звена источник и дата
+        "actions": {"compare": f"/compare/#a={quote(brand['id'])}", "group": owner["url"] if owner else None,
+                    "group_label": f"Все марки группы — {owner['brands_n']}" if owner else "",
+                    "sources": "#evidence" if chains else None},
         "private_label": [d.meta["retailers"].get(r, r) for r in brand["private_label_of"]],
-        "chains": [chain_view(d, c, f"brand:{brand['id']}") for c in brand["chains"]],
+        "chains": chains,
         "unconfirmed": unconfirmed_view(d, brand),
         "makers": [org_link(d, m) for m in brand["manufacturers"]],
         "namesakes": [{"name": d.brands[i]["name"], "url": d.brand_url(i)} for i in d.namesakes.get(brand["id"], [])],
-        "owner": owner_card(d, tops[0]) if tops else None,
+        "owner": owner,
         "shelf": [{"niche": {"name": d.categories[n]["name"], "url": d.category_url(n)},
                    "items": f"{text.plural(k, ITEMS)} из {round(market.whole(d, n))}",
                    "share": text.share(market.pct(k, market.whole(d, n)))} for n, k in on_shelf],

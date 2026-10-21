@@ -1,4 +1,4 @@
-/* Карточка бренда: кнопка «Граф связей» и ссылка «Сравнить с…». Без JS их нет — цепочка уже в HTML.
+/* Карточка бренда: кнопка «Граф связей». Без JS её нет — цепочка уже в HTML; «Сравнить» — ссылка в разметке.
    Компьютер — панель под цепочкой; телефон (< 720 px) — слой на весь экран, Esc и «Закрыть» его убирают. */
 (function () {
   "use strict";
@@ -97,8 +97,6 @@
   opener.type = "button";
   opener.setAttribute("aria-expanded", "false");
   opener.addEventListener("click", open);
-  var compare = el("a", "", "Сравнить с…");
-  compare.href = "/compare/#a=" + encodeURIComponent(card.dataset.slug);
-  actions.append(opener, compare);
+  actions.append(opener);
   actions.hidden = false;
 })();
