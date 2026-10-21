@@ -263,6 +263,38 @@ def _basis(chains: list[dict], views: list[dict]) -> dict | None:
             "bound": list(dict.fromkeys(v["steps"][-1]["name"] for v in views))}
 
 
+OTHER_GROUPS = 8  # марок в блоке «Другие группы в нише»; остальные — на странице ниши
+
+
+def _other_groups(d: Data, brand: dict, tops: list[str], niche: str) -> dict | None:
+    """«Другие группы в нише»: марки главной ниши бренда, чья цепочка ведёт к другой верхней группе (ни одной общей),
+    с основанием (знак или этикетка), датой и ссылкой на сравнение. Марки без установленной группы — одним числом:
+    их «другую группу» установить нельзя, и независимыми они не названы. У бренда без группы блока нет."""
+    if not tops:
+        return None
+    rows, unknown = [], 0
+    for b in d.brands.values():
+        if b["id"] == brand["id"] or not b["shelf"].get(niche):
+            continue
+        groups = [t for t in b["tops"] if t in d.orgs]
+        if not groups:
+            unknown += 1
+        elif not set(groups) & set(tops):
+            rows.append(b)
+    if not rows and not unknown:
+        return None
+    rows.sort(key=lambda b: (-b["shelf"][niche], b["name"].casefold(), b["id"]))
+    return {"niche": {"name": d.categories[niche]["name"], "url": d.category_url(niche)},
+            "rows": [{"brand": brand_link(d, b["id"]),
+                      "groups": [org_link(d, t) | {"url": d.group_url(t)} for t in b["tops"] if t in d.orgs],
+                      "basis": "по производителю" if answer_basis(b)["by_maker"] else "по знаку",
+                      "as_of": text.ru_date(b["as_of"]), "stale": b["stale"],
+                      "compare": f"/compare/#a={quote(brand['id'])}&b={quote(b['id'])}"} for b in rows[:OTHER_GROUPS]],
+            "more": len(rows) - OTHER_GROUPS if len(rows) > OTHER_GROUPS else 0,
+            "unknown": {"count": text.plural(unknown, ("марки", "марок", "марок")),
+                        "url": f"/explore/#cat={niche}&lvl=none"} if unknown else None}
+
+
 def _brand_split(d: Data, brand: dict, tops: list[str], items: float) -> dict | None:
     """Марка с несколькими верхними группами: её товары в долях полки делятся между ними поровну — показать, что это
     условность расчёта, сколько достаётся каждой и из каких цепочек взялись группы."""
@@ -320,6 +352,7 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
                    "share": text.share(market.pct(k, market.whole(d, n)))} for n, k in on_shelf],
         "split": _brand_split(d, brand, tops, sum(k for _, k in on_shelf)),
         "rivals": _niche_rivals(d, on_shelf[0][0]) if on_shelf else None,
+        "other_groups": _other_groups(d, brand, tops, on_shelf[0][0]) if on_shelf else None,
         "scheme": tree.svg(scheme) if scheme else "", "scheme_tree": scheme,
         "same_owner": _same_owner(d, brand),
         "competitors": _competitors(d, brand),

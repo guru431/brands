@@ -141,6 +141,22 @@
         </div>
         {{ share_note() }}
       </section>
+      {% if other_groups %}
+      <section class="panel pad other-groups">
+        <h3>Другие группы в нише «<a href="{{ other_groups.niche.url }}">{{ other_groups.niche.name }}</a>»</h3>
+        <p class="muted small">Марки этой ниши, цепочки которых по нашим данным ведут к другой верхней группе. Это справочник, а не рекомендация и не оценка качества; разные вершины цепочек не исключают общих владельцев за их границей.</p>
+        {% if other_groups.rows %}
+        <ul class="plain">
+          {% for r in other_groups.rows %}
+          <li>{{ link(r.brand) }} — {{ links(r.groups) }}
+            <small class="muted">{{ r.basis }}{% if r.as_of %}, по данным на {{ r.as_of }}{% endif %}{% if r.stale %}, <span class="stale">устарело</span>{% endif %} · <a href="{{ r.compare }}">сравнить</a></small></li>
+          {% endfor %}
+        </ul>
+        {% if other_groups.more %}<p class="small"><a href="{{ other_groups.niche.url }}">ещё {{ other_groups.more }} — на странице ниши</a></p>{% endif %}
+        {% endif %}
+        {% if other_groups.unknown %}<p class="small muted">Недостаточно данных: группа не установлена у <a href="{{ other_groups.unknown.url }}">{{ other_groups.unknown.count }}</a> ниши — к какой группе они относятся, неизвестно.</p>{% endif %}
+      </section>
+      {% endif %}
       {% else %}
       {% for block in competitors %}
       <section class="panel pad">

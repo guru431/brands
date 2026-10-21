@@ -609,6 +609,9 @@ body.graph-open { overflow: hidden; }
 .single { margin-top: 12px; }
 .single summary { cursor: pointer; color: var(--accent); font-size: 0.92rem; }
 .single .share-note { margin: 8px 0 4px; }
+/* «Другие группы в нише» на карточке бренда: справочник марок с другой вершиной цепочки */
+.other-groups > p { margin: 6px 0 10px; }
+.other-groups li small { display: block; }
 
 /* Выборка ниши (страница категории): охват и свежесть полки, предупреждение о неполном обходе */
 .sample { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px; margin: 4px 0 0; }
