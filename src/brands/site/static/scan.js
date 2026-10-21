@@ -14,7 +14,9 @@
   var FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
   var NO_CAMERA = "Камера в этом браузере штрихкоды не распознаёт — введите цифры под штрихкодом.";
   var BY_NAME = " Бренд можно найти и по названию — поиск вверху страницы.";
-  var index = null, seen = {}, busy = false, detector = null, stream = null, timer = null;
+  var WAIT = 10000;  // мс: дольше ответа не ждём — запрос отменяется, поиск можно повторить
+  var index = null, seen = {}, detector = null, stream = null, timer = null;
+  var attempt = 0, asking = null;  // номер поиска и его запрос к Open Food Facts: новый поиск отменяет прежний
 
   function agreed() { try { return window.localStorage.getItem("scan-consent") === "1"; } catch (e) { return false; } }
   function remember() { try { window.localStorage.setItem("scan-consent", "1"); } catch (e) { /* приватный режим */ } }
@@ -100,50 +102,84 @@
 
   /* --- запросы: индекс сайта — один раз, Open Food Facts — по коду, без cookie и без адреса страницы --- */
 
+  /* Запрос не дольше WAIT: по сроку — отказ и отмена (AbortController; без него ответа просто перестают ждать).
+     start(signal) запускает запрос; signal — только там, где есть AbortController. cancel() — отменить раньше срока. */
+  function timed(start) {
+    var ctrl = window.AbortController ? new window.AbortController() : null, stop;
+    var p = new Promise(function (resolve, reject) {
+      var t = window.setTimeout(function () { stop(new Error("timeout")); }, WAIT);
+      stop = function (err) {
+        window.clearTimeout(t);
+        if (err) { if (ctrl) ctrl.abort(); reject(err); }
+      };
+      start(ctrl ? ctrl.signal : null).then(function (v) { stop(); resolve(v); }, function (e) { stop(); reject(e); });
+    });
+    p.cancel = function () { stop(new Error("cancelled")); };
+    return p;
+  }
+  function withSignal(init, signal) {
+    if (signal) init.signal = signal;
+    return init;
+  }
+
   function loadIndex() {
     if (!index) {
-      index = fetch("/scan/brands.json", { credentials: "same-origin" }).then(function (r) {
-        if (!r.ok) throw new Error("brands.json: HTTP " + r.status);
-        return r.json();
+      var p = index = timed(function (signal) {
+        return fetch("/scan/brands.json", withSignal({ credentials: "same-origin" }, signal)).then(function (r) {
+          if (!r.ok) throw new Error("brands.json: HTTP " + r.status);
+          return r.json();
+        });
       });
-      index.catch(function () { index = null; });  // сбой не запоминается: следующий код загрузит индекс заново
+      // сбой и срок не запоминаются: следующий код загрузит индекс заново
+      p.catch(function () { if (index === p) index = null; });
     }
     return index;
   }
   function ask(code) {
-    return fetch(core.productUrl(code), { credentials: "omit", referrerPolicy: "no-referrer" }).then(function (r) {
-      if (r.status !== 200 && r.status !== 404) throw new Error("Open Food Facts: HTTP " + r.status);  // 404 — код неизвестен
-      return r.json();
+    asking = timed(function (signal) {
+      return fetch(core.productUrl(code), withSignal({ credentials: "omit", referrerPolicy: "no-referrer" }, signal))
+        .then(function (r) {
+          if (r.status !== 200 && r.status !== 404) throw new Error("Open Food Facts: HTTP " + r.status);  // 404 — код неизвестен
+          return r.json();
+        });
     });
+    return asking;
   }
 
   /* codes — что спросить по порядку (ScanCore.readings): следующий код — только если Open Food Facts не знает
-     предыдущий. Ответ запоминается по всему набору: он один и тот же, пока страница открыта. */
+     предыдущий. Ответ запоминается по всему набору: он один и тот же, пока страница открыта. Каждый новый поиск
+     отменяет незавершённый прежний (номер попытки), так что зависший запрос ничего не держит. */
   function lookup(codes, via) {
-    if (busy) return;
+    var id = ++attempt;
+    if (asking) { asking.cancel(); asking = null; }
     if (!codes.length) {
       say(el("p", "Это не похоже на штрихкод товара: нужны все цифры под ним — 8, 12 или 13."));
       return;
     }
     var key = codes.join(" ");
     if (seen[key]) { show(seen[key].code, seen[key].r); return; }
-    busy = true;
     say(el("p", "Ищем " + codes[0] + " в Open Food Facts…", "muted"));
     Promise.all([loadIndex(), ask(codes[0])]).then(function (res) {
       var r = core.match(res[0], res[1]);
-      if (r.state !== "unknown_code" || codes.length < 2) return { code: codes[0], r: r };
+      if (id !== attempt || r.state !== "unknown_code" || codes.length < 2) return { code: codes[0], r: r };
       return ask(codes[1]).then(function (data) {
         var again = core.match(res[0], data);
         return { code: again.state === "unknown_code" ? codes[0] : codes[1], r: again };
       });
     }).then(function (got) {
+      if (id !== attempt) return;  // ответ прежней попытки: посетитель уже ищет другое
       seen[key] = got;
       show(got.code, got.r);
       hit("o=" + got.r.state + "&via=" + via);
-    }).catch(function () {
-      say(el("p", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз чуть позже."));
+    }, function () {
+      if (id !== attempt) return;
+      var again = el("button", "Попробовать ещё раз", "btn"), row = el("p");
+      again.setAttribute("type", "button");
+      again.addEventListener("click", function () { lookup(codes, via); });
+      row.appendChild(again);
+      say(el("p", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз."), row);
       hit("o=error&via=" + via);
-    }).then(function () { busy = false; });
+    }).then(function () { if (id === attempt) asking = null; });
   }
 
   /* --- камера: только там, где браузер сам распознаёт штрихкоды (BarcodeDetector) --- */
