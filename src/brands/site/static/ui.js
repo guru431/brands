@@ -99,11 +99,24 @@
     });
   }
 
+  /* Ссылка на поле (data-focus, «Найти по названию» на главной): без скрипта браузер только прокручивает к полю,
+     со скриптом — ставит в него курсор. */
+  function focusLink(link) {
+    link.addEventListener("click", function (ev) {
+      var field = document.getElementById(link.getAttribute("href").slice(1));
+      if (!field) return;
+      ev.preventDefault();
+      field.focus();
+    });
+  }
+
   function start() {
     var i, buttons = document.querySelectorAll(".theme"), boxes = document.querySelectorAll("[data-tabs]");
+    var links = document.querySelectorAll("a[data-focus]");
     for (i = 0; i < buttons.length; i++) theme(buttons[i]);
     for (i = 0; i < boxes.length; i++) tabs(boxes[i]);
     menus(document.querySelectorAll("details.menu, details.nav-more"));
+    for (i = 0; i < links.length; i++) focusLink(links[i]);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

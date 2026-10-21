@@ -165,6 +165,17 @@ p { margin: 0; }
   color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
 a.chip:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
 .chip .n { color: var(--muted); font-size: 0.8rem; }
+/* три сценария под поиском, строка о выборке полки и счётчики — мелким вторичным текстом */
+.hero .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.hero-note { margin: 22px auto 0; max-width: 640px; color: var(--ink-2); font-size: 0.92rem; }
+.stats-line { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; margin: 6px 0 0; padding: 0;
+  list-style: none; color: var(--muted); font-size: 0.86rem; }
+.stats-line b { color: var(--ink-2); font-weight: 650; }
+/* обзор «Кто где преобладает» на главной: раздел — details, первый раскрыт */
+.overview + .overview { margin-top: 12px; }
+.overview > summary { cursor: pointer; font-weight: 650; font-size: 1.02rem; padding: 8px 0; }
+.overview[open] > summary { margin-bottom: 8px; }
+.overview .panel .small { margin-top: 12px; }
 /* /shelf/: разделы карточками, ниши списком */
 .catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; align-items: start; }
 .catalog h3 { margin: 0 0 10px; }
@@ -460,7 +471,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-
   .btn, .tab { padding-top: 10px; padding-bottom: 10px; }
   .seg span { padding: 10px 14px; }
   .theme { width: 44px; height: 44px; }
-  .nav a, .nav summary, .menu-list a { padding-top: 12px; padding-bottom: 12px; }
+  .nav a, .nav summary, .menu-list a, .overview > summary { padding-top: 12px; padding-bottom: 12px; }
   /* текстовое действие стоит в строке: зона касания растёт отступами, строка — нет */
   button.link { padding: 12px 0; margin: -12px 0; }
   .search input, .picker input, .facet-q, .scan-form input, .copy-field, .report-form select { min-height: 44px; }

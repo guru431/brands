@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, search_form, kpis, matrix_table, owner_card, niche_tile, share_note %}
+{% from "_macros.html" import link, search_form, matrix_table, owner_card, niche_tile, share_note %}
 {% set hero = true %}
 {% block main %}
 <section class="hero">
@@ -8,29 +8,56 @@
     <p class="lead">От марки на этикетке — до верхнего владельца. По ЕГРЮЛ, GLEIF и данным с упаковки, с источником и
       датой у каждого звена.</p>
     {{ search_form("Название бренда, компании или ИНН") }}
+    {# три сценария — обычные ссылки; «Найти по названию» без JS переходит к полю, с ui.js — ставит в него курсор #}
+    <p class="actions">
+      <a class="btn" href="#q" data-focus>Найти по названию</a>
+      <a class="btn" href="/scan/">Ввести штрихкод</a>
+      <a class="btn" href="/compare/">Сравнить две марки</a>
+    </p>
     {% if examples %}
     <p class="chips"><span class="muted small">Например:</span>{% for e in examples %}<a class="chip" href="{{ e.url }}"{% if e.owners %} title="{{ e.owners }}"{% endif %}>{{ e.name }}</a>{% endfor %}</p>
     {% endif %}
     {% if market %}
-    {{ kpis(stats) }}
+    <p class="hero-note">Полка — каталог «Магнита», данные на {{ data_date }}. <a href="/methodology/#shelf">Что входит
+      в выборку</a></p>
+    <ul class="stats-line">
+      {% for s in stats %}<li><b>{{ s.value }}</b> {{ s.label }}</li>{% endfor %}
+    </ul>
     {% endif %}
   </div>
 </section>
 
 <div class="wrap">
   {% if market %}
-  <section class="block" id="matrix" data-tabs>
+  <section class="block" id="niches">
+    <div class="head">
+      <div><h2>Ниши</h2><p>Кто занимает полку в каждой нише: лидер, два следующих владельца, остальные и товары
+        без установленного владельца.</p></div>
+      <a class="more" href="/shelf/">Все разделы и ниши →</a>
+    </div>
+    {% for g in niche_groups %}
+    {% if niche_groups|length > 1 %}<h3 class="section-title">{{ link(g.section) }}</h3>{% endif %}
+    <div class="niches">
+      {% for n in g.niches %}{{ niche_tile(n) }}{% endfor %}
+    </div>
+    {% endfor %}
+    {{ share_note() }}
+  </section>
+
+  {# обзор по разделам: первый раскрыт, остальные свёрнуты; все матрицы и каталог ниш — на /shelf/ #}
+  <section class="block" id="matrix">
     <div class="head">
       <div><h2>Кто где преобладает</h2>
         <p>Десять крупнейших владельцев раздела и их доля полки в каждой нише. Цвет клетки показывает долю — шкала под
           таблицей.</p></div>
-      <a class="more" href="/companies/">Все компании →</a>
+      <a class="more" href="/shelf/">Вся полка →</a>
     </div>
     {% for s in sections %}
-    <div data-pane>
-      <h3 class="pane-title"><a href="{{ s.url }}">{{ s.name }}</a></h3>
-      <div class="panel pad">{{ matrix_table(s.matrix) }}</div>
-    </div>
+    <details class="overview"{% if loop.first %} open{% endif %}>
+      <summary>{{ s.name }}</summary>
+      <div class="panel pad">{{ matrix_table(s.matrix) }}
+        <p class="small"><a href="{{ s.url }}">Страница раздела «{{ s.name }}»</a></p></div>
+    </details>
     {% endfor %}
   </section>
 
@@ -49,20 +76,6 @@
     {% endfor %}
     {{ share_note() }}
   </section>
-
-  <section class="block" id="niches">
-    <div class="head">
-      <div><h2>Ниши</h2><p>Кто занимает полку в каждой нише: лидер, два следующих владельца, остальные и товары
-        без установленного владельца.</p></div>
-    </div>
-    {% for g in niche_groups %}
-    {% if niche_groups|length > 1 %}<h3 class="section-title">{{ link(g.section) }}</h3>{% endif %}
-    <div class="niches">
-      {% for n in g.niches %}{{ niche_tile(n) }}{% endfor %}
-    </div>
-    {% endfor %}
-    {{ share_note() }}
-  </section>
   {% else %}
   <section class="block" id="categories">
     <h2>Категории</h2>
@@ -77,7 +90,7 @@
       </li>
       {% endfor %}
     </ul>
-    <p><a href="/explore/">Все бренды в режиме изучения</a> · <a href="/compare/">Сравнить два бренда</a></p>
+    <p><a href="/explore/">Все бренды в режиме изучения</a> · <a href="/shelf/">Разделы и ниши</a></p>
   </section>
   {% endif %}
 
