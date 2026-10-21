@@ -411,6 +411,19 @@ svg.map .field { fill: var(--surface-2); stroke: var(--line); }
 svg.map .field-title { font-size: 15px; font-weight: 650; fill: var(--muted); }
 svg.map .n-lost rect { fill: var(--surface); stroke: var(--line-2); }
 svg.map .n-lost text { fill: var(--muted); }
+/* Поиск по карте и список групп: участок, выбранный в поиске или по адресу #g=/#b= (map.js), подсвечен классом on */
+.map-find { margin: 0 0 12px; }
+.map-search { max-width: 420px; }
+.map-search input { width: 100%; }
+.map-find .hint:empty { display: none; }
+.map-picked { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; }
+.map-picked-name { font-weight: 650; margin-right: 4px; }
+.map-groups { margin: 0 0 12px; }
+.map-groups summary { cursor: pointer; color: var(--ink-2); }
+.map-groups ul { list-style: none; margin: 8px 0 0; padding: 0; columns: 2 320px; column-gap: 32px; }
+.map-groups li { margin: 0 0 6px; break-inside: avoid; }
+svg.map .grp.on .hit { fill: var(--surface-2); stroke: var(--accent); stroke-width: 2; }
+svg.map a.on rect { stroke: var(--accent); stroke-width: 3; }
 .legend .k-top { background: var(--ink); }
 .legend .k-org { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-2); }
 .legend .k-brand { background: var(--accent-soft); }
@@ -687,7 +700,7 @@ body.graph-open { overflow: hidden; }
   .tree-list { display: block; }
   /* карта не прячется, как схема группы: натуральный размер (--w ставит ownermap.svg) с прокруткой панели */
   svg.tree.map { display: block; width: var(--w); max-height: none; }
-  .map-tools { display: none; }  /* масштаба на узком экране нет: map.js здесь тоже ничего не меняет */
+  .map-tools { display: none; }  /* масштаба на узком экране нет: map.js здесь только прокручивает к выбранному участку */
 }
 @media (max-width: 600px) {
   .wrap, .wide, .card { padding: 0 16px; }
