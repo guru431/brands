@@ -185,11 +185,14 @@ def chain_ends(holders: list[Holder]) -> list[tuple[str, Holder, float | None]]:
 
 
 def write(con: sqlite3.Connection, org_id: str, holders: list[Holder], source_id: int, resolve_ru,
-          counts: dict[str, int]) -> int:
-    """Утверждения одного документа из принятых записей (спецификация, 5.3); возвращает число записанных."""
+          counts: dict[str, int], stated: dict | None = None) -> int:
+    """Утверждения одного документа из принятых записей (спецификация, 5.3); возвращает число записанных. stated —
+    что утверждает чтение (store.reread): (субъект, отношение, объект) → доля."""
     subject = store.ref("org", org_id)
 
     def claim(relation: str, obj: str, holder: Holder, share: float | None) -> int:
+        if stated is not None:
+            stated[(subject, relation, obj)] = share
         return int(bool(store.add_claim(con, subject=subject, relation=relation, obj=obj, source_id=source_id,
                                         method="llm", quote=quote_ref(holder.quote), share_exact=share)))
 
@@ -341,10 +344,12 @@ def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -
     counts["rejected"] += len(found) - len(accepted)
     written, linked = 0, False
     if accepted:
-        with tx(con):  # копии нет: в source — адрес PDF и sha256 его байтов
+        # копии нет: в source — адрес PDF и sha256 его байтов; тот же документ прежние опровержения не снимает,
+        # если чтение не повторило утверждение с той же долей (store.reread)
+        with tx(con), store.reread(con, report.notes_url, pdf) as stated:
             source_id = store.add_source(con, url=report.notes_url, kind="company_report", publisher=PUBLISHER,
                                          content=pdf, published_at=report.period_end)
-            written = write(con, org["id"], accepted, source_id, resolve_ru, counts)
+            written = write(con, org["id"], accepted, source_id, resolve_ru, counts, stated)
         # перечитанный документ (строку girbo_check удалили) находит прежние звенья снова: add_claim их не дублирует,
         # но звенья у документа есть
         linked = bool(written) or con.execute("SELECT 1 FROM claim WHERE subject = ? AND source_id = ?",

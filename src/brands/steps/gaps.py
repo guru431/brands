@@ -122,12 +122,16 @@ def extract(llm, org: sqlite3.Row, page: OwnerPage, text: str, names: list[str])
     return accepted, len(extracted) - len(accepted)
 
 
-def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, source_id: int, resolve_ru) -> bool:
+def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, source_id: int, resolve_ru,
+           stated: dict) -> bool:
+    """stated — что утверждает чтение (store.reread): (субъект, отношение, объект) → доля."""
     subject, ref = store.ref("org", org["id"]), quote_ref(claim.quote)
     if claim.relation == "listed":
+        stated[(subject, "chain_end", "end:public_company")] = None
         return bool(store.add_claim(con, subject=subject, relation="chain_end", obj="end:public_company",
                                     source_id=source_id, method="llm", quote=ref))
     if claim.object_type in ("state", "fund"):
+        stated[(subject, "chain_end", f"end:{claim.object_type}")] = claim.share
         return bool(store.add_claim(con, subject=subject, relation="chain_end", obj=f"end:{claim.object_type}",
                                     source_id=source_id, method="llm", quote=ref, share_exact=claim.share))
     if claim.object_country == "RU":
@@ -143,6 +147,7 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
                 name=claim.object_name, name_en=claim.object_name, kind="foreign", country=claim.object_country))
     if target is None or target == org["id"]:
         return False
+    stated[(subject, "owner", store.ref("org", target))] = claim.share
     return bool(store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", target),
                                 source_id=source_id, method="llm", quote=ref, share_exact=claim.share,
                                 valid_from=claim.date))
@@ -151,11 +156,13 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
 def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, accepted: list[ExtractedClaim],
          resolve_ru) -> int:
     """Принятые утверждения страницы — одной транзакцией; так же пишет перепроверка (recheck). Копия страницы не
-    сохраняется: в source — адрес и sha256 текста. Возвращает число записанных."""
-    with tx(con):
+    сохраняется: в source — адрес и sha256 текста. Возвращает число записанных. Та же версия страницы прежние
+    опровержения не снимает, если чтение не повторило утверждение с той же долей (store.reread)."""
+    content = text.encode("utf-8")
+    with tx(con), store.reread(con, page.url, content) as stated:
         source_id = store.add_source(con, url=page.url, kind=page.kind, publisher=registrable_domain(page.url),
-                                     content=text.encode("utf-8"))
-        return sum(int(_write(con, org, claim, source_id, resolve_ru)) for claim in accepted)
+                                     content=content)
+        return sum(int(_write(con, org, claim, source_id, resolve_ru, stated)) for claim in accepted)
 
 
 def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) -> bool:

@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,6 +84,36 @@ def add_source(con: sqlite3.Connection, *, url: str, kind: str, publisher: str, 
     )
     row = con.execute("SELECT id FROM source WHERE url = ? AND content_sha256 = ?", (url, sha)).fetchone()
     return int(row["id"])
+
+
+def same_share(a: float | None, b: float | None) -> bool:
+    """Доли совпадают: обе не указаны или обе числа с разницей меньше 0,01; число против «не указана» — нет."""
+    return a is b is None or (a is not None and b is not None and abs(a - b) < 0.01)
+
+
+REREAD_DETAIL = "повторное чтение той же версии источника этого не подтвердило"
+
+
+@contextmanager
+def reread(con: sqlite3.Connection, url: str, content: bytes) -> Iterator[dict[tuple[str, str, str], float | None]]:
+    """Чтение источника, который, возможно, уже записан той же версией (url, sha256): add_source сдвинет её
+    retrieved_at, и прежние опровержения перепроверки перестанут действовать (resolve.load_claims). Шаг кладёт в
+    выданный словарь, что утверждает это чтение: (субъект, отношение, объект) → доля. Утверждения версии,
+    опровергнутые до сдвига, которые чтение не повторило с той же долей, получают новую строку claim_check
+    «refuted» — иначе неизменная страница через месяц вернула бы опровергнутую долю. Оборачивает add_source и
+    запись утверждений внутри транзакции шага."""
+    refuted = con.execute(
+        "SELECT c.id, c.subject, c.relation, c.object, c.share_exact FROM claim c JOIN source s ON s.id = c.source_id "
+        "WHERE s.url = ? AND s.content_sha256 = ? AND (SELECT k.result FROM claim_check k WHERE k.claim_id = c.id "
+        "AND k.checked_at >= s.retrieved_at ORDER BY k.id DESC LIMIT 1) = 'refuted'",
+        (url, hashlib.sha256(content).hexdigest())).fetchall()
+    stated: dict[tuple[str, str, str], float | None] = {}
+    yield stated
+    now = clock.now_iso()
+    kept = [r["id"] for r in refuted if not ((r["subject"], r["relation"], r["object"]) in stated and same_share(
+        stated[(r["subject"], r["relation"], r["object"])], r["share_exact"]))]
+    con.executemany("INSERT INTO claim_check(claim_id, checked_at, result, detail) VALUES (?, ?, 'refuted', ?)",
+                    [(claim_id, now, REREAD_DETAIL) for claim_id in kept])
 
 
 def add_claim(con: sqlite3.Connection, *, subject: str, relation: str, obj: str, source_id: int, method: str,

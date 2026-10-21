@@ -107,11 +107,6 @@ def _page_text(page: owner_pages.OwnerPage, ctx) -> str | None:
         return None
 
 
-def _same_share(a: float | None, b: float | None) -> bool:
-    """Доли совпадают: обе не указаны или обе числа с разницей меньше 0,01; число против «не указана» — нет."""
-    return a is b is None or (a is not None and b is not None and abs(a - b) < 0.01)
-
-
 def _share_detail(where: str, found: float | None, was: float | None) -> str:
     if found is None:
         return f"доля {where} не указана (была {was:g}%)"
@@ -143,6 +138,19 @@ def _record_page(con, org, page: owner_pages.OwnerPage, text: str, accepted, ctx
     return f"по новой версии страницы записано утверждений: {written}"
 
 
+def _page_shares(claim: dict, keys: set[str], accepted) -> list[float | None]:
+    """Доли записей страницы, которые дали бы то же отношение при сборе (gaps._write); у биржи доли нет."""
+    shares = []
+    for x in accepted:
+        if claim["relation"] == "chain_end" and claim["object"] == "end:public_company" and x.relation == "listed":
+            shares.append(None)
+        if claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}":
+            shares.append(x.share)
+        if claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys:
+            shares.append(x.share)
+    return shares
+
+
 def _press(con, claim, ctx):
     page = _owner_page(con, claim, ctx)
     if page is None:  # без записи не известны ни pdf_pages, ни own_site — чтение могло бы ложно опровергнуть звено
@@ -157,28 +165,27 @@ def _press(con, claim, ctx):
     named = mentions_any(text, names)
     if not page.own_site and not named:
         return UNAVAILABLE, "на странице нет названия юрлица"
-    try:  # те же вопросы LLM и правила приёма, что при сборе: владелец из записи файла, повтор при пересказе
-        accepted, _ = gaps.extract(ctx.llm, org, page, text, names)
-    except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей со страницы
-        return UNAVAILABLE, f"LLM: {type(exc).__name__}"
     target = con.execute("SELECT name, name_en FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
     if claim["relation"] == "owner" and target is None:  # сравнить не с чем — это не опровержение
         return UNAVAILABLE, "юрлица-владельца нет в базе"
     # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
     keys = {match_key(org_query(n)) for n in (target or ()) if n}
-    shares = []  # доли записей страницы с тем же отношением
-    for x in accepted:
-        if claim["relation"] == "chain_end" and claim["object"] == "end:public_company" and x.relation == "listed":
-            return CONFIRMED, "страница по-прежнему это подтверждает"  # у биржи доли нет
-        if claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}":
-            shares.append(x.share)
-        if claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys:
-            shares.append(x.share)
-    if any(_same_share(s, claim["share_exact"]) for s in shares):
-        return CONFIRMED, "страница по-прежнему это подтверждает"
-    if shares:  # отношение страница подтверждает, долю — нет: это её слово, а не заглушка без названия
-        return REFUTED, (_share_detail("на странице", shares[0], claim["share_exact"]) + "; "
-                         + _record_page(con, org, page, text, accepted, ctx))
+    mismatch = None  # последнее чтение, где отношение есть, а доля другая: (доля, принятые записи)
+    for _ in range(gaps.ATTEMPTS):  # долю LLM то называет, то пропускает — расхождение перечитывается
+        try:  # те же вопросы LLM и правила приёма, что при сборе: владелец из записи файла, повтор при пересказе
+            accepted, _ = gaps.extract(ctx.llm, org, page, text, names)
+        except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей со страницы
+            return UNAVAILABLE, f"LLM: {type(exc).__name__}"
+        shares = _page_shares(claim, keys, accepted)
+        if any(store.same_share(s, claim["share_exact"]) for s in shares):
+            return CONFIRMED, "страница по-прежнему это подтверждает"
+        if shares:
+            mismatch = shares[0], accepted
+        elif mismatch is None:
+            break  # отношения на странице нет — перечитывать нечего
+    if mismatch:  # отношение страница подтверждает, долю — нет: это её слово, а не заглушка без названия
+        return REFUTED, (_share_detail("на странице", mismatch[0], claim["share_exact"]) + "; "
+                         + _record_page(con, org, page, text, mismatch[1], ctx))
     if not named:
         return UNAVAILABLE, "на странице нет названия юрлица"
     return REFUTED, "страница больше этого не подтверждает"
@@ -225,20 +232,27 @@ def _girbo(con, claim, ctx):
     source = _source(con, claim)
     try:
         text, pdf, _ = girbo.read_text(ctx.girbo, source["url"], ctx.settings)
-        found = girbo.extract(ctx.llm, org["name"], text)
     except (GirboError, ocr.OcrError) as exc:
         return UNAVAILABLE, f"пояснения ГИР БО: {exc}"
-    except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей
-        return UNAVAILABLE, f"LLM: {type(exc).__name__}"
-    if found is None:  # при сборе слова о владельцах в этом документе были: не прочитался текст, а не изменился
-        return UNAVAILABLE, "в тексте пояснений ГИР БО нет слов о владельцах — документ не прочитан"
-    accepted = [h for h in found if girbo.accept(h, text)]
-    shares = _girbo_shares(claim, target, accepted)
-    if any(_same_share(s, claim["share_exact"]) for s in shares):
-        return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"
-    if shares:  # отношение есть, доля другая
-        return REFUTED, (_share_detail("в пояснениях ГИР БО", shares[0], claim["share_exact"]) + "; "
-                         + _record_girbo(con, org, source, pdf, accepted, ctx))
+    mismatch = None  # последнее чтение, где отношение есть, а доля другая: (доля, принятые записи)
+    for _ in range(girbo.ATTEMPTS):  # долю LLM то называет, то пропускает — расхождение перечитывается
+        try:
+            found = girbo.extract(ctx.llm, org["name"], text)
+        except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей
+            return UNAVAILABLE, f"LLM: {type(exc).__name__}"
+        if found is None:  # при сборе слова о владельцах в этом документе были: не прочитался текст, а не изменился
+            return UNAVAILABLE, "в тексте пояснений ГИР БО нет слов о владельцах — документ не прочитан"
+        accepted = [h for h in found if girbo.accept(h, text)]
+        shares = _girbo_shares(claim, target, accepted)
+        if any(store.same_share(s, claim["share_exact"]) for s in shares):
+            return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"
+        if shares:
+            mismatch = shares[0], accepted
+        elif mismatch is None:
+            break  # отношения в пояснениях нет — перечитывать нечего
+    if mismatch:  # отношение есть, доля другая
+        return REFUTED, (_share_detail("в пояснениях ГИР БО", mismatch[0], claim["share_exact"]) + "; "
+                         + _record_girbo(con, org, source, pdf, mismatch[1], ctx))
     return REFUTED, "пояснения ГИР БО больше этого не подтверждают"
 
 
@@ -259,15 +273,19 @@ def check_claim(con: sqlite3.Connection, claim: dict, ctx) -> tuple[str, str]:
     return UNAVAILABLE, "для такого источника перепроверка не предусмотрена"
 
 
+def _edge_claims(con: sqlite3.Connection, key: str) -> list[dict]:
+    """Действующие утверждения звена: текущая версия источника, не опровергнутые перепроверкой."""
+    subject, relation, obj = key.split("|", 2)
+    return [c for c in resolve.current_claims(resolve.load_claims(con, subject=subject))
+            if (c["relation"], c["object"]) == (relation, obj) and c["check_result"] != REFUTED]
+
+
 def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
     """Итог звена: подтверждено хотя бы одним утверждением — confirmed; опровергнуто всеми — refuted. Строки
     claim_check и отметка в очереди recheck пишутся одной транзакцией: сбой между ними оставил бы звено в очереди,
     и следующий запуск добавил бы те же строки ещё раз."""
-    subject, relation, obj = key.split("|", 2)
-    claims = [c for c in resolve.current_claims(resolve.load_claims(con, subject=subject))
-              if (c["relation"], c["object"]) == (relation, obj) and c["check_result"] != REFUTED]
     results = []
-    for c in claims:
+    for c in _edge_claims(con, key):
         try:
             results.append((c, *check_claim(con, c, ctx)))
         except EgrulLimit:
@@ -288,7 +306,7 @@ def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
     counts = {"edges": 0, CONFIRMED: 0, REFUTED: 0, UNAVAILABLE: 0, "stopped": 0}
     queue = [r[0] for r in con.execute("SELECT edge_key FROM recheck WHERE done_at IS NULL "
                                        "ORDER BY requested_at, edge_key LIMIT ?", (ctx.settings.recheck_max,))]
-    removed = []
+    removed, corrected = [], []
     for key in queue:
         try:
             result = check_edge(con, key, ctx)
@@ -297,10 +315,12 @@ def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
             break
         counts["edges"] += 1
         counts[result] += 1
-        if result == REFUTED:
-            removed.append(key)
-    if removed:
-        notify.send(f"brands: по сообщениям перепроверено звеньев — {counts['edges']}, источник больше не "
-                    f"подтверждает — {len(removed)} (снимутся этой ночью):\n"
-                    + "\n".join("• " + reports.describe(con, k) for k in removed))
+        if result == REFUTED:  # действующее утверждение после опровержения — из новой версии источника, с новой долей
+            (corrected if _edge_claims(con, key) else removed).append(key)
+    parts = [f"{title} — {len(keys)} ({when}):\n" + "\n".join("• " + reports.describe(con, k) for k in keys)
+             for title, keys, when in (("источник больше не подтверждает", removed, "снимутся этой ночью"),
+                                       ("доля исправлена по новой версии источника", corrected,
+                                        "выйдут с новой долей этой ночью")) if keys]
+    if parts:
+        notify.send(f"brands: по сообщениям перепроверено звеньев — {counts['edges']}, " + ";\n".join(parts))
     return counts
