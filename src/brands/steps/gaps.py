@@ -2,6 +2,7 @@
 цитат). Поисковиками конвейер не пользуется — адреса подобраны вручную (спецификация 2026-10-09, без поисковиков)."""
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from dataclasses import replace
 
@@ -27,6 +28,16 @@ class PageError(RuntimeError):
     """Страница не получена или не разобрана; адрес и причина — в сообщении."""
 
 
+class TextFromMissing(PageError):
+    """В документе нет строки text_from: документ заменили или сменилась вёрстка — запись owner-pages пора обновить."""
+
+
+# Итоги чтения страницы (owner_page_check.outcome) и их подписи для очереди owner-pages-queue.
+OUTCOMES = {"claims": "записаны утверждения", "no_claims": "прочитана, утверждений не принято",
+            "blocked": "запрет robots.txt", "error": "ошибка чтения", "unmentioned": "нет названия юрлица",
+            "llm_error": "ошибка LLM", "text_from": "нет строки text_from"}
+
+
 def _challenge(body: bytes) -> str:
     return " — проверка браузера Cloudflare" if any(mark in body[:20000] for mark in _CLOUDFLARE) else ""
 
@@ -39,7 +50,7 @@ def _from_line(url: str, text: str, start: str) -> str:
     lines = text.split("\n")
     first = next((i for i, line in enumerate(lines) if want in normalize_text(line)), None)
     if first is None:
-        raise PageError(f"{url}: в тексте нет строки text_from {start!r}")
+        raise TextFromMissing(f"{url}: в тексте нет строки text_from {start!r}")
     return "\n".join(lines[first:])
 
 
@@ -165,41 +176,66 @@ def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, 
         return sum(int(_write(con, org, claim, source_id, resolve_ru, stated)) for claim in accepted)
 
 
+def note_page(con: sqlite3.Connection, org_id: str, url: str, outcome: str, detail: str = "",
+              truncated: bool = False) -> None:
+    """Итог чтения страницы — в owner_page_check (последний на пару юрлицо + адрес). detail — без текста страницы."""
+    with tx(con):
+        con.execute("INSERT INTO owner_page_check(org_id, url, checked_at, outcome, detail, truncated) "
+                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(org_id, url) DO UPDATE SET checked_at = excluded.checked_at, "
+                    "outcome = excluded.outcome, detail = excluded.detail, truncated = excluded.truncated",
+                    (org_id, url, clock.now_iso(), outcome, detail, int(truncated)))
+
+
+def _has_claims(con: sqlite3.Connection, org: sqlite3.Row, url: str, text: str) -> bool:
+    """У этой версии страницы есть утверждения о юрлице: та же версия при повторном чтении новых строк не даёт."""
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    row = con.execute("SELECT 1 FROM claim c JOIN source s ON s.id = c.source_id WHERE c.subject = ? AND s.url = ? "
+                      "AND s.content_sha256 = ?", (store.ref("org", org["id"]), url, sha)).fetchone()
+    return row is not None
+
+
 def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) -> bool:
-    """Одна страница юрлица: True — страница прочитана (утверждения записаны или отвергнуты)."""
+    """Одна страница юрлица: True — страница прочитана (утверждения записаны или отвергнуты). Итог — note_page."""
+    def done(read: bool, outcome: str, detail: str = "", truncated: bool = False) -> bool:
+        note_page(con, org["id"], page.url, outcome, detail, truncated)
+        return read
+
     try:
         text = page_text(http, page.url, page.pdf_pages, page.text_from)
-    except RobotsDenied:
+    except RobotsDenied as exc:
         counts["blocked"] += 1
-        return False
-    except PageError:
+        return done(False, "blocked", str(exc))
+    except PageError as exc:
         counts["errors"] += 1
-        return False
+        return done(False, "text_from" if isinstance(exc, TextFromMissing) else "error", str(exc))
     counts["pages"] += 1
     # заглушка с кодом 200 (проверка браузера, стена cookie, SPA) или чужая страница; на своём сайте юрлицо
     # называет сам адрес
     if not page.own_site and not mentions_any(text, names):
         counts["unmentioned"] += 1
-        return False
-    counts["truncated"] += int(len(text) > MAX_TEXT)  # LLM видит только начало: нужный абзац мог не попасть
+        return done(False, "unmentioned")
+    truncated = len(text) > MAX_TEXT  # LLM видит только начало: нужный абзац мог не попасть
+    counts["truncated"] += int(truncated)
     try:
         accepted, rejected = extract(llm, org, page, text, names)
-    except LlmBadOutput:
-        return True
-    except LlmError:  # шлюз недоступен — не повод откладывать юрлицо на 30 дней
+    except LlmBadOutput as exc:  # в тексте ошибки LLM бывает ответ модели — в итог идёт только тип
+        return done(True, "llm_error", type(exc).__name__, truncated)
+    except LlmError as exc:  # шлюз недоступен — не повод откладывать юрлицо на 30 дней
         counts["errors"] += 1
-        return False
+        return done(False, "llm_error", type(exc).__name__, truncated)
     counts["rejected"] += rejected
+    written = 0
     if accepted:
         try:
             written = save(con, org, page, text, accepted, resolve_ru)
         except EgrulLimit:
             raise  # капча или лимит: шаг останавливается, юрлицо остаётся в очереди
-        except EgrulError:  # ЕГРЮЛ недоступен — страница не прочитана, юрлицо перепроверится в следующий запуск
+        except EgrulError as exc:  # ЕГРЮЛ недоступен — страница не прочитана, юрлицо перепроверится в следующий запуск
             counts["errors"] += 1
-            return False
+            return done(False, "error", f"ЕГРЮЛ: {type(exc).__name__}", truncated)
         counts["claims"] += written
-    return True
+    outcome = "claims" if accepted and _has_claims(con, org, page.url, text) else "no_claims"
+    return done(True, outcome, f"принято {len(accepted)}, записано {written}, отвергнуто {rejected}", truncated)
 
 
 def run(con: sqlite3.Connection, http, llm, settings, pages: list[OwnerPage], *, resolve_ru=None) -> dict[str, int]:

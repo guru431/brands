@@ -200,3 +200,16 @@ CREATE TABLE IF NOT EXISTS girbo_check (
     failures INTEGER NOT NULL DEFAULT 0,
     error TEXT
 );
+-- Итог последнего чтения страницы из config/owner-pages.toml (шаг gaps) — для очереди ручного пополнения
+-- (owner-pages-queue). detail — адрес и причина ошибки или числа утверждений, у LLM — только тип исключения; текста
+-- страницы и ответа модели здесь нет. truncated — LLM видела только начало текста.
+CREATE TABLE IF NOT EXISTS owner_page_check (
+    org_id TEXT NOT NULL REFERENCES org(id),
+    url TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN
+        ('claims', 'no_claims', 'blocked', 'error', 'unmentioned', 'llm_error', 'text_from')),
+    detail TEXT,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org_id, url)
+);
