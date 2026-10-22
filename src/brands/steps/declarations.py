@@ -188,8 +188,10 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
         # ИНН любой декларации бренда — и под другим названием: прежнее юрлицо, которое декларирует бренд, не опровергнуто
         by_inn = {inn: _freshest(c for c in mine if c.inn == inn) for inn in {c.inn for c in mine if c.inn}}
         old = previous.get((brand_id, norm))
-        if old and old[0] in makers.OWN_ORG and old[5] and (brand_id, old[5]) in claimed:
-            prior, kept = old[5], (*old[:5], None)  # без противоречия звено реестра остаётся, как было
+        # звено реестра с декларацией самой пары без противоречия остаётся, как было; new_section держится на соседях
+        # и пересчитывается каждый раз — соседа сняли (противоречие, label_errors), уходит и оно
+        if old and old[0] in makers.OWN_ORG and old[0] != "new_section" and old[5] and (brand_id, old[5]) in claimed:
+            prior, kept = old[5], (*old[:5], None)
         else:
             prior = resolved.get(norm)
             prior, kept = (prior, outcome("none")) if prior and (brand_id, prior) in claimed else (None, None)
