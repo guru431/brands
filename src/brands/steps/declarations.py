@@ -165,6 +165,7 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
     previous = {(r[0], r[1]): tuple(r[2:]) for r in con.execute(
         "SELECT brand_id, name_norm, outcome, inn, foreign_name, decl_no, source_id, org_id FROM maker_check")}
     sources = dict(dcon.execute("SELECT name, source_id FROM decl_archive").fetchall())
+    banned = store.label_error_brands(con, settings.label_errors)
     cands = _candidates(dcon, {key for key, _ in pairs.values() if len(key) >= MIN_KEY})
 
     def outcome(name: str, inn: str | None = None, decl: Candidate | None = None, *, foreign: str | None = None,
@@ -174,6 +175,9 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
     results: dict[tuple[str, str], tuple] = {}  # пара → (исход, inn, foreign_name, decl_no, source_id, прежнее юрлицо)
     open_pairs = []  # новые пары без строгих ИНН: new_section решается, когда известны исходы остальных пар названия
     for (brand_id, norm), (key, sections) in pairs.items():
+        if (norm, brand_id) in banned:  # ошибка карточки ([magnit] label_errors): ни звена, ни исхода для соседей пары
+            results[(brand_id, norm)] = outcome("none")
+            continue
         # только декларации той же товарной области, что товары пары на полке (или без кодов)
         mine = [c for c in cands.get(key, []) if c.fits(sections)] if len(key) >= MIN_KEY else []
         kinds = [(c, org_match(norm, c.name)) for c in mine]
