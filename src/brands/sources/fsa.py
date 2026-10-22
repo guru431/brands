@@ -39,25 +39,28 @@ _FROM_OLD = {"Номер ДС": "reg_number", "Дата рег": "date_beginning
 _OLD_PRODUCT = ("product_name", "asproduct_info")
 PUBLISHER = "fsa.gov.ru"
 TEXT_LIMIT = 400  # знаков полного наименования: дальше марку бренда проба не искала
-_ARCHIVE_RE = re.compile(r"data-\d{8}-structure-\d{8}\.7z")
+_ARCHIVE_RE = re.compile(r"data-(\d{8})-structure-(\d{8})\.7z")
 _PERIOD_RE = re.compile(r"(\d{8})[-_](\d{8})\.csv$", re.IGNORECASE)
 _BATCH = 10000
 
 # Зеркало — отдельная база рядом с основной: выдержка из выпусков без физлиц, пересобирается из них же. Названия юрлиц —
 # в decl_org: в 5,1 млн деклараций с юрлицами они почти сплошь повторы (замер 2026-10-21: зеркало ≈ 1,4 ГБ). У
 # зарубежного юрлица inn = '' — с NULL уникальность (inn, name) не работала бы. decl_file — какой файл дал строки
-# периода: один месяц лежит в нескольких выпусках, грузится самый новый.
+# периода: один месяц лежит в нескольких выпусках, грузится самый новый; выпуск строки — по её периоду отсюда. Номеров
+# источников основной базы в зеркале нет: его переносят между базами (репетиция на копии), источник выпуска ищется по
+# имени. Индекса по периоду нет (161 МБ): он нужен только при замене уже загруженного периода — это проход по таблице.
 MIRROR_SCHEMA = """
-CREATE TABLE IF NOT EXISTS decl_archive (name TEXT PRIMARY KEY, source_id INTEGER NOT NULL, loaded_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS decl_archive (name TEXT PRIMARY KEY, loaded_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS decl_file (period TEXT PRIMARY KEY, archive TEXT NOT NULL, member TEXT NOT NULL,
                                       modified TEXT NOT NULL, rows INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS decl_org (id INTEGER PRIMARY KEY, inn TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
                                      UNIQUE (inn, name));
-CREATE TABLE IF NOT EXISTS decl (period TEXT NOT NULL, archive TEXT NOT NULL, number TEXT NOT NULL, reg_date TEXT,
-                                 text TEXT NOT NULL, maker_id INTEGER REFERENCES decl_org(id),
-                                 applicant_id INTEGER REFERENCES decl_org(id), codes TEXT);
-CREATE INDEX IF NOT EXISTS decl_period ON decl(period);
+CREATE TABLE IF NOT EXISTS decl (period TEXT NOT NULL, number TEXT NOT NULL, reg_date TEXT, text TEXT NOT NULL,
+                                 maker_id INTEGER REFERENCES decl_org(id), applicant_id INTEGER REFERENCES decl_org(id),
+                                 codes TEXT);
 """
+# Зеркало до 2026-10-22: имя выпуска в каждой строке decl (≈ 0,2 ГБ), номер источника в decl_archive, индекс по периоду.
+_LEGACY = (("decl", "archive"), ("decl_archive", "source_id"))
 
 
 class FormatError(ValueError):
@@ -87,7 +90,16 @@ class Decl:
 
 
 def archive_names(passport_html: str) -> list[str]:
-    return sorted(set(_ARCHIVE_RE.findall(passport_html)))
+    return sorted({m.group(0) for m in _ARCHIVE_RE.finditer(passport_html)})
+
+
+def superseded(name: str, loaded: set[str]) -> bool:
+    """Данные выпуска уже загружены из другого: дата данных та же, структура не старше. Сервер обрывает
+    data-20221231-structure-20250604.7z на ~1 ГБ, а те же месяцы лежат в …-structure-20250701 — без этой проверки
+    обрыв повторялся бы каждый месяц."""
+    data, structure = _ARCHIVE_RE.fullmatch(name).groups()
+    return any((m := _ARCHIVE_RE.fullmatch(other)) and m.group(1) == data and m.group(2) >= structure
+               for other in loaded - {name})
 
 
 def archive_date(name: str) -> str:
@@ -245,6 +257,13 @@ def connect(path: Path) -> sqlite3.Connection:
     dcon.execute("PRAGMA journal_mode = WAL")
     dcon.execute("PRAGMA synchronous = NORMAL")  # зеркало пересобирается из выпусков: потерю последней записи переживёт
     dcon.executescript(MIRROR_SCHEMA)
+    legacy = [(t, c) for t, c in _LEGACY if c in {r[1] for r in dcon.execute(f"PRAGMA table_info({t})")}]
+    if legacy:  # один раз: столбцы прочь, место — VACUUM (на боевом зеркале минуты, временно ещё столько же диска)
+        dcon.execute("DROP INDEX IF EXISTS decl_period")
+        for table, column in legacy:
+            dcon.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        dcon.execute("VACUUM")
+        dcon.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     return dcon
 
 
@@ -252,10 +271,9 @@ def loaded_archives(dcon: sqlite3.Connection) -> set[str]:
     return {r[0] for r in dcon.execute("SELECT name FROM decl_archive")}
 
 
-def add_archive(dcon: sqlite3.Connection, name: str, source_id: int) -> None:
+def add_archive(dcon: sqlite3.Connection, name: str) -> None:
     with tx(dcon):
-        dcon.execute("INSERT OR REPLACE INTO decl_archive(name, source_id, loaded_at) VALUES (?, ?, ?)",
-                     (name, source_id, clock.now_iso()))
+        dcon.execute("INSERT OR REPLACE INTO decl_archive(name, loaded_at) VALUES (?, ?)", (name, clock.now_iso()))
 
 
 def load_member(dcon: sqlite3.Connection, archive: str, member: Member, rows: Iterable[Decl]) -> int:
@@ -276,12 +294,13 @@ def load_member(dcon: sqlite3.Connection, archive: str, member: Member, rows: It
         return orgs[key]
 
     count, batch = 0, []
-    insert = ("INSERT INTO decl(period, archive, number, reg_date, text, maker_id, applicant_id, codes) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    insert = ("INSERT INTO decl(period, number, reg_date, text, maker_id, applicant_id, codes) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?)")
     with tx(dcon):
-        dcon.execute("DELETE FROM decl WHERE period = ?", (member.period,))
+        if have is not None:  # строки периода и его decl_file пишутся одной транзакцией: нет файла — нет и строк
+            dcon.execute("DELETE FROM decl WHERE period = ?", (member.period,))
         for d in rows:
-            batch.append((member.period, archive, d.number, d.reg_date, d.text, org_id(d.maker_inn, d.maker_name),
+            batch.append((member.period, d.number, d.reg_date, d.text, org_id(d.maker_inn, d.maker_name),
                           org_id(d.applicant_inn, d.applicant_name), d.codes))
             if len(batch) >= _BATCH:
                 dcon.executemany(insert, batch)

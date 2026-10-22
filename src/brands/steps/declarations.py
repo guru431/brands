@@ -2,6 +2,7 @@
 производитель с этикетки» с юрлицами деклараций бренда (спецификация 2026-10-21-brands-declarations)."""
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import subprocess
 from collections import defaultdict
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from brands import clock, makers, store
 from brands.db import tx
 from brands.http import FetchError
-from brands.norm import ascii_key, ascii_words, org_match
+from brands.norm import ascii_key, ascii_words, inn_ok, org_match
 from brands.sources import fsa
 
 OUTCOMES = ("confirmed", "replaced", "removed", "new", "new_section", "foreign", "none")
@@ -66,8 +67,9 @@ class Candidate:
 
 
 def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) -> dict:
-    """Выпуски, которых ещё нет в зеркале. Оборванный или нечитаемый выпуск пропускается до следующего запуска;
-    архив удаляется сразу после чтения — в нём ФИО предпринимателей. Сменившийся формат (fsa.FormatError) роняет шаг."""
+    """Выпуски, которых ещё нет в зеркале (кроме тех, чьи данные уже загружены из другого, — fsa.superseded).
+    Оборванный или нечитаемый выпуск пропускается до следующего запуска и считается в errors; архив удаляется сразу
+    после чтения — в нём ФИО предпринимателей. Сменившийся формат (fsa.FormatError) роняет шаг."""
     fsa.require_7z()
     for left in (settings.cache_dir / "fsa").glob("*"):  # прошлый запуск убит до finally: архивы с ФИО не лежат
         if left.is_file():
@@ -75,10 +77,14 @@ def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) ->
     passport = http.get(fsa.PASSPORT_URL)
     if passport.status != 200:
         raise FetchError(f"паспорт набора деклараций: HTTP {passport.status}")
-    counts = {"archives_new": 0, "archives_failed": 0, "periods_loaded": 0, "rows": 0}
+    counts = {"archives_new": 0, "archives_superseded": 0, "errors": 0, "periods_loaded": 0, "rows": 0}
     loaded = fsa.loaded_archives(dcon)
-    for name in fsa.archive_names(passport.text()):
+    # новые первыми: тогда и в пустом зеркале выпуск с той же датой данных и более старой структурой уже не нужен
+    for name in reversed(fsa.archive_names(passport.text())):
         if name in loaded:
+            continue
+        if fsa.superseded(name, loaded):
+            counts["archives_superseded"] += 1
             continue
         path = settings.cache_dir / "fsa" / name
         try:
@@ -93,26 +99,40 @@ def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) ->
                 counts["periods_loaded"] += bool(written)
                 counts["rows"] += written
         except (FetchError, subprocess.CalledProcessError, RuntimeError):
-            counts["archives_failed"] += 1
+            counts["errors"] += 1
             continue
         finally:
             path.unlink(missing_ok=True)
-        with tx(con):
-            source_id = store.add_source(con, url=fsa.PASSPORT_URL, kind="registry", publisher=fsa.PUBLISHER,
-                                         content=name.encode(), published_at=fsa.archive_date(name))
-        fsa.add_archive(dcon, name, source_id)
+        _sources(con, {name})
+        fsa.add_archive(dcon, name)
+        loaded.add(name)
         counts["archives_new"] += 1
     return counts
 
 
+def _sources(con: sqlite3.Connection, names: set[str]) -> dict[str, int]:
+    """Выпуск → источник основной базы, найденный по самому выпуску (адрес набора и sha256 имени); источника нет —
+    заводится. retrieved_at найденного не сдвигается: по нему resolve и перепроверка судят о свежести источника."""
+    by_sha = {hashlib.sha256(name.encode()).hexdigest(): name for name in names}
+    found = {by_sha[sha]: sid for sid, sha in con.execute(
+        "SELECT id, content_sha256 FROM source WHERE url = ?", (fsa.PASSPORT_URL,)) if sha in by_sha}
+    with tx(con):
+        for name in sorted(names - found.keys()):
+            found[name] = store.add_source(con, url=fsa.PASSPORT_URL, kind="registry", publisher=fsa.PUBLISHER,
+                                           content=name.encode(), published_at=fsa.archive_date(name))
+    return found
+
+
 def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Candidate]]:
     """Один проход по зеркалу: ключ бренда → юрлица деклараций, где ключ совпал со склейкой 1–MAX_WORDS подряд
-    идущих слов текста. Склейка обрывается, как только она уже не начало ни одного ключа."""
+    идущих слов текста. Склейка обрывается, как только она уже не начало ни одного ключа. Номер с неверной
+    контрольной цифрой — не ИНН (опечатка реестра или зарубежный налоговый номер): юрлицо считается зарубежным."""
     prefixes = {k[:i] for k in keys for i in range(1, len(k) + 1)}
+    archive_of = dict(dcon.execute("SELECT period, archive FROM decl_file").fetchall())
     # (ключ, decl_org.id, товарная область) → самая свежая декларация
     best: dict[tuple[str, int, frozenset[str] | None], tuple[str, str, str]] = {}
-    for text, maker_id, applicant_id, reg_date, number, archive, codes in dcon.execute(
-            "SELECT text, maker_id, applicant_id, reg_date, number, archive, codes FROM decl"):
+    for text, maker_id, applicant_id, reg_date, number, period, codes in dcon.execute(
+            "SELECT text, maker_id, applicant_id, reg_date, number, period, codes FROM decl"):
         words = ascii_words(text)
         found = set()
         for i in range(len(words)):
@@ -125,7 +145,7 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
                     found.add(joined)
         if not found:
             continue
-        decl, area = (reg_date or "", number, archive), sections_of(codes)
+        decl, area = (reg_date or "", number, archive_of[period]), sections_of(codes)
         for key in found:
             for org in (maker_id, applicant_id):
                 if org is not None and decl[:2] > best.get((key, org, area), ("", ""))[:2]:
@@ -135,7 +155,7 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
     for start in range(0, len(ids), _CHUNK):
         chunk = ids[start:start + _CHUNK]
         marks = ", ".join("?" * len(chunk))
-        orgs.update((r[0], (r[1], r[2])) for r in dcon.execute(
+        orgs.update((r[0], (r[1] if inn_ok(r[1]) else "", r[2])) for r in dcon.execute(
             f"SELECT id, inn, name FROM decl_org WHERE id IN ({marks})", chunk))
     out: dict[str, list[Candidate]] = defaultdict(list)
     for (key, org, area), (reg_date, number, archive) in best.items():
@@ -147,11 +167,12 @@ def _freshest(cands) -> Candidate | None:
     return max(cands, key=lambda c: (c.reg_date, c.number), default=None)
 
 
-def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
+def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, complete: bool = True) -> dict:
     """Сверка всех пар «бренд + производитель с этикетки» (строки полки с непустым производителем) со всеми
     декларациями зеркала — исход пары в maker_check (спецификация, разделы 4–5). Прежняя пара — название разрешено
     в manufacturer_name, и утверждение «бренд → производитель → это юрлицо» уже есть: строгое противоречие её
-    исправляет, а без него она остаётся. Новая пара получает юрлицо, только если реестр называет его строго и одно."""
+    исправляет, а без него она остаётся. Новая пара получает юрлицо, только если реестр называет его строго и одно.
+    complete=False — в этом запуске не загрузился выпуск: прежний ИНН мог остаться в нём, противоречие не выносится."""
     pairs = {}  # пара → (ключ бренда, разделы её строк полки)
     for brand_id, norm, brand_name, categories in con.execute(
             "SELECT s.brand_id, s.manufacturer_norm, b.name, GROUP_CONCAT(DISTINCT s.category_id) FROM shelf_item s "
@@ -164,7 +185,7 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
     # прошлая сверка: звено, которое поставил сам реестр (юрлицо заведено, утверждение стоит), — тоже прежнее
     previous = {(r[0], r[1]): tuple(r[2:]) for r in con.execute(
         "SELECT brand_id, name_norm, outcome, inn, foreign_name, decl_no, source_id, org_id FROM maker_check")}
-    sources = dict(dcon.execute("SELECT name, source_id FROM decl_archive").fetchall())
+    sources = _sources(con, fsa.loaded_archives(dcon))
     banned = store.label_error_brands(con, settings.label_errors)
     cands = _candidates(dcon, {key for key, _ in pairs.values() if len(key) >= MIN_KEY})
 
@@ -201,6 +222,8 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings) -> dict:
                 results[(brand_id, norm)] = kept
             elif inn in by_inn:
                 results[(brand_id, norm)] = outcome("confirmed", inn, by_inn[inn], prior=prior)
+            elif not complete:
+                results[(brand_id, norm)] = kept
             elif len(rivals) == 1:
                 (new,) = rivals
                 results[(brand_id, norm)] = outcome("replaced", new, by_inn[new])
@@ -252,6 +275,7 @@ def run(con: sqlite3.Connection, http, settings) -> dict:
     """Новые выпуски в зеркало, затем сверка всех пар по всему зеркалу."""
     dcon = fsa.connect(settings.declarations_path)
     try:
-        return {**update(con, dcon, http, settings), **check(con, dcon, settings)}
+        counts = update(con, dcon, http, settings)
+        return {**counts, **check(con, dcon, settings, complete=not counts["errors"])}
     finally:
         dcon.close()

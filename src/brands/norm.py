@@ -1,4 +1,4 @@
-"""Нормализация названий: ключи сравнения брендов и юрлиц, slug."""
+"""Нормализация названий: ключи сравнения брендов и юрлиц, slug; проверка ИНН."""
 from __future__ import annotations
 
 import re
@@ -24,6 +24,16 @@ _TRANSLIT = {
 # («СНЕ-106.839.680», «НЕ 333642»), GLEIF кипрские — греческими («ΗΕ243380»).
 _LOOKALIKES = str.maketrans("АВЕКМНОРСТХУавекмнорстху" "ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ",
                             "ABEKMHOPCTXYabekmhopctxy" "ABEZHIKMNOPTYX")
+
+
+_INN_WEIGHTS = (2, 4, 10, 3, 5, 9, 4, 6, 8)
+
+
+def inn_ok(inn: str | None) -> bool:
+    """ИНН юрлица: 10 цифр с верной контрольной цифрой."""
+    inn = inn or ""
+    return (len(inn) == 10 and inn.isdigit()
+            and sum(w * int(d) for w, d in zip(_INN_WEIGHTS, inn)) % 11 % 10 == int(inn[9]))
 
 
 def latin_lookalikes(text: str) -> str:

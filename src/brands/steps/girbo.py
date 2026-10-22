@@ -10,7 +10,7 @@ from brands import clock, ocr, resolve, store
 from brands.db import tx
 from brands.evidence import names_in_full, normalize_text, quote_ref, verify_quote
 from brands.llm import MAX_TEXT, Holder, LlmBadOutput, LlmError, extract_shareholders
-from brands.norm import match_key, norm_name, org_query, searchable_name
+from brands.norm import inn_ok, match_key, norm_name, org_query, searchable_name
 from brands.persons import foreign_holder_is_org
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER, GirboError, Report, usable
@@ -38,7 +38,6 @@ MAX_FAILURES = 3  # сбоев чтения подряд, после котор�
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _TEN_DIGITS = re.compile(r"(?<!\d)\d{10}(?!\d)")
-_INN_WEIGHTS = (2, 4, 10, 3, 5, 9, 4, 6, 8)
 TARGET_END = "end:ao_not_disclosed"
 COUNTS = ("orgs", "documents", "ocr_pages", "truncated", "claims", "rejected", "unresolved", "ultimate_only",
           "not_found", "no_notes", "stale", "too_long", "no_mentions", "no_holders", "bad_output", "unchanged",
@@ -130,7 +129,7 @@ def quoted_inn(holder: Holder) -> str | None:
     inn = holder.object_inn
     if not inn or set(_TEN_DIGITS.findall(holder.quote)) != {inn}:
         return None
-    return inn if sum(w * int(d) for w, d in zip(_INN_WEIGHTS, inn)) % 11 % 10 == int(inn[9]) else None
+    return inn if inn_ok(inn) else None
 
 
 def quoted_share(holder: Holder) -> float | None:

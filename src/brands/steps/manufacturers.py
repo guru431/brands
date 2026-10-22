@@ -113,16 +113,27 @@ def _waiting(rows, retry: str) -> list[str]:
 
 
 def run(con: sqlite3.Connection, egrul, settings, gleif=None) -> dict[str, int]:
-    """Юрлица пар по сверке с реестром деклараций (maker_check, шаг declarations): российское — по выписке ЕГРЮЛ
-    найденного ИНН (ликвидированное не принимается), зарубежное — единственная действующая запись GLEIF с названием из
+    """Юрлица пар по сверке с реестром деклараций (maker_check, шаг declarations): российское — уже заведённое и
+    действующее, иначе по выписке ЕГРЮЛ найденного ИНН (ликвидированное не принимается; замены, replaced, — первыми),
+    зарубежное — единственная действующая запись GLEIF с названием из
     декларации; gleif=None — без зарубежных. Затем звенья брендов (link_brands). Поиска ЕГРЮЛ по названию и LLM здесь
     нет: новое звено — только когда этикетка и реестр называют одно юрлицо (решение владельца 2026-10-21)."""
-    counts = {"cards": 0, "rejected": 0, "foreign": 0, "claims": 0, "registry_claims": 0, "errors": 0, "stopped": 0}
+    counts = {"cards": 0, "known": 0, "rejected": 0, "foreign": 0, "claims": 0, "registry_claims": 0, "errors": 0,
+              "stopped": 0}
     retry = clock.days_ago_iso(RETRY_DAYS)
     marks = ", ".join("?" * len(_CARD_OUTCOMES))
-    rows = con.execute(f"SELECT inn, rejected, rejected_at FROM maker_check WHERE outcome IN ({marks}) "
+    rows = con.execute(f"SELECT inn, rejected, rejected_at, outcome FROM maker_check WHERE outcome IN ({marks}) "
                        f"AND inn IS NOT NULL AND org_id IS NULL", _CARD_OUTCOMES).fetchall()
-    for inn in _waiting(rows, retry):
+    # у replaced прежнее звено уже снято (makers.label_orgs) — до выписки нового ИНН у бренда нет производителя
+    first = {r[0] for r in rows if r[3] == "replaced"}
+    for inn in sorted(_waiting(rows, retry), key=lambda inn: inn not in first):
+        known = con.execute("SELECT id FROM org WHERE id = ? AND status = 'active'", (store.ru_org_id(inn),)).fetchone()
+        if known:  # юрлицо уже заведено по выписке (шаг owners, другая пара) — выписка не нужна
+            with tx(con):
+                con.execute("UPDATE maker_check SET org_id = ?, rejected = NULL, rejected_at = NULL "
+                            "WHERE inn = ? AND org_id IS NULL", (known[0], inn))
+            counts["known"] += 1
+            continue
         if egrul.used >= egrul.limit * LIMIT_SHARE:
             counts["stopped"] = 1
             break
