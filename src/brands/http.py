@@ -5,13 +5,14 @@ import datetime as dt
 import functools
 import hashlib
 import json
+import re
 import ssl
+import string
 import time
-import urllib.robotparser
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import certifi
 import httpx
@@ -43,6 +44,55 @@ class FetchError(RuntimeError):
 
 class RobotsDenied(FetchError):
     """robots.txt сайта запрещает адрес или сам недоступен — в этом запуске адрес не запрашивается."""
+
+
+_ASCII = "".join(chr(i) for i in range(33, 127))
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _octets(path: str) -> str:
+    """Путь для сравнения по RFC 9309, 2.2.2: не-ASCII — в %XX (UTF-8), %XX незарезервированного символа — сам символ."""
+    def unescape(m: re.Match) -> str:
+        char = chr(int(m.group(1), 16))
+        return char if char in _UNRESERVED else f"%{m.group(1).upper()}"
+    return _ESCAPE.sub(unescape, quote(path, safe=_ASCII))
+
+
+class Robots:
+    """robots.txt по RFC 9309 (urllib.robotparser не понимает `*` и `$` и берёт первое совпавшее правило). Действуют
+    группы с именем робота — несколько групп сливаются, — а без них группы `*`. Из правил, совпавших с началом пути и
+    запроса адреса, действует самое длинное, при равной длине — Allow; `*` — любые символы, `$` в конце — конец адреса."""
+
+    def __init__(self, text: str, agent: str):
+        groups: list[tuple[set[str], list[tuple[int, bool, re.Pattern]]]] = []
+        rules_seen = True  # строка user-agent после правил (или первая в файле) открывает новую группу
+        for line in text.lstrip("\ufeff").splitlines():
+            key, sep, value = line.split("#", 1)[0].partition(":")
+            key, value = key.strip().lower(), value.strip()
+            if not sep:
+                continue
+            if key == "user-agent":
+                if rules_seen:
+                    groups.append((set(), []))
+                    rules_seen = False
+                token = re.match(r"\*|[A-Za-z_-]+", value)
+                groups[-1][0].add(token.group(0).lower() if token else "")
+            elif key in ("allow", "disallow") and groups:
+                rules_seen = True
+                if value:  # пустой Disallow ничего не запрещает
+                    pattern = _octets(value)
+                    body, end = (pattern[:-1], r"\Z") if pattern.endswith("$") else (pattern, "")
+                    regex = re.compile(".*".join(map(re.escape, body.split("*"))) + end, re.DOTALL)
+                    groups[-1][1].append((len(pattern), key == "allow", regex))
+        mine = [rules for agents, rules in groups if agent.lower() in agents]
+        self.rules = [r for rules in mine or [rules for agents, rules in groups if "*" in agents] for r in rules]
+
+    def allowed(self, url: str) -> bool:
+        parts = urlsplit(url)
+        path = _octets(parts.path or "/") + (f"?{_octets(parts.query)}" if parts.query else "")
+        best = max(((length, allow) for length, allow, regex in self.rules if regex.match(path)), default=None)
+        return best is None or best[1]
 
 
 def extra_ca(cache_dir: Path, fetch: Callable[[str], bytes] | None = None) -> bytes:
@@ -114,7 +164,7 @@ class Http:
         self._monotonic = monotonic
         self._last: dict[str, float] = {}
         # хост → правила; None — запретов нет (robots.txt не найден); строка — robots.txt недоступен, причина
-        self._robots: dict[str, urllib.robotparser.RobotFileParser | str | None] = {}
+        self._robots: dict[str, Robots | str | None] = {}
         # С подменённым транспортом (тесты) TLS не участвует — сертификат не качаем.
         verify = ssl_context(cache_dir) if transport is None else True
         self._client = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
@@ -235,13 +285,12 @@ class Http:
                 if 500 <= resp.status_code < 600:  # 5xx без повторов (501, 505…) — так же недоступен
                     parser = f"{parts.scheme}://{parts.netloc}/robots.txt: HTTP {resp.status_code}"
                 elif resp.status_code == 200:
-                    parser = urllib.robotparser.RobotFileParser()
-                    parser.parse(resp.text.splitlines())
+                    parser = Robots(resp.text, ROBOTS_AGENT)
             self._robots[host] = parser
         parser = self._robots[host]
         if isinstance(parser, str):
             raise RobotsDenied(f"robots.txt недоступен, {url} не запрашивается ({parser})")
-        return True if parser is None else parser.can_fetch(ROBOTS_AGENT, url)
+        return True if parser is None else parser.allowed(url)
 
     def _cache_paths(self, url: str) -> tuple[Path, Path]:
         key = hashlib.sha256(url.encode("utf-8")).hexdigest()
