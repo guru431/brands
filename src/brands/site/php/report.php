@@ -78,7 +78,7 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         }
     }
     $salt = kv_salt($reports);
-    if (strlen($salt) !== 64) {
+    if ($salt === '') {
         return [503, 'Приём сообщений временно недоступен.'];
     }
     $day = gmdate('Ymd', $now);
