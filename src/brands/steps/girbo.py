@@ -41,7 +41,7 @@ _TEN_DIGITS = re.compile(r"(?<!\d)\d{10}(?!\d)")
 TARGET_END = "end:ao_not_disclosed"
 COUNTS = ("orgs", "documents", "ocr_pages", "truncated", "claims", "rejected", "unresolved", "ultimate_only",
           "not_found", "no_notes", "stale", "too_long", "no_mentions", "no_holders", "bad_output", "unchanged",
-          "errors", "failed", "stopped")
+          "errors", "unreadable", "failed", "stopped")
 
 
 def fragments(text: str) -> str:
@@ -243,15 +243,17 @@ def _mark(con: sqlite3.Connection, org_id: str, report: Report | None, outcome: 
 def _failed(con: sqlite3.Connection, org: sqlite3.Row, exc: Exception, counts: dict[str, int]) -> None:
     """Сбой чтения: какое юрлицо и почему — в журнал и в girbo_check. Текст ошибки пишется только у источника и
     распознавания: в сообщении шлюза LLM бывает ответ модели, а в нём — имена людей. До MAX_FAILURES сбоев подряд
-    юрлицо не отмечается и попадёт в следующий запуск (errors); дальше оно откладывается на recheck_days с итогом
-    failed — иначе один нечитаемый документ скачивался бы и распознавался каждую неделю и держал алерт о
-    недоступном источнике."""
+    юрлицо не отмечается и попадёт в следующий запуск; дальше оно откладывается на recheck_days с итогом failed —
+    иначе один нечитаемый документ скачивался бы и распознавался каждую неделю. Сбой источника, ЕГРЮЛ или шлюза
+    считается в errors: по ним цикл заводит проблему «источник неделю отдаёт ошибки». Документ, который не читается
+    (OcrError: PDF битый или обрезан в самом ГИР БО, страница не распозналась), — в unreadable: источник при этом
+    доступен, а один такой PDF до отказа держал эту проблему (2026-10-25)."""
     name = type(exc).__name__
     detail = f"{name}: {exc}"[:200] if isinstance(exc, (GirboError, ocr.OcrError)) else name
     print(f"girbo: {org['id']}: {detail}", file=sys.stderr)
     failures = (org["girbo_failures"] or 0) + 1
     gave_up = failures >= MAX_FAILURES
-    counts["failed" if gave_up else "errors"] += 1
+    counts["failed" if gave_up else "unreadable" if isinstance(exc, ocr.OcrError) else "errors"] += 1
     with tx(con):
         con.execute(
             "INSERT INTO girbo_check(org_id, checked_at, outcome, failures, error) VALUES (?, ?, ?, ?, ?) "
