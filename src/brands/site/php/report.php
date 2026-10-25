@@ -20,14 +20,21 @@ function kv_count(string $file): int
     return is_file($file) ? (int)file_get_contents($file) : 0;
 }
 
+// Соль создаётся один раз: под временным именем, потом link — он не перезаписывает, и файл появляется уже с
+// содержимым. Одновременные первые запросы не пишут две соли (счётчик адреса не раздваивается) и не читают пустую
+// (тогда в имени счётчика был бы хеш адреса без соли — по нему адрес восстанавливается перебором).
 function kv_salt(string $reports): string
 {
     $file = $reports . '/.salt';
     if (!is_file($file)) {
-        file_put_contents($file, bin2hex(random_bytes(32)), LOCK_EX);
-        @chmod($file, 0640);
+        $tmp = $reports . '/.salt-' . bin2hex(random_bytes(8));
+        if (file_put_contents($tmp, bin2hex(random_bytes(32))) !== false) {
+            @chmod($tmp, 0640);
+            @link($tmp, $file);  // не вышло — соль уже создал соседний запрос
+            @unlink($tmp);
+        }
     }
-    return trim((string)file_get_contents($file));
+    return trim((string)@file_get_contents($file));
 }
 
 /** @return array{0:int,1:string} код ответа и текст (или адрес перехода при 303) */
@@ -70,8 +77,12 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
             @unlink($old);
         }
     }
+    $salt = kv_salt($reports);
+    if (strlen($salt) !== 64) {
+        return [503, 'Приём сообщений временно недоступен.'];
+    }
     $day = gmdate('Ymd', $now);
-    $ipFile = $rate . '/' . $day . '-' . hash('sha256', kv_salt($reports) . ($server['REMOTE_ADDR'] ?? ''));
+    $ipFile = $rate . '/' . $day . '-' . hash('sha256', $salt . ($server['REMOTE_ADDR'] ?? ''));
     // Проверка лимитов, запись жалобы и увеличение счётчиков — под одной блокировкой суточного счётчика (общей для
     // всех запросов): одновременные запросы не проходят сверх лимита. Засчитывается после записи — отказ записи
     // (503) лимит человека не тратит. Счётчик адреса пишется только под этой же блокировкой.
