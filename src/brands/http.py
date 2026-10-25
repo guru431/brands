@@ -305,12 +305,17 @@ class Http:
         age = clock.now() - dt.datetime.fromisoformat(meta["fetched_at"])
         if age > dt.timedelta(days=max_age_days):
             return None
-        return Fetched(url, meta["status"], body_path.read_bytes(), meta["content_type"], meta["fetched_at"], True)
+        body = body_path.read_bytes()
+        # тело и мета — два файла: сбой между их записью оставил бы новое тело под старой датой (записи до этой
+        # проверки — без sha256)
+        if "sha256" in meta and hashlib.sha256(body).hexdigest() != meta["sha256"]:
+            return None
+        return Fetched(url, meta["status"], body, meta["content_type"], meta["fetched_at"], True)
 
     def _cache_write(self, fetched: Fetched) -> None:
         meta_path, body_path = self._cache_paths(fetched.url)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(body_path, fetched.content)
         write_atomic(meta_path, json.dumps({"url": fetched.url, "status": fetched.status,
-                                            "content_type": fetched.content_type,
-                                            "fetched_at": fetched.fetched_at}).encode("utf-8"))
+                                            "content_type": fetched.content_type, "fetched_at": fetched.fetched_at,
+                                            "sha256": hashlib.sha256(fetched.content).hexdigest()}).encode("utf-8"))

@@ -79,6 +79,8 @@ class Ctx:
 
 
 def load_env_file(path: Path) -> None:
+    """KEY=value из .env рабочей машины (на debian окружение даёт EnvironmentFile юнита): префикс export допустим,
+    значение в кавычках берётся как есть, без кавычек — до « #» (комментарий в строке), как у python-dotenv."""
     if not path.is_file():
         return
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -86,7 +88,10 @@ def load_env_file(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        key, value = key.strip().removeprefix("export ").strip(), value.strip()
+        end = value.find(value[:1], 1) if value[:1] in ("'", '"') else -1
+        value = value[1:end] if end > 0 else value.split(" #", 1)[0].rstrip()
+        os.environ.setdefault(key, value)
 
 
 def build_parser() -> argparse.ArgumentParser:
