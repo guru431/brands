@@ -187,8 +187,10 @@ def cmd_scrub_cache(ctx: Ctx, args) -> int:
     """Карточки, закешированные до фильтра magnit.product_only, хранят отзывы с именами авторов: тело переписывается
     тем же фильтром (повторный запуск ничего не меняет). Затем find_leaks по всем телам кеша; найдено — код 1, в
     вывод идут адреса, но не сами числа."""
+    import hashlib
     import json
 
+    from brands.fsutil import write_atomic
     from brands.persons import find_leaks
     from brands.sources import magnit
 
@@ -200,16 +202,18 @@ def cmd_scrub_cache(ctx: Ctx, args) -> int:
         if not body_path.is_file():
             continue
         counts["files"] += 1
-        url = json.loads(meta_path.read_text(encoding="utf-8"))["url"]
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        url = meta["url"]
         body = body_path.read_bytes()
         size["before"] += len(body)
         if url.startswith(magnit.BASE + "/product/"):
             counts["cards"] += 1
             clean = magnit.product_only(body)
             if clean != body:
-                tmp = body_path.with_name(body_path.name + ".part")
-                tmp.write_bytes(clean)
-                tmp.replace(body_path)
+                write_atomic(body_path, clean)
+                if "sha256" in meta:  # иначе Http сочтёт тело чужим описанию и запросит карточку заново
+                    write_atomic(meta_path, json.dumps({**meta, "sha256": hashlib.sha256(clean).hexdigest()})
+                                 .encode("utf-8"))
                 counts["rewritten"] += 1
                 body = clean
         size["after"] += len(body)
