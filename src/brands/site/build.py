@@ -42,6 +42,7 @@ def _templates() -> Environment:
     env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, trim_blocks=True,
                       lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
     env.globals["heat_legend"] = heat_legend()  # шкала матрицы — из порогов text.HEAT, а не из текста шаблона
+    env.globals["plural"] = plural
     return env
 
 

@@ -89,6 +89,13 @@ def run(con: sqlite3.Connection, gleif, settings, *, max_age_days: int = 7, max_
         except FetchError:
             counts["errors"] += 1
             continue
+        except (store.StoreError, KeyError, TypeError, AttributeError):
+            # испорченный ответ GLEIF по одному юрлицу (поле не той формы, запись без LEI): отложить до следующей
+            # перепроверки, очередь не держать — как в owners.run
+            with tx(con):
+                con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org_id))
+            counts["errors"] += 1
+            continue
         counts["checked"] += 1
         queue += [o for o in discovered if o not in seen]
     return counts

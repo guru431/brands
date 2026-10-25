@@ -238,6 +238,19 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
     return done(True, outcome, f"принято {len(accepted)}, записано {written}, отвергнуто {rejected}", truncated)
 
 
+def _read_safely(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) -> bool:
+    """_read_page, но сбой данных или кода на одной странице (StoreError, ошибка sqlite) — ошибка её чтения, а не
+    падение шага: остальные страницы и юрлица очереди читаются, как в recheck.check_edge. Капча ЕГРЮЛ идёт выше."""
+    try:
+        return _read_page(con, org, page, http, llm, names, counts, resolve_ru)
+    except EgrulLimit:
+        raise
+    except Exception as exc:  # в тексте ошибки могут быть слова страницы — в итог идёт только тип
+        counts["errors"] += 1
+        note_page(con, org["id"], page.url, "error", type(exc).__name__)
+        return False
+
+
 def run(con: sqlite3.Connection, http, llm, settings, pages: list[OwnerPage], *, resolve_ru=None) -> dict[str, int]:
     counts = {"orgs": 0, "pages": 0, "claims": 0, "rejected": 0, "blocked": 0, "errors": 0, "unmentioned": 0,
               "truncated": 0, "no_pages": 0, "not_gap": 0, "stopped": 0}
@@ -254,7 +267,7 @@ def run(con: sqlite3.Connection, http, llm, settings, pages: list[OwnerPage], *,
     for org in due[:settings.gaps_max_orgs]:
         names = [n for n in (org["name"], org["name_en"]) if n]
         try:
-            read = [_read_page(con, org, page, http, llm, names, counts, resolve_ru) for page in listed[org["id"]]]
+            read = [_read_safely(con, org, page, http, llm, names, counts, resolve_ru) for page in listed[org["id"]]]
         except EgrulLimit:
             counts["stopped"] = 1  # юрлицо не отмечается проверенным — следующий запуск начнёт с него
             break

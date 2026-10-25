@@ -1,6 +1,7 @@
 """Алерты в Telegram (бот владельца). Без токена — сообщение уходит в stderr, шаг не падает."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -19,7 +20,9 @@ def send(text: str, *, echo: bool = True) -> bool:
                                      headers={"Content-Type": "application/json"})
     try:
         urllib.request.urlopen(request, timeout=20).read()
-    except OSError as exc:
-        print(f"[notify] не отправлено ({exc}): {shown}", file=sys.stderr)
+    except (OSError, http.client.HTTPException) as exc:
+        # в журнал — тип и код ответа, без текста ошибки: InvalidURL (токен с пробелом) приводит адрес с токеном
+        code = getattr(exc, "code", None)
+        print(f"[notify] не отправлено ({type(exc).__name__}{f' {code}' if code else ''}): {shown}", file=sys.stderr)
         return False
     return True

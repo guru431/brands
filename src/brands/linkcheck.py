@@ -39,28 +39,27 @@ def run(con: sqlite3.Connection, http: Http, *, limit: int = 200) -> dict[str, i
     """blocked — robots.txt источника запрещает адрес или недоступен: статус ссылки не меняется, Wayback не
     спрашивается (запрет роботу — не признак мёртвой ссылки)."""
     counts = {"checked": 0, "ok": 0, "archived": 0, "dead": 0, "blocked": 0}
-    rows = _batch(con, limit)
-    if rows:
-        store.meta_set(con, "linkcheck_after_id", str(rows[-1]["id"]))
-    for row in rows:
+    for row in _batch(con, limit):
         counts["checked"] += 1
-        try:
-            alive = http.get(row["url"]).status < 400
-        except RobotsDenied:
-            counts["blocked"] += 1
-            continue
-        except FetchError:
-            alive = False
-        if alive:
-            con.execute("UPDATE source SET link_status = 'ok' WHERE id = ?", (row["id"],))
-            counts["ok"] += 1
-            continue
-        snapshot = _snapshot(http, row["url"])
-        if snapshot:
-            con.execute("UPDATE source SET link_status = 'archived', archive_url = ? WHERE id = ?",
-                        (snapshot, row["id"]))
-            counts["archived"] += 1
-        else:
-            con.execute("UPDATE source SET link_status = 'dead' WHERE id = ?", (row["id"],))
-            counts["dead"] += 1
+        counts[_check(con, http, row)] += 1
+        # курсор — после проверки: упавший посреди пачки запуск продолжится с непроверенной ссылки, а не через круг
+        store.meta_set(con, "linkcheck_after_id", str(row["id"]))
     return counts
+
+
+def _check(con: sqlite3.Connection, http: Http, row: sqlite3.Row) -> str:
+    try:
+        alive = http.get(row["url"]).status < 400
+    except RobotsDenied:
+        return "blocked"
+    except FetchError:
+        alive = False
+    if alive:
+        con.execute("UPDATE source SET link_status = 'ok' WHERE id = ?", (row["id"],))
+        return "ok"
+    snapshot = _snapshot(http, row["url"])
+    if snapshot:
+        con.execute("UPDATE source SET link_status = 'archived', archive_url = ? WHERE id = ?", (snapshot, row["id"]))
+        return "archived"
+    con.execute("UPDATE source SET link_status = 'dead' WHERE id = ?", (row["id"],))
+    return "dead"

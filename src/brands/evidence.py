@@ -24,6 +24,12 @@ def mention_tokens(name: str) -> list[str]:
     return [w for w in words if len(w) >= 4 and w not in _GENERIC]
 
 
+def _starts_word(token: str, text: str) -> bool:
+    """Слово текста начинается с token: окончание любое («Инвест» — «Инвеста», «Продукт» — «Продукты»), а вхождение
+    в середину чужого слова («арена» в «Карена») не в счёт."""
+    return re.search(r"(?<!\w)" + re.escape(token), text) is not None
+
+
 def verify_quote(quote: str, page_text: str, *, mentions=()) -> bool:
     """Цитата есть в тексте дословно (с точностью до пробелов, кавычек, регистра) и упоминает нужные имена."""
     q = normalize_text(quote)
@@ -31,7 +37,7 @@ def verify_quote(quote: str, page_text: str, *, mentions=()) -> bool:
         return False
     for name in mentions:
         tokens = mention_tokens(name)
-        if tokens and not any(t in q for t in tokens):
+        if tokens and not any(_starts_word(t, q) for t in tokens):
             return False
     return True
 

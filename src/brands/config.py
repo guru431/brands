@@ -107,15 +107,16 @@ def _check_tree(categories: dict[str, Category]) -> None:
             raise ValueError(f"категория {c.id}: parent {c.parent!r} — не категория верхнего уровня")
 
 
+def _count(name: str, value) -> int:
+    # bool — подкласс int: «true» в конфиге не должно стать единицей
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name}: нужно целое число не меньше 1, а не {value!r}")
+    return value
+
+
 def _girbo(raw: dict) -> GirboSettings:
-    values = {}
-    for key in ("max_orgs", "max_pages", "ocr_workers", "recheck_days"):
-        value = raw.get(key)
-        # bool — подкласс int: «true» в конфиге не должно стать единицей
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"girbo.{key}: нужно целое число не меньше 1, а не {value!r}")
-        values[key] = value
-    return GirboSettings(**values)
+    return GirboSettings(**{key: _count(f"girbo.{key}", raw.get(key))
+                            for key in ("max_orgs", "max_pages", "ocr_workers", "recheck_days")})
 
 
 def _display_names(raw: dict) -> Mapping[str, str]:
@@ -190,7 +191,7 @@ def load(path: Path | None = None) -> Settings:
         owner_pages_path=_path("BRANDS_OWNER_PAGES", paths.get("owner_pages", "config/owner-pages.toml")),
         magnit_shops=tuple(magnit["shops"]),
         magnit_shop_type=magnit["shop_type"],
-        magnit_max_pages=int(magnit["max_pages"]),
+        magnit_max_pages=_count("magnit.max_pages", magnit["max_pages"]),  # 0 — шаг shelf не прочёл бы ни страницы
         magnit_categories=dict(magnit["categories"]),
         magnit_shop_names=_shop_names(magnit.get("shop_names", {})),
         generic_brand_names=frozenset(magnit["generic_brand_names"]),

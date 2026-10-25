@@ -15,7 +15,7 @@
 {% endfor %}
 </span>
 {% if items|length > 2 %}
-<details class="src-more"><summary>ещё {{ items|length - 2 }} {{ "источник" if items|length == 3 else "источника" if items|length < 7 else "источников" }}</summary>
+<details class="src-more"><summary>ещё {{ plural(items|length - 2, ("источник", "источника", "источников")) }}</summary>
 <span class="src">{% for s in items[2:] %}{{ source(s) }}{% if not loop.last %}; {% endif %}{% endfor %}</span>
 </details>
 {% endif %}
