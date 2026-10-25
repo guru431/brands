@@ -179,7 +179,9 @@ window.KvGraph = (function () {
       exploreIndex().then(function (ix) {
         var more = window.ExploreCore.neighbors(ix, id), known = {};
         current.nodes.forEach(function (n) { known[n.id] = true; });
-        added[id] = more.nodes.filter(function (n) { return !known[n.id]; }).map(function (n) { return n.id; });
+        // дополняется: повторное «Раскрыть» новых соседей не даёт, а прежние «Свернуть» должна убрать
+        added[id] = (added[id] || []).concat(more.nodes.filter(function (n) { return !known[n.id]; })
+          .map(function (n) { return n.id; }));
         current = window.ExploreCore.merge(current, more);
         render();
         show(id);

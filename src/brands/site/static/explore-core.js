@@ -311,7 +311,7 @@
   /* Итог сравнения двух graph.json: {kind, ref, byMaker, top, paths} или null. Сначала совпадение ищется в цепочках
      от товарного знака с обеих сторон — оно говорит об общем праве на марки. Нет такого — в любых цепочках; тогда
      byMaker: хотя бы одна сторона дошла до общего звена от производителя с этикетки (как «по производителю» на
-     карточке), а общий изготовитель не доказывает, что права на обе марки у одной группы.
+     карточке), а производство марки не доказывает, что права на неё у той же группы.
      kind: "top" — общий верхний владелец; "maker" — у обеих марок один производитель с этикетки (top — их общий
      верхний владелец, если он есть); "nearest" — общее промежуточное звено. paths — шаги каждой стороны от марки
      до совпадения включительно. */
@@ -353,7 +353,7 @@
     FACETS: FACETS, LEVELS: LEVELS, index: index, emptyState: emptyState, parseHash: parseHash, parseState: parseState,
     formatState: formatState, cleanState: cleanState, values: values, select: select, counts: counts,
     byMaker: byMaker, brandRows: brandRows, companyRows: companyRows, groupRows: groupRows, sortRows: sortRows, csv: csv,
-    nodeFor: nodeFor, selectionGraph: selectionGraph, neighbors: neighbors, merge: merge, commonOwner: commonOwner,
-    compare: compare
+    nodeFor: nodeFor, selectionGraph: selectionGraph, neighbors: neighbors, merge: merge, orgsOf: orgsOf,
+    commonOwner: commonOwner, compare: compare
   };
 });

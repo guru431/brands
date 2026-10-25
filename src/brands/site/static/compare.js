@@ -230,13 +230,8 @@
     var n = all.filter(function (x) { return x.id === ref; })[0];
     return n ? n.n : ref;
   }
-  function orgs(chains) {
-    var out = [];
-    chains.forEach(function (c) {
-      c.forEach(function (s) { if (s.ref && s.ref.indexOf("org:") === 0 && !s.dashed) out.push(s.ref); });
-    });
-    return out;
-  }
+  // юрлица цепочек — по тому же правилу, что и общий владелец в Core.compare
+  function orgs(chains) { return [].concat.apply([], chains.map(Core.orgsOf)); }
 
   /* Плашки ответа — как на карточке бренда (brand.html): по данным на, устарело, по производителю, совместное владение. */
   function tags(answer) {
@@ -348,8 +343,10 @@
       ui.notes.appendChild(why);
     }
     if (res && res.byMaker) {
-      ui.notes.appendChild(el("p", "note", "Совпадение найдено через производителя с этикетки: общий изготовитель " +
-                                          "не доказывает, что права на обе марки принадлежат одной группе."));
+      // общий изготовитель есть только у вида maker; у top и nearest к группе привёл производитель одной из марок
+      ui.notes.appendChild(el("p", "note", "Совпадение найдено через производителя с этикетки: " + (res.kind === "maker" ?
+        "общий изготовитель не доказывает, что права на обе марки принадлежат одной группе." :
+        "производство марки не доказывает, что права на неё принадлежат той же группе.")));
     }
     if (!res) {
       SIDES.forEach(function (s) {
