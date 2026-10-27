@@ -1,15 +1,21 @@
-"""Алерты в Telegram (бот владельца). Без токена — сообщение уходит в stderr, шаг не падает."""
+"""Алерты в Telegram (бот владельца). Без токена — сообщение уходит в stderr, шаг не падает.
+
+С 27.10.2026 каждое сообщение дублируется в Matrix — в личную комнату бота @claude:example.invalid,
+двойника @cl_cd_as_bot (этап сравнения мессенджеров). Доставку решает Telegram."""
 from __future__ import annotations
 
 import http.client
 import json
 import os
 import sys
+import time
+import urllib.parse
 import urllib.request
 
 
 def send(text: str, *, echo: bool = True) -> bool:
     """echo=False — при сбое в stderr (журнал systemd) только длина: в тексте слова посетителей сайта."""
+    send_matrix(text)
     token, chat = os.environ.get("TG_BOT_TOKEN", ""), os.environ.get("TG_CHAT_ID", "")
     shown = text if echo else f"{len(text)} знаков, текст не выводится"
     if not token or not chat:
@@ -24,5 +30,27 @@ def send(text: str, *, echo: bool = True) -> bool:
         # в журнал — тип и код ответа, без текста ошибки: InvalidURL (токен с пробелом) приводит адрес с токеном
         code = getattr(exc, "code", None)
         print(f"[notify] не отправлено ({type(exc).__name__}{f' {code}' if code else ''}): {shown}", file=sys.stderr)
+        return False
+    return True
+
+
+def send_matrix(text: str) -> bool:
+    """Дубль в Matrix: MATRIX_ACCESS_TOKEN и MATRIX_ROOM_ID в brands.env, нет их — дубля нет.
+    Сбой — строка в stderr без текста сообщения (в нём бывают слова посетителей)."""
+    token, room = os.environ.get("MATRIX_ACCESS_TOKEN", ""), os.environ.get("MATRIX_ROOM_ID", "")
+    if not token or not room:
+        return False
+    homeserver = os.environ.get("MATRIX_HOMESERVER") or "https://example.invalid"
+    request = urllib.request.Request(
+        f"{homeserver}/_matrix/client/v3/rooms/{urllib.parse.quote(room, safe='')}"
+        f"/send/m.room.message/brands-{time.time_ns()}-{os.getpid()}",
+        data=json.dumps({"msgtype": "m.text", "body": text}).encode("utf-8"), method="PUT",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(request, timeout=20).read()
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        code = getattr(exc, "code", None)
+        print(f"[notify] дубль в Matrix не отправлен ({type(exc).__name__}{f' {code}' if code else ''})",
+              file=sys.stderr)
         return False
     return True
