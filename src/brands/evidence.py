@@ -48,7 +48,7 @@ def mentions_any(text: str, names) -> bool:
     t = normalize_text(text)
     for name in names:
         tokens = mention_tokens(name)
-        if not tokens or any(tok in t for tok in tokens):
+        if not tokens or any(_starts_word(tok, t) for tok in tokens):
             return True
     return False
 

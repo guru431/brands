@@ -57,7 +57,7 @@
 
   function setState(next) {
     state = next;
-    history.replaceState(null, "", location.pathname + Core.formatState(state));
+    history.replaceState(null, "", location.pathname + location.search + Core.formatState(state));
     render();
   }
 
@@ -165,6 +165,9 @@
 
   /* --- фасеты; на телефоне — шторка с «Применить» --- */
 
+  // верхний владелец, которого нет среди юрлиц выгрузки, подписан своим ref — как в Core.names
+  function ownerLabel(slug) { var o = ix.orgs[ix.bySlug[slug]]; return o ? o.n : slug; }
+
   function facetValues(f, s, counts) {
     var c = counts[f], out = [];
     if (f === "cat") {
@@ -176,8 +179,8 @@
       };
       walk("", 0);
     } else if (f === "owner") {
-      Object.keys(c).forEach(function (slug) { out.push({ v: slug, label: ix.orgs[ix.bySlug[slug]].n, n: c[slug] }); });
-      s.owner.forEach(function (slug) { if (!(slug in c)) out.push({ v: slug, label: ix.orgs[ix.bySlug[slug]].n, n: 0 }); });
+      Object.keys(c).forEach(function (slug) { out.push({ v: slug, label: ownerLabel(slug), n: c[slug] }); });
+      s.owner.forEach(function (slug) { if (!(slug in c)) out.push({ v: slug, label: ownerLabel(slug), n: 0 }); });
       out.sort(function (a, b) { return b.n - a.n || a.label.localeCompare(b.label, "ru"); });
     } else if (f === "country") {
       Object.keys(c).forEach(function (code) { out.push({ v: code, label: ix.data.countries[code] || code, n: c[code] }); });

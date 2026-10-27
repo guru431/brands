@@ -58,7 +58,7 @@
   function save() {
     var parts = SIDES.filter(function (s) { return picks[s[0]]; })
       .map(function (s) { return s[0] + "=" + encodeURIComponent(picks[s[0]]); });
-    history.replaceState(null, "", location.pathname + (parts.length ? "#" + parts.join("&") : ""));
+    history.replaceState(null, "", location.pathname + location.search + (parts.length ? "#" + parts.join("&") : ""));
   }
 
   /* Поле выбора — combobox, как общий поиск (search.js): стрелки, Enter, Escape, aria-activedescendant. Номер запроса

@@ -252,6 +252,11 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
 
     org_refs = sorted({r for e in edges for r in (e.subject, e.object) if r.startswith("org:")})
     slugs = org_slugs(org_refs)
+    # бренды юрлица: верхний владелец или звено цепочки — один проход, а не обход всех брендов на каждое юрлицо
+    brands_of: dict[str, set[str]] = defaultdict(set)
+    for b in brands:
+        for r in set(b["tops"]) | {x for c in b["chains"] for s in c["steps"] for x in (c["start_ref"], s["ref"])}:
+            brands_of[r].add(b["id"])
     orgs = []
     for ref in org_refs:
         row = con.execute("SELECT * FROM org WHERE id = ?", (ref[4:],)).fetchone()
@@ -271,9 +276,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                      for e in own if e.relation == "chain_end"],
             "children": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"}),
             "trademarks": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "holder"}),
-            "brands": sorted(b["id"] for b in brands
-                             if ref in b["tops"] or any(ref in (c["start_ref"], s["ref"])
-                                                        for c in b["chains"] for s in c["steps"])),
+            "brands": sorted(brands_of.get(ref, ())),
         })
 
     groups: dict[str, dict] = {}

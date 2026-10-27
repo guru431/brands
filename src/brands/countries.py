@@ -47,5 +47,6 @@ def to_iso(raw: str | None) -> str | None:
 
 
 def name(code: str) -> str | None:
-    """Название страны по коду ISO для подписи: первое написание из словаря, с заглавной буквы."""
+    """Название страны по коду ISO для подписи: первое написание из словаря, с заглавной буквы. Аббревиатуры и названия
+    из нескольких имён собственных («США», «Южная Африка») поправляет site/text.py (_COUNTRY_OVERRIDES)."""
     return next((raw.capitalize() for raw, iso in _COUNTRIES.items() if iso == code), None)

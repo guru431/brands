@@ -1,4 +1,5 @@
--- Схема «Кто владеет». Физлица не хранятся: ИНН в org и tm_registry — только из 10 цифр.
+-- Схема «Кто владеет». Физлица не хранятся: ИНН в org и tm_registry — только 10-значный (12 знаков — ИНН физлица);
+-- что это цифры, проверяют store.ru_org_id и разборщики источников, CHECK ниже сверяет одну длину.
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS source (

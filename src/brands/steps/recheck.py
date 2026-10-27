@@ -307,7 +307,8 @@ def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
         except EgrulLimit:
             raise
         except Exception as exc:  # сбой источника или данных не должен держать очередь каждую ночь
-            results.append((c, UNAVAILABLE, f"ошибка перепроверки: {type(exc).__name__}: {exc}"))
+            # только тип: в тексте исключения бывает содержимое страницы или ответ модели — а в них имена людей
+            results.append((c, UNAVAILABLE, f"ошибка перепроверки: {type(exc).__name__}"))
     found = {result for _, result, _ in results}
     edge = CONFIRMED if CONFIRMED in found else REFUTED if found == {REFUTED} else UNAVAILABLE
     now = clock.now_iso()

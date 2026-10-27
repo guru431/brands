@@ -85,7 +85,7 @@ def run(con: sqlite3.Connection, egrul, settings, *, max_age_days: int = 7, max_
     counts = {"checked": 0, "errors": 0, "stopped": 0}
     queue = _due_ids(con, max_age_days)
     seen: set[str] = set()
-    while queue and counts["checked"] < max_orgs:
+    while queue and counts["checked"] + counts["errors"] < max_orgs:  # сбойный запрос — тоже запрос
         org_id = queue.pop(0)
         if org_id in seen:
             continue
