@@ -278,6 +278,7 @@
   function renderCount(brands, rows) {
     ui.count.textContent = "";
     var text = plural(brands.length, ["бренд", "бренда", "брендов"]);
+    if (state.type !== "brands") text += " в выборке";
     if (state.type === "companies") text = plural(rows.length, ["компания", "компании", "компаний"]) + " · " + text;
     if (state.type === "groups") text = plural(rows.length, ["группа", "группы", "групп"]) + " · " + text;
     ui.count.appendChild(document.createTextNode(text));

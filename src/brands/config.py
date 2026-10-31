@@ -137,13 +137,16 @@ def _shop_names(raw: dict) -> Mapping[str, str]:
 
 def _brand_variants(raw: dict) -> Mapping[str, str]:
     """[brand_variants]: «вариант» = «бренд» → ключ сравнения варианта → название бренда."""
-    out = {}
+    out, spellings = {}, {}
     for variant, brand in raw.items():
         if not (isinstance(brand, str) and match_key(brand) and match_key(variant)):
             raise ValueError(f"brand_variants.{variant}: пустое название варианта или бренда")
         if match_key(variant) == match_key(brand):
             raise ValueError(f"brand_variants.{variant}: то же написание, что у бренда, — ключи сравнения равны")
-        out[match_key(variant)] = brand.strip()
+        key = match_key(variant)
+        if key in out:
+            raise ValueError(f"brand_variants: варианты {spellings[key]!r} и {variant!r} имеют один ключ сравнения")
+        out[key], spellings[key] = brand.strip(), variant
     for brand in out.values():
         if match_key(brand) in out:  # цепочка «вариант варианта» слила бы бренды в зависимости от порядка строк
             raise ValueError(f"brand_variants: бренд {brand!r} сам записан вариантом")

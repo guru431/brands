@@ -30,7 +30,10 @@ function kv_salt(string $reports): string
         $tmp = $reports . '/.salt-' . bin2hex(random_bytes(8));
         if (file_put_contents($tmp, bin2hex(random_bytes(32))) !== false) {
             @chmod($tmp, 0640);
-            @link($tmp, $file);  // не вышло — соль уже создал соседний запрос
+            if ((!function_exists('link') || !@link($tmp, $file)) && !is_file($file)) {
+                // Готового файла нет — это сбой файловой системы, а не гонка первых запросов.
+                error_log('[report] salt creation failed: hard link unavailable');
+            }
             @unlink($tmp);
         }
     }

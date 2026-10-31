@@ -352,8 +352,7 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
     # ниши бренда: по убыванию его товаров, при равенстве — в порядке ниш; первая — главная
     on_shelf = sorted(((n, k) for n, k in brand["shelf"].items() if n in order), key=lambda x: (-x[1], order[x[0]]))
     scheme = tree.group_tree(d, tops[0], brand["id"]) if tops else None
-    owners = [{**org_link(d, t), "country": text.country_name(d.orgs.get(t, {}).get("country"))}
-              for t in brand["tops"]]
+    owners = [{**org_link(d, t), "country": text.country_name(d.orgs[t].get("country"))} for t in tops]
     jsonld = [{"@context": "https://schema.org", "@type": "Brand", "name": brand["name"], "url": base + path}]
     jsonld += [{"@context": "https://schema.org", "@type": "Organization", "name": o["name"], "url": base + o["url"],
                 "brand": {"@type": "Brand", "name": brand["name"]}} for o in owners if o["url"]]

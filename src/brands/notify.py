@@ -14,7 +14,8 @@ import urllib.request
 
 
 def send(text: str, *, echo: bool = True) -> bool:
-    """echo=False — при сбое в stderr (журнал systemd) только длина: в тексте слова посетителей сайта."""
+    """Полный текст — владельцу в Telegram и личную комнату Matrix.
+    echo=False скрывает слова посетителя только в stderr (журнал systemd): при сбое там остаётся длина."""
     send_matrix(text)
     token, chat = os.environ.get("TG_BOT_TOKEN", ""), os.environ.get("TG_CHAT_ID", "")
     shown = text if echo else f"{len(text)} знаков, текст не выводится"
