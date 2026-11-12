@@ -523,6 +523,20 @@ def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
     return len(streak) >= 2 and streak[0] - streak[-1] >= dt.timedelta(days=days - 1)
 
 
+def _egrul_recovery_check(ctx: Ctx) -> dict[str, int]:
+    from brands.sources.egrul import EgrulError
+
+    row = ctx.con.execute("SELECT inn FROM org WHERE kind = 'ru' AND status = 'active' AND inn IS NOT NULL "
+                          "ORDER BY owners_checked_at DESC, id LIMIT 1").fetchone()
+    if row is None:
+        return {"checked": 0, "skipped": 1}
+    try:
+        ctx.egrul.company(row[0])  # проверка полного пути, без записи карточки и утверждений
+    except EgrulError:
+        return {"checked": 0, "errors": 1, "stopped": 1}
+    return {"checked": 1}
+
+
 def _record_egrul_health(ctx: Ctx) -> None:
     from brands import problems
     from brands.sources.egrul import SERVICE_FAILURES_TO_STOP
@@ -566,6 +580,9 @@ def run_cycle(ctx: Ctx, name: str) -> int:
                         "Проверить доступность API и ключи.")
     else:
         problems.clear(ctx.settings, f"noisy:{name}")
+    egrul = ctx._cache.get("egrul")
+    if name == "nightly" and egrul is not None and not egrul.used and "source:egrul" in problems.load(ctx.settings):
+        run_step(ctx, "egrul-health", lambda: _egrul_recovery_check(ctx))
     _record_egrul_health(ctx)
     return 1 if failed else 0
 
