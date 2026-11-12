@@ -31,8 +31,12 @@ class EgrulError(RuntimeError):
     pass
 
 
+class EgrulServiceError(EgrulError):
+    """Временный сбой сервиса: конкретное юрлицо не проверено и не откладывается как ошибочное."""
+
+
 class EgrulLimit(EgrulError):
-    """egrul.nalog.ru просит капчу или исчерпан лимит запросов за запуск — шаг останавливается до следующей ночи."""
+    """Капча, лимит запросов или три сбоя сервиса — запросы останавливаются до следующего запуска."""
 
 
 @dataclass(frozen=True)
@@ -377,6 +381,7 @@ class Egrul:
         self.http, self.limit, self.pdf_to_text = http, limit, pdf_to_text
         self.used = 0
         self.failures = 0  # сбоев сервиса подряд
+        self.succeeded = False  # хотя бы одна законченная проверка в этом запуске
         self._session = False
 
     def _down(self, message: str) -> EgrulError:
@@ -385,7 +390,7 @@ class Egrul:
         if self.failures >= SERVICE_FAILURES_TO_STOP:
             return EgrulLimit(f"egrul.nalog.ru: {self.failures} сбоя подряд, последний — {message}; "
                               "шаг остановлен до следующего запуска")
-        return EgrulError(message)
+        return EgrulServiceError(message)
 
     def _json(self, fetched) -> dict:
         if fetched.status != 200:
@@ -407,6 +412,8 @@ class Egrul:
             raise self._down(str(exc)) from exc
 
     def _rows(self, query: str, region: str = "", *, exact: bool = False) -> list[dict]:
+        if self.failures >= SERVICE_FAILURES_TO_STOP:
+            raise EgrulLimit("egrul.nalog.ru недоступен — новые запросы отложены до следующего запуска")
         if self.used >= self.limit:
             raise EgrulLimit(f"достигнут лимит {self.limit} запросов к ЕГРЮЛ за запуск")
         self.used += 1
@@ -427,8 +434,10 @@ class Egrul:
 
     def search(self, query: str, *, region: str = "") -> tuple[list[OrgCandidate], bytes]:
         rows = self._rows(query, region)
+        result = parse_search(rows), search_bytes(rows)
         self.failures = 0
-        return parse_search(rows), search_bytes(rows)
+        self.succeeded = True
+        return result
 
     def search_exact(self, query: str) -> list[OrgCandidate] | None:
         """Юрлица, в наименовании которых запрос стоит дословно. Обычный поиск ищет по любому слову и отдаёт первые
@@ -436,11 +445,14 @@ class Egrul:
         точное совпадение на его первой странице — ещё не единственное в реестре. None — и эта выдача не
         уместилась на странице: за ней могут быть другие одноимённые."""
         rows = self._rows(query, exact=True)
+        result = parse_search(rows) if fits_page(rows) else None
         self.failures = 0
-        return parse_search(rows) if fits_page(rows) else None
+        self.succeeded = True
+        return result
 
     def company(self, inn: str) -> tuple[CompanyCard, bytes]:
         card = parse_extract(self.extract_text(inn), inn)
+        self.succeeded = True
         return card, card_bytes(card)
 
     def extract_text(self, inn: str) -> str:

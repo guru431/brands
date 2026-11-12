@@ -523,6 +523,23 @@ def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
     return len(streak) >= 2 and streak[0] - streak[-1] >= dt.timedelta(days=days - 1)
 
 
+def _record_egrul_health(ctx: Ctx) -> None:
+    from brands import problems
+    from brands.sources.egrul import SERVICE_FAILURES_TO_STOP
+
+    egrul = ctx._cache.get("egrul")
+    if egrul is None:
+        return
+    if egrul.failures >= SERVICE_FAILURES_TO_STOP:
+        problems.report(ctx.settings, "source:egrul", "ЕГРЮЛ: сервис недоступен",
+                        "Три сбоя сервиса подряд; дальнейшие запросы этого запуска остановлены. "
+                        "Непроверенные юрлица сохранены для следующего запуска.",
+                        "Проверить поиск в штатной форме egrul.nalog.ru. "
+                        "После восстановления следующий цикл повторит необработанные юрлица.")
+    elif egrul.succeeded and not egrul.failures:
+        problems.clear(ctx.settings, "source:egrul")
+
+
 def run_cycle(ctx: Ctx, name: str) -> int:
     from brands import problems
 
@@ -549,6 +566,7 @@ def run_cycle(ctx: Ctx, name: str) -> int:
                         "Проверить доступность API и ключи.")
     else:
         problems.clear(ctx.settings, f"noisy:{name}")
+    _record_egrul_health(ctx)
     return 1 if failed else 0
 
 

@@ -11,7 +11,7 @@ from brands import clock, makers, store
 from brands.db import tx
 from brands.http import FetchError
 from brands.norm import org_forms, org_query
-from brands.sources.egrul import EgrulError, EgrulLimit, OrgCandidate
+from brands.sources.egrul import EgrulError, EgrulLimit, EgrulServiceError, OrgCandidate
 from brands.sources.gleif import LeiRecord, is_person, name_key
 from brands.steps import foreign, owners
 
@@ -142,6 +142,9 @@ def run(con: sqlite3.Connection, egrul, settings, gleif=None) -> dict[str, int]:
         except EgrulLimit:
             counts["stopped"] = 1
             break
+        except EgrulServiceError:
+            counts["errors"] += 1  # сбой ФНС не откладывает пару на RETRY_DAYS
+            continue
         except EgrulError:  # выписка не получилась — повтор через RETRY_DAYS
             _reject(con, "inn", inn, "выписка не получена")
             counts["errors"] += 1

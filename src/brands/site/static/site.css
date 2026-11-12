@@ -224,7 +224,7 @@ a.chip:hover { border-color: var(--accent); color: var(--accent); text-decoratio
 
 /* Матрица «кто где преобладает» */
 /* прокрутка в обе стороны внутри панели: при прокрутке вниз шапка ниш, вбок — столбец владельцев остаются на месте */
-.matrix-wrap { overflow: auto; max-height: min(80vh, 760px); }
+.matrix-wrap { position: relative; overflow: auto; max-height: min(80vh, 760px); }
 .matrix thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
 .matrix thead th:first-child { left: 0; z-index: 2; }
 .matrix th.row { z-index: 1; }
@@ -295,7 +295,8 @@ a.co:hover { text-decoration: none; box-shadow: var(--shadow-lift); translate: 0
 
 /* Плитки ниш */
 .niches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-.niche { padding: 18px 20px; color: var(--ink); display: grid; gap: 12px; align-content: start; }
+.niche { padding: 18px 20px; color: var(--ink); display: grid; grid-template-columns: minmax(0, 1fr);
+  min-width: 0; gap: 12px; align-content: start; }
 a.niche:hover { text-decoration: none; box-shadow: var(--shadow-lift); border-color: var(--line-2); }
 .niche h4 { font-size: 1.02rem; font-weight: 650; margin: 0; }
 .niche .meta { color: var(--muted); font-size: 0.84rem; }
@@ -303,9 +304,10 @@ a.niche:hover { text-decoration: none; box-shadow: var(--shadow-lift); border-co
 .split i { display: block; height: 100%; background: var(--bar-rest); }
 .split i.lead { background: var(--bar); }
 .split i.unknown { background: var(--track); }
-.niche ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-size: 0.9rem; }
+.niche ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 3px; font-size: 0.9rem; }
 .niche li { display: flex; gap: 8px; }
-.niche li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.niche li span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .niche li .v { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .niche li:first-child { font-weight: 650; }
 .section-title { margin: 28px 0 12px; }

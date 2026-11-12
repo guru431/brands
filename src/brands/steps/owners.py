@@ -5,7 +5,7 @@ import sqlite3
 
 from brands import clock, countries, store
 from brands.db import tx
-from brands.sources.egrul import CompanyCard, EgrulError, EgrulLimit
+from brands.sources.egrul import CompanyCard, EgrulError, EgrulLimit, EgrulServiceError
 
 AO_PREFIX = "122"
 PAO_CODE = "12247"
@@ -96,6 +96,9 @@ def run(con: sqlite3.Connection, egrul, settings, *, max_age_days: int = 7, max_
         except EgrulLimit:
             counts["stopped"] = 1
             break
+        except EgrulServiceError:
+            counts["errors"] += 1  # источник недоступен: owners_checked_at остаётся прежним
+            continue
         except EgrulError:
             # ошибка по этому ИНН — следующая попытка при плановой перепроверке, не каждую ночь
             with tx(con):

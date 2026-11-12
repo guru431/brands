@@ -392,6 +392,11 @@
       state = Core.cleanState(ix, Core.parseState(location.hash));
       skeleton();
       render();
+      window.addEventListener("hashchange", function () {
+        if (pending) closeDrawer(false);
+        state = Core.cleanState(ix, Core.parseState(location.hash));
+        render();
+      });
       // серверная таблица прячется только после удачной отрисовки: упавший render() не оставит пустую страницу
       document.getElementById("explore-static").hidden = true;
       document.getElementById("explore-hint").hidden = true;
