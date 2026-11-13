@@ -256,7 +256,7 @@ def _girbo(con, claim, ctx):
             return UNAVAILABLE, f"LLM: {type(exc).__name__}"
         if found is None:  # при сборе слова о владельцах в этом документе были: не прочитался текст, а не изменился
             return UNAVAILABLE, "в тексте пояснений ГИР БО нет слов о владельцах — документ не прочитан"
-        accepted = [h for h in found if girbo.accept(h, text)]
+        accepted = [h for h in found if girbo.accept(h, text, as_of=source["published_at"])]
         shares = _girbo_shares(claim, target, accepted)
         if any(store.same_share(s, claim["share_exact"]) for s in shares):
             return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"

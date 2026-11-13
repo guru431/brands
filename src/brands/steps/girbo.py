@@ -2,6 +2,7 @@
 girbo). Текст пояснений, картинки страниц и копии не сохраняются: в пояснениях ФИО директоров и акционеров-физлиц."""
 from __future__ import annotations
 
+import datetime as dt
 import re
 import sqlite3
 import sys
@@ -38,6 +39,9 @@ MAX_FAILURES = 3  # сбоев чтения подряд, после котор�
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _TEN_DIGITS = re.compile(r"(?<!\d)\d{10}(?!\d)")
+_DATE = r"\d{1,2}[.\s]+\d{1,2}[.\s]+\d{4}"
+_AS_OF = re.compile(rf"по\s+состоянию\s+на\s+({_DATE})", re.IGNORECASE)
+_PERIOD = re.compile(rf"\bс\s+({_DATE})\s*(?:г(?:ода|\.)?)?\s*по\s+({_DATE})", re.IGNORECASE)
 TARGET_END = "end:ao_not_disclosed"
 COUNTS = ("orgs", "documents", "ocr_pages", "truncated", "claims", "rejected", "unresolved", "ultimate_only",
           "not_found", "no_notes", "stale", "too_long", "no_mentions", "no_holders", "bad_output", "unchanged",
@@ -85,7 +89,37 @@ def _same_name(a: str, b: str) -> bool:
     return match_key(org_query(a)) == match_key(org_query(b))
 
 
-def accept(holder: Holder, text: str) -> bool:
+def _date(value: str) -> dt.date | None:
+    try:
+        day, month, year = map(int, re.findall(r"\d+", value))
+        return dt.date(year, month, day)
+    except ValueError:  # ошибка распознавания даты не доказывает, что владелец прежний
+        return None
+
+
+def _current_period(quote: str, text: str, as_of: str | None) -> bool:
+    """Сравнительная таблица и закрытый период владения — не владельцы на дату отчёта."""
+    if as_of is None:
+        return True
+    cutoff = dt.date.fromisoformat(as_of)
+    periods = [(start, end) for match in _PERIOD.finditer(quote)
+               if (start := _date(match[1])) is not None and (end := _date(match[2])) is not None]
+    if periods and not any(start <= cutoff <= end for start, end in periods):
+        return False
+    full, said = normalize_text(text), normalize_text(quote)
+    at = full.find(said)
+    while at >= 0:
+        window = full[max(0, at - HEADER):at + len(said)]
+        snapshots = [date for match in _AS_OF.finditer(window)
+                     if HEADER_WORDS.search(window[max(0, match.start() - HEADER):match.start()])
+                     and (date := _date(match[1])) is not None]
+        if not snapshots or snapshots[-1] == cutoff:
+            return True
+        at = full.find(said, at + 1)
+    return False
+
+
+def accept(holder: Holder, text: str, *, as_of: str | None = None) -> bool:
     """Правила приёма (спецификация, 5.2). Цитата — в полном тексте документа; субъект она называть не обязана:
     документ найден по ИНН, а компания зовёт себя в нём «Общество». Цитата говорит о владельцах (слово из KEYWORDS
     в ней или в шапке таблицы перед ней — _about_owners) и не говорит о регистраторе или аудиторе: иначе «Генеральный директор — …» стал бы концом «физлица», а
@@ -93,6 +127,8 @@ def accept(holder: Holder, text: str) -> bool:
     названием не в счёт) и несёт признак юрлица — российскую ОПФ или иностранную форму: без него это может быть
     человек, которого LLM назвала компанией («Иванов Б.В.»)."""
     if not verify_quote(holder.quote, text) or not _about_owners(holder.quote, text):
+        return False
+    if not _current_period(holder.quote, text, as_of):
         return False
     if holder.object_type != "company":
         return True
@@ -341,7 +377,7 @@ def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -
         return done("no_mentions", report)
     if not found:
         return done("no_holders", report)
-    accepted = [h for h in found if accept(h, text)]
+    accepted = [h for h in found if accept(h, text, as_of=report.period_end)]
     counts["rejected"] += len(found) - len(accepted)
     written, linked = 0, False
     if accepted:
@@ -410,7 +446,7 @@ def describe(girbo, llm, settings, inn: str, name: str | None = None) -> list[st
     if not part:
         return lines + ["упоминаний владельцев нет — LLM не вызывается"]
     for h in extract(llm, name or f"ИНН {inn}", text):
-        accepted = accept(h, text)
+        accepted = accept(h, text, as_of=report.period_end)
         share = quoted_share(h)
         lines.append(f"{h.role} · {h.object_type} · {_shown(h, accepted)} · {h.object_country or '-'} · "
                      f"ИНН {quoted_inn(h) or '-'} · {'-' if share is None else f'{share:g}%'} · "
