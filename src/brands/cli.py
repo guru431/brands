@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 from collections.abc import Callable
 from pathlib import Path
@@ -80,17 +81,28 @@ class Ctx:
 
 def load_env_file(path: Path) -> None:
     """KEY=value из .env рабочей машины (на debian окружение даёт EnvironmentFile юнита): префикс export допустим,
-    значение в кавычках берётся как есть, без кавычек — до « #» (комментарий в строке), как у python-dotenv."""
+    в кавычках раскрываются escape-последовательности, без кавычек — до « #» (комментарий в строке).
+    Незакрытые кавычки и текст после них — ошибка без вывода значения секрета."""
     if not path.is_file():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
         key, value = key.strip().removeprefix("export ").strip(), value.strip()
-        end = value.find(value[:1], 1) if value[:1] in ("'", '"') else -1
-        value = value[1:end] if end > 0 else value.split(" #", 1)[0].rstrip()
+        if value[:1] in ("'", '"'):
+            quote = value[0]
+            match = re.fullmatch(rf"{quote}((?:\\.|[^{quote}\\])*){quote}\s*(?:#.*)?", value)
+            if match is None:
+                raise ValueError(f"{path.name}:{line_no}: неверные кавычки в .env")
+            escapes = {"\\": "\\", quote: quote}
+            if quote == '"':
+                escapes.update({"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\v", "a": "\a",
+                                "'": "'"})
+            value = re.sub(r"\\(.)", lambda m: escapes.get(m[1], m[0]), match[1])
+        else:
+            value = value.split(" #", 1)[0].rstrip()
         os.environ.setdefault(key, value)
 
 

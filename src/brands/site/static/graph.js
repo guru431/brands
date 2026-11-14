@@ -172,6 +172,8 @@ window.KvGraph = (function () {
       panel.hidden = false;
     }
     function expand(id, trigger) {
+      var error = panel.querySelector(".error");
+      if (error) error.remove();
       // состояния кнопки — по стандарту элементов управления (site.css): занята, пока грузятся соседи; сбой — ошибка
       trigger.disabled = true;
       trigger.setAttribute("aria-busy", "true");

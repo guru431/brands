@@ -90,20 +90,21 @@ def product_only(body: bytes) -> bytes:
     """Карточка товара → только JSON-LD Product с полями из _KEEP, в той же разметке (parse_product разбирает её
     как прежде). Отзывы и вся остальная страница в кеш и в source не попадают, ФИО предпринимателя-производителя
     заменяется подписью. Повторное применение ничего не меняет; нет Product — пустое тело."""
+    blocks = []
     for product in _ld_products(body.decode("utf-8", errors="replace")):
         kept = {k: product[k] for k in _KEEP if k in product}
         if is_individual(_name(kept.get("manufacturer"))):
             kept["manufacturer"] = INDIVIDUAL
         data = json.dumps(kept, ensure_ascii=False).replace("</", "<\\/")
-        return f'<script type="application/ld+json">{data}</script>'.encode("utf-8")
-    return b""
+        blocks.append(f'<script type="application/ld+json">{data}</script>'.encode("utf-8"))
+    return b"".join(blocks)
 
 
 def parse_product(html: str) -> ShelfProduct | None:
     for product in _ld_products(html):
         brand, sku = _name(product.get("brand")), str(product.get("sku") or "").strip()
         if not brand or not sku:
-            return None
+            continue
         url = str(product.get("url") or product.get("@id") or "").split("?")[0]
         return ShelfProduct(sku, str(product.get("name") or "").strip(), brand, _name(product.get("manufacturer")),
                             url)

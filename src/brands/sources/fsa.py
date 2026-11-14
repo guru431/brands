@@ -156,8 +156,9 @@ def open_member(path: Path, member: str) -> Iterator[TextIO]:
     proc = subprocess.Popen(["7z", "x", "-so", "-bd", str(path), member], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
     try:
-        yield io.TextIOWrapper(io.BufferedReader(_Checked(proc, member)), encoding="utf-8-sig", errors="replace",
-                               newline="")
+        with io.TextIOWrapper(io.BufferedReader(_Checked(proc, member)), encoding="utf-8-sig", errors="replace",
+                              newline="") as stream:
+            yield stream
     finally:
         if proc.poll() is None:
             proc.kill()

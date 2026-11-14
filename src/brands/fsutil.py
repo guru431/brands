@@ -1,6 +1,7 @@
 """Замена файлов и каталогов без промежуточного состояния на диске: после сбоя остаётся прежнее или новое целиком."""
 from __future__ import annotations
 
+import os
 import shutil
 import time
 from pathlib import Path
@@ -10,10 +11,22 @@ RENAME_PAUSE = 0.2  # с между попытками переименован�
 
 
 def write_atomic(path: Path, content: bytes) -> None:
-    """Файл пишется под временным именем и переименовывается: недописанного файла под именем path не бывает."""
+    """Сброс содержимого перед заменой; на POSIX — ещё и каталога после неё (сохранность при сбое питания)."""
     tmp = path.with_name(path.name + ".part")
-    tmp.write_bytes(content)
-    tmp.replace(path)
+    try:
+        with tmp.open("wb") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(path)
+        if os.name == "posix":
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def replace_dir(new: Path, target: Path) -> None:
