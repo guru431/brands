@@ -197,6 +197,8 @@
     var s = pending || state, counts = Core.counts(ix, s);
     // фасеты перестраиваются целиком: фокус переносится на тот же флажок или кнопку в новой разметке
     var was = document.activeElement, focusKey = was && ui.facets.contains(was) ? was.kvKey : null, keyed = {};
+    var selection = focusKey === "q" && was.type === "search" ?
+      [was.selectionStart, was.selectionEnd, was.selectionDirection] : null;
     function key(e, k) { e.kvKey = k; keyed[k] = e; return e; }
     ui.facets.textContent = "";
     if (pending) {
@@ -236,7 +238,10 @@
       }
       ui.facets.appendChild(box);
     });
-    if (focusKey && keyed[focusKey]) keyed[focusKey].focus();
+    if (focusKey && keyed[focusKey]) {
+      keyed[focusKey].focus();
+      if (selection) keyed[focusKey].setSelectionRange(selection[0], selection[1], selection[2]);
+    }
   }
 
   function toggle(f, v, on) {

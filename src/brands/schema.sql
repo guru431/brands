@@ -191,6 +191,11 @@ CREATE TABLE IF NOT EXISTS report (
     pulled_at TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('queued', 'stale'))
 );
+-- Квитанции обработанных файлов: COMMIT и удаление inbox не атомарны. Имя не содержит пояснения посетителя.
+CREATE TABLE IF NOT EXISTS report_file (
+    name TEXT PRIMARY KEY,
+    report_id INTEGER NOT NULL REFERENCES report(id)
+);
 -- Очередь срочной перепроверки звеньев (шаг recheck); новая жалоба на проверенное звено ставит его снова.
 CREATE TABLE IF NOT EXISTS recheck (
     edge_key TEXT PRIMARY KEY,

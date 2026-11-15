@@ -62,7 +62,7 @@ def page_text(http, url: str, pdf_pages: str | None = None, text_from: str | Non
         raise
     except FetchError as exc:  # 503 после повторов — так Cloudflare отдаёт режим «I'm Under Attack»
         raise PageError(str(exc) + _challenge(exc.body)) from exc
-    if fetched.status != 200:
+    if fetched.status != 200 or _challenge(fetched.content):
         raise PageError(f"{url}: HTTP {fetched.status}" + _challenge(fetched.content))
     try:
         text = pagetext.text_of(fetched.content, fetched.content_type, pdf_pages=pdf_pages)

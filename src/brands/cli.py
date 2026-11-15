@@ -201,12 +201,13 @@ def cmd_scrub_cache(ctx: Ctx, args) -> int:
     вывод идут адреса, но не сами числа."""
     import hashlib
     import json
+    import sys
 
     from brands.fsutil import write_atomic
     from brands.persons import find_leaks
     from brands.sources import magnit
 
-    counts = {"files": 0, "cards": 0, "rewritten": 0}
+    counts = {"files": 0, "cards": 0, "rewritten": 0, "errors": 0}
     size = {"before": 0, "after": 0}
     leaky: list[str] = []
     for meta_path in sorted((ctx.settings.cache_dir / "http").rglob("*.json")):
@@ -214,7 +215,15 @@ def cmd_scrub_cache(ctx: Ctx, args) -> int:
         if not body_path.is_file():
             continue
         counts["files"] += 1
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict) or not isinstance(meta.get("url"), str) or not meta["url"]:
+                raise ValueError("missing URL")
+        except (OSError, ValueError) as exc:
+            # Метаданные могли оборваться при записи; содержимое и ответ источника в журнал не идут.
+            print(f"scrub-cache: {meta_path}: {type(exc).__name__}", file=sys.stderr)
+            counts["errors"] += 1
+            continue
         url = meta["url"]
         body = body_path.read_bytes()
         size["before"] += len(body)
@@ -235,7 +244,7 @@ def cmd_scrub_cache(ctx: Ctx, args) -> int:
           + f" mb_before={size['before'] / 2**20:.1f} mb_after={size['after'] / 2**20:.1f} leaks={len(leaky)}")
     for url in leaky[:20]:
         print(f"leak: {url}")
-    return 1 if leaky else 0
+    return 1 if leaky or counts["errors"] else 0
 
 
 def run_step(ctx: Ctx, name: str, fn: Callable[[], dict]) -> int:

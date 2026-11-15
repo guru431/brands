@@ -104,14 +104,14 @@ def html_text(content: bytes, charset: str | None = None) -> str:
 
 
 def pdf_text(content: bytes, pages: str | None = None) -> str:
-    """Текст страниц PDF `pages` («45-47»; по умолчанию первые десять)."""
+    """Текст страниц PDF `pages` («45-47»; по умолчанию до десяти). Явный диапазон должен помещаться целиком."""
     from pypdf import PdfReader
 
     first, last = page_range(pages)
     try:
         reader = PdfReader(io.BytesIO(content))
         total = len(reader.pages)
-        if first > total:
+        if first > total or (pages and last > total):
             raise PageTextError(f"в PDF {total} стр., запрошены {first}-{last}")
         return "\n".join(reader.pages[i].extract_text() or "" for i in range(first - 1, min(last, total)))
     except PageTextError:

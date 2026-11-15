@@ -287,6 +287,7 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
     ru, foreign, persons, state, funds = [], [], [], [], 0
     for (sole, block), share in zip(blocks, shares):
         since = _iso(_first(block, _BLOCK))
+        founder_restricted = _restricted(" ".join(block))
         if share is None and sole and sole_blocks == 1:  # единственный акционер — 100%, процента в выписке нет
             share = 100.0
         if any(t.startswith(_ROLE) for t in block):
@@ -296,12 +297,12 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
         elif _first(block, "Страна происхождения") is not None:
             foreign.append(FounderForeign(_first(block, "Полное наименование") or "",
                                           _first(block, "Страна происхождения"),
-                                          _first(block, "Регистрационный номер"), share, since, False))
+                                          _first(block, "Регистрационный номер"), share, since, founder_restricted))
         elif any(t.startswith("Фамилия") for t in block) or len(_digits(_first(block, "ИНН")) or "") == 12:
             persons.append(share)
         elif len(org_inn := _digits(_first(block, "ИНН")) or "") == 10:
             ru.append(FounderRu(org_inn, _digits(_first(block, "ОГРН")),
-                                _first(block, "Полное наименование") or org_inn, share, since, False))
+                                _first(block, "Полное наименование") or org_inn, share, since, founder_restricted))
     return CompanyCard(
         inn=inn, ogrn=ogrn, name=_first(fields, "Сокращенное наименование на русском языке") or full,
         opf_code=_opf_code(full), okved=okved, website=None,
@@ -418,7 +419,11 @@ class Egrul:
             raise EgrulLimit(f"достигнут лимит {self.limit} запросов к ЕГРЮЛ за запуск")
         self.used += 1
         if not self._session:  # cookie сессии; httpx.Client хранит её сам
-            self._get("index.html")
+            index = self._get("index.html")
+            if index.status != 200:
+                raise self._down(f"{index.url}: HTTP {index.status}")
+            if index.content.lstrip().startswith(b"{"):
+                self._json(index)  # сервис может вернуть captchaRequired вместо HTML формы
             self._session = True
         form = {"vyp3CaptchaToken": "", "page": "", "query": query, "region": region, "PreventChromeAutocomplete": ""}
         if exact:

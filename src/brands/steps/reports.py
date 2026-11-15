@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -126,11 +127,17 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
         counts["errors"] += 1
     keys = edge_keys(con)
     for path in sorted(inbox.glob("*.json")):
+        if con.execute("SELECT 1 FROM report_file WHERE name = ?", (path.name,)).fetchone():
+            path.unlink()  # предыдущий запуск уже зафиксировал жалобу и outbox, но не успел удалить inbox
+            continue
         try:
             item = _parse(path)
         except Exception:  # любой сбой разбора — в bad/, иначе файл застрянет в inbox и будет ронять каждый прогон
             bad.mkdir(parents=True, exist_ok=True)
-            shutil.move(path, bad / path.name)
+            dest = bad / path.name
+            if dest.exists():
+                dest = bad / f"{path.stem}-{uuid.uuid4().hex}{path.suffix}"
+            shutil.move(path, dest)
             counts["errors"] += 1
             continue
         key, now = keys.get(item["edge"]), clock.now_iso()
@@ -139,11 +146,13 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
         line = f"• {what} — {WHAT[item['what']]}" + (f": {note}" if note else "")
         # Строка сообщения ждёт отправки в outbox/ (только на диске, в базу не идёт). Она пишется до COMMIT, файл из
         # inbox удаляется после: сбой до COMMIT — повтор с нуля (outbox перезапишется тем же именем), сбой между
-        # COMMIT и удалением — лишняя строка report, но не потерянная жалоба.
+        # COMMIT и удалением — квитанция report_file не даст записать жалобу повторно.
         with tx(con):
-            con.execute("INSERT INTO report(edge_id, edge_key, what, received_at, pulled_at, status) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (item["edge"], key, item["what"], item["received_at"], now, "queued" if key else "stale"))
+            cursor = con.execute("INSERT INTO report(edge_id, edge_key, what, received_at, pulled_at, status) "
+                                 "VALUES (?, ?, ?, ?, ?, ?)",
+                                 (item["edge"], key, item["what"], item["received_at"], now,
+                                  "queued" if key else "stale"))
+            con.execute("INSERT INTO report_file(name, report_id) VALUES (?, ?)", (path.name, cursor.lastrowid))
             if key:  # ещё не проверенное звено сохраняет место в очереди, проверенное встаёт в неё заново
                 con.execute("INSERT INTO recheck(edge_key, requested_at) VALUES (?, ?) ON CONFLICT(edge_key) DO "
                             "UPDATE SET requested_at = excluded.requested_at, done_at = NULL, result = NULL "

@@ -28,14 +28,20 @@ function kv_salt(string $reports): string
     $file = $reports . '/.salt';
     if (!is_file($file)) {
         $tmp = $reports . '/.salt-' . bin2hex(random_bytes(8));
-        if (file_put_contents($tmp, bin2hex(random_bytes(32))) !== false) {
-            @chmod($tmp, 0640);
+        // Секрет закрыт уже при создании временного файла, независимо от umask PHP/Apache.
+        $mask = umask(0077);
+        try {
+            $written = file_put_contents($tmp, bin2hex(random_bytes(32)));
+        } finally {
+            umask($mask);
+        }
+        if ($written !== false && @chmod($tmp, 0640)) {
             if ((!function_exists('link') || !@link($tmp, $file)) && !is_file($file)) {
                 // Готового файла нет — это сбой файловой системы, а не гонка первых запросов.
                 error_log('[report] salt creation failed: hard link unavailable');
             }
-            @unlink($tmp);
         }
+        @unlink($tmp);
     }
     return trim((string)@file_get_contents($file));
 }

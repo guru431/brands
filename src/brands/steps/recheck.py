@@ -63,7 +63,9 @@ def _gleif(con, claim, ctx):
 
 def _rospatent(con, claim, ctx):
     row = con.execute("SELECT * FROM tm_registry WHERE reg_no = ?", (claim["subject"][3:],)).fetchone()
-    if row is None or not row["actual"] or row["holder_is_person"]:
+    if row is None:
+        return UNAVAILABLE, "знака нет в загруженном реестре Роспатента"
+    if not row["actual"] or row["holder_is_person"]:
         return REFUTED, "знак не действует по реестру Роспатента"
     found = (f"ru:{row['holder_inn']}" if row["holder_inn"]
              else store.find_org_by_name(con, row["holder_name"] or "", row["holder_country"]))
@@ -110,7 +112,9 @@ def _owner_page(con, claim, ctx) -> owner_pages.OwnerPage | None:
     """Запись owner-pages.toml этого юрлица с адресом источника: из неё pdf_pages, text_from, own_site и
     subsidiary_of."""
     key = (claim["subject"][4:], _source(con, claim)["url"])
-    return next((p for p in owner_pages.load(ctx.settings.owner_pages_path) if (p.org, p.url) == key), None)
+    if not hasattr(ctx, "_owner_pages"):
+        ctx._owner_pages = {(p.org, p.url): p for p in owner_pages.load(ctx.settings.owner_pages_path)}
+    return ctx._owner_pages.get(key)
 
 
 def _page_text(page: owner_pages.OwnerPage, ctx) -> str | None:
