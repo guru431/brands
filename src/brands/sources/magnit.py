@@ -35,20 +35,35 @@ def category_url(path: str, *, shop: str, shop_type: str, page: int) -> str:
 
 
 def page_shop(html: str) -> str | None:
-    """Магазин, для которого magnit.ru собрал страницу категории: goodsShopCode в данных приложения (__NUXT_DATA__ —
-    плоский массив: словари ссылаются на элементы по номеру, значения завёрнуты в ["Ref", номер]). Данных нет или
-    форма другая — None."""
+    """Код магазина из данных Nuxt: goodsShopCode в прежней разметке, $srequestShopCode в текущей."""
     m = _NUXT_RE.search(html)
     if not m:
         return None
     try:
         data = json.loads(m.group(1))
-        value = data[next(item for item in data if isinstance(item, dict) and "goodsShopCode" in item)["goodsShopCode"]]
-        while isinstance(value, list) and len(value) == 2 and value[0] in _NUXT_REFS:
-            value = data[value[1]]
-    except (ValueError, TypeError, IndexError, StopIteration):
+    except ValueError:
         return None
-    return value if isinstance(value, str) else None
+    if not isinstance(data, list):
+        return None
+    for key in ("goodsShopCode", "$srequestShopCode"):
+        entry = next((item for item in data if isinstance(item, dict) and key in item), None)
+        if entry is not None:
+            return _shop_code(data, entry[key])
+    return None
+
+
+def _shop_code(data: list, index: object) -> str | None:
+    """Nuxt хранит значения в плоском массиве и может оборачивать ссылку в ["Ref", номер]."""
+    visited = set()
+    while type(index) is int and 0 <= index < len(data) and index not in visited:
+        visited.add(index)
+        value = data[index]
+        if isinstance(value, str):
+            return value
+        if not (isinstance(value, list) and len(value) == 2 and value[0] in _NUXT_REFS):
+            break
+        index = value[1]
+    return None
 
 
 def shop_cookie(shop: str) -> dict[str, str]:
