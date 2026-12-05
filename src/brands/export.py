@@ -151,39 +151,49 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
             "steps": steps, "as_of": as_of, "stale": stale}
 
 
-def _crawl_runs(con: sqlite3.Connection) -> dict[str, dict[str, list[sqlite3.Row]]]:
-    """Итоги обхода полки (shelf_crawl): категория → начало прогона → строки магазинов."""
-    runs: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
-    for r in con.execute("SELECT run_at, shop, category_id, products, complete FROM shelf_crawl ORDER BY id"):
-        runs[r["category_id"]][r["run_at"]].append(r)
+def _crawl_runs(con: sqlite3.Connection) -> dict[str, list[sqlite3.Row]]:
+    """Итоги обхода полки (shelf_crawl): начало прогона → строки магазинов."""
+    runs: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for r in con.execute("SELECT run_at, shop, path, category_id, products, complete FROM shelf_crawl ORDER BY id"):
+        runs[r["run_at"]].append(r)
     return runs
 
 
 def _coverage(ids: set[str], crawls, brands: list[dict], settings) -> dict:
-    """Охват полки категории (ниши или раздела с его нишами) для блока «Выборка» сайта. Прогон полный, когда полны все
-    его строки в этих нишах; listed — товаров в списках категорий за прогон, по магазинам (товар в двух магазинах —
+    """Охват полки категории (ниши или раздела с его нишами) для блока «Выборка» сайта. Прогон полный, когда дочитаны
+    все настроенные пары магазина и раздела каталога; listed — товаров в списках за прогон (товар в двух магазинах —
     дважды): им сравнивается состав выборки. fresh_items и owned_items — свежие товары, как у долей, и те из них, у
     чьего бренда установлена группа. Итогов обхода нет (база до них) — поля обхода пусты."""
-    runs: dict[str, list] = defaultdict(list)
-    for c in sorted(ids):
-        for run_at, rows in crawls.get(c, {}).items():
-            runs[run_at] += rows
-    order = sorted(runs)
-    last = order[-1] if order else None
-    full = [r for r in order if all(row["complete"] for row in runs[r])]
-    shops: dict[str, bool] = {}
-    for row in runs.get(last, []):
-        shops[row["shop"]] = shops.get(row["shop"], True) and bool(row["complete"])
+    paths = {path for path, category in settings.magnit_categories.items() if category in ids}
+    expected = {(shop, path) for shop in settings.magnit_shops for path in paths}
+    last = None
+    latest_rows: list[sqlite3.Row] = []
+    incomplete: set[str] = set()
+    full: list[str] = []
+    listed_by_run: dict[str, int] = {}
+    for run_at, rows in sorted(crawls.items()):
+        relevant = [row for row in rows if row["category_id"] in ids]
+        if not relevant and not expected:
+            continue
+        last, latest_rows = run_at, relevant
+        seen = {(row["shop"], row["path"]) for row in relevant}
+        incomplete = {shop for shop, _ in expected - seen}
+        incomplete.update(row["shop"] for row in relevant if not row["complete"])
+        if not incomplete:
+            full.append(run_at)
+        if relevant:
+            listed_by_run[run_at] = sum(row["products"] for row in relevant)
+    shops = {row["shop"] for row in latest_rows} | incomplete
     place = {s: i for i, s in enumerate(settings.magnit_shops)}
-    prev = [r for r in full if r < last] if last else []
+    prev = full[:-1] if full and full[-1] == last else full
     items = [(n, bool(b["tops"])) for b in brands for c, n in b["shelf"].items() if c in ids]
     return {"crawled_at": last[:10] if last else None,
-            "shops": [{"code": s, "name": settings.magnit_shop_names.get(s), "complete": ok}
-                      for s, ok in sorted(shops.items(), key=lambda s: (place.get(s[0], len(place)), s[0]))],
-            "partial": not all(shops.values()),
+            "shops": [{"code": s, "name": settings.magnit_shop_names.get(s), "complete": s not in incomplete}
+                      for s in sorted(shops, key=lambda s: (place.get(s, len(place)), s))],
+            "partial": bool(incomplete),
             "full_at": full[-1][:10] if full else None,
-            "listed": sum(row["products"] for row in runs[last]) if last else None,
-            "listed_prev_full": sum(row["products"] for row in runs[prev[-1]]) if prev else None,
+            "listed": listed_by_run.get(last) if last else None,
+            "listed_prev_full": listed_by_run[prev[-1]] if prev else None,
             "fresh_items": sum(n for n, _ in items), "owned_items": sum(n for n, owned in items if owned)}
 
 
