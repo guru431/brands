@@ -438,10 +438,11 @@ def _owners(raw: str | None) -> str:
     return ", ".join(json.loads(raw)) if raw else "—"
 
 
-def _resolve(ctx: Ctx, *, accept_held: bool) -> dict:
+def _resolve(ctx: Ctx, *, reviewed_build: int | None = None) -> dict:
     from brands import problems, resolve
 
-    result = resolve.run(ctx.con, ctx.settings, accept_held=accept_held)
+    result = (resolve.run(ctx.con, ctx.settings) if reviewed_build is None else
+              resolve.run(ctx.con, ctx.settings, reviewed_build=reviewed_build))
     if result.status == "held":
         # решение принимают по сменам верхнего владельца; добавленные звенья (их сотни) в запись не идут
         tops = [c for c in result.changes if c["entity"].startswith("top:")]
@@ -452,21 +453,28 @@ def _resolve(ctx: Ctx, *, accept_held: bool) -> dict:
             f"Сборка {result.build_id}: верхний владелец сменился у {result.stats['ratio_top']:.0%} брендов, снято "
             f"{result.stats['ratio_removed']:.0%} связей (порог {ctx.settings.breaker_ratio:.0%}). Смен верхнего "
             f"владельца — {len(tops)}: {shown}{' …' if len(tops) > 15 else ''}.",
-            f"Изменения — `change_log` сборки {result.build_id}. Верны — на debian `cd /opt/example/brands && "
-            f".venv/bin/python -m brands accept-held`; нет — исправить данные до следующей ночи.")
+            f"Изменения — `change_log` сборки {result.build_id}. Верны — на debian "
+            f"`/opt/example/brands/current/.venv/bin/python -m brands accept-held {result.build_id}`; "
+            f"нет — исправить данные до следующей ночи.")
     else:
         problems.clear(ctx.settings, "held")
-    return {"build": result.build_id, "status": result.status, **result.stats}
+    return {"build": result.build_id, "status": result.status,
+            **{key: value for key, value in result.stats.items() if key not in ("consolidated", "mark_status")}}
 
 
 @step("resolve", "собрать опубликованные связи и верхних владельцев (с предохранителем)")
 def step_resolve(ctx: Ctx) -> dict:
-    return _resolve(ctx, accept_held=False)
+    return _resolve(ctx)
 
 
-@step("accept-held", "пересобрать, приняв изменения, на которых сработал предохранитель")
-def step_accept_held(ctx: Ctx) -> dict:
-    return _resolve(ctx, accept_held=True)
+@command("accept-held", "принять проверенную остановленную сборку",
+         configure=lambda p: p.add_argument("build_id", type=int))
+def cmd_accept_held(ctx: Ctx, args) -> int:
+    import json
+
+    result = _resolve(ctx, reviewed_build=args.build_id)
+    print(json.dumps(result, ensure_ascii=False))
+    return int(result["status"] != "ok")
 
 
 @step("export", "выгрузить последнюю принятую сборку: JSON для сайта и датасет")
@@ -485,9 +493,13 @@ def step_site(ctx: Ctx) -> dict:
 
 @step("publish", "выложить собранный сайт на example.invalid (rsync)")
 def step_publish(ctx: Ctx) -> dict:
+    from brands import store
     from brands.site import publish
 
-    return publish.run(ctx.settings.site)
+    result = publish.run(ctx.settings.site)
+    if result.get("published") and "build" in result:
+        store.meta_set(ctx.con, "published_site_build", str(result["build"]))
+    return result
 
 
 @step("linkcheck", "проверить ссылки на статьи и отчёты, мёртвые заменить копией из Wayback")
@@ -502,6 +514,79 @@ def step_reports(ctx: Ctx) -> dict:
     from brands.steps import reports
 
     return reports.run(ctx.con, ctx.settings)
+
+
+def _declaration_explain_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("brand", help="идентификатор с адреса карточки /brand/<id>/")
+    parser.add_argument("manufacturer", help="название с этикетки")
+
+
+@command("review-priorities", "ранжировать спорные звенья по охвату полки", configure=_queue_args)
+def cmd_review_priorities(ctx: Ctx, args) -> int:
+    from brands.owner_queue import review_priorities
+
+    text = review_priorities(ctx.con, ctx.settings, limit=args.limit)
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+    else:
+        print(text, end="")
+    return 0
+
+
+@command("restore-check", "проверить восстановление сайта и очереди из копии",
+         configure=lambda p: p.add_argument("snapshot", type=Path))
+def cmd_restore_check(ctx: Ctx, args) -> int:
+    import json
+
+    from brands.recovery import check
+
+    print(json.dumps(check(args.snapshot), ensure_ascii=False))
+    return 0
+
+
+def _research_reference_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("metadata", type=Path, help="временный meta.json загрузчика")
+    parser.add_argument("--out", type=Path, required=True, help="куда записать обезличенный meta.json")
+
+
+@command("research-video-reference", "сохранить реквизиты видео для исследования",
+         configure=_research_reference_args)
+def cmd_research_video_reference(ctx: Ctx, args) -> int:
+    import datetime as dt
+    import json
+
+    from brands.fsutil import write_atomic
+
+    metadata = json.loads(args.metadata.read_text(encoding="utf-8-sig"))
+    video_id = metadata.get("video_id")
+    if not isinstance(video_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
+        raise ValueError("ожидается идентификатор видео YouTube")
+    date = dt.date.fromisoformat(metadata["upload_date"]).strftime("%Y%m%d")
+    duration = metadata.get("duration_sec")
+    safe = {"url": f"https://youtu.be/{video_id}", "video_id": video_id, "upload_date": date}
+    if type(duration) is int and duration > 0:
+        safe["duration_sec"] = duration
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(args.out, (json.dumps(safe, indent=2) + "\n").encode())
+    return 0
+
+
+@command("declaration-explain", "объяснить результат сверки изготовителя с декларациями",
+         configure=_declaration_explain_args)
+def cmd_declaration_explain(ctx: Ctx, args) -> int:
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from brands.norm import org_query
+    from brands.steps import declarations
+
+    uri = ctx.settings.declarations_path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as mirror:
+        mirror.row_factory = sqlite3.Row
+        result = declarations.explain(ctx.con, mirror, ctx.settings, args.brand, org_query(args.manufacturer))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
 
 
 @step("recheck", "срочно перепроверить звенья по сообщениям об ошибках")

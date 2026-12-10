@@ -26,7 +26,7 @@ def _snapshot(http: Http, url: str) -> str | None:
 def _batch(con: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
     """Следующие `limit` источников по кругу: продолжаем после последнего проверенного id. Пояснения ГИР БО не
     проверяются: проверка — это полная загрузка PDF до 18 МБ с сайта ФНС, а адрес документа там постоянный."""
-    query = ("SELECT id, url FROM source WHERE kind IN ('press', 'company_report') AND link_status != 'archived' "
+    query = ("SELECT id, url FROM source WHERE kind IN ('press', 'company_report') "
              "AND publisher != ? AND id {} ? ORDER BY id LIMIT ?")
     after = int(store.meta_get(con, "linkcheck_after_id") or 0)
     rows = con.execute(query.format(">"), (GIRBO, after, limit)).fetchall()
@@ -38,7 +38,7 @@ def _batch(con: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
 def run(con: sqlite3.Connection, http: Http, *, limit: int = 200) -> dict[str, int]:
     """blocked — robots.txt источника запрещает адрес или недоступен: статус ссылки не меняется, Wayback не
     спрашивается (запрет роботу — не признак мёртвой ссылки)."""
-    counts = {"checked": 0, "ok": 0, "archived": 0, "dead": 0, "blocked": 0}
+    counts = {"checked": 0, "ok": 0, "archived": 0, "dead": 0, "blocked": 0, "temporary": 0}
     for row in _batch(con, limit):
         counts["checked"] += 1
         counts[_check(con, http, row)] += 1
@@ -49,14 +49,16 @@ def run(con: sqlite3.Connection, http: Http, *, limit: int = 200) -> dict[str, i
 
 def _check(con: sqlite3.Connection, http: Http, row: sqlite3.Row) -> str:
     try:
-        alive = http.get(row["url"]).status < 400
+        status = http.get(row["url"]).status
     except RobotsDenied:
         return "blocked"
-    except FetchError:
-        alive = False
-    if alive:
-        con.execute("UPDATE source SET link_status = 'ok' WHERE id = ?", (row["id"],))
+    except FetchError as exc:
+        status = exc.status
+    if status is not None and 200 <= status < 400:
+        con.execute("UPDATE source SET link_status = 'ok', archive_url = NULL WHERE id = ?", (row["id"],))
         return "ok"
+    if status not in (404, 410):
+        return "temporary"
     snapshot = _snapshot(http, row["url"])
     if snapshot:
         con.execute("UPDATE source SET link_status = 'archived', archive_url = ? WHERE id = ?", (snapshot, row["id"]))

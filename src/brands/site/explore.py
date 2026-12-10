@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from brands import resolve
-from brands.site import pages, text
+from brands.site import market, pages, text
 from brands.site.data import Data
 
 RANK = {"registry": 3, "company_report": 2, "press": 1}
@@ -93,6 +93,10 @@ def brand_graph(d: Data, brand: dict) -> dict:
                        for c in brand["chains"]],
             # оговорки карточки: сравнение не выдаёт цепочку от этикетки или устаревшую за доказанную и свежую
             "answer": pages.answer_basis(brand),
+            "shelf_date": d.meta.get("shelf_date"),
+            "shelf": {c: {"name": d.categories[c]["name"], "url": d.category_url(c), "items": count,
+                          "total": market.whole(d, c), "share": text.share(market.pct(count, market.whole(d, c)))}
+                      for c, count in brand["shelf"].items() if c in d.categories and market.whole(d, c)},
             "chain_meta": [{"start": c["start"], "open": _open(c)} for c in brand["chains"]],
             "category": {"name": d.categories[category]["name"], "url": d.category_url(category)} if category else None}
 

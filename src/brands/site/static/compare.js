@@ -102,13 +102,14 @@
       }
     }
 
-    function mark(i) {
+    function mark(i, scroll) {
       active = i;
       for (var k = 0; k < list.children.length; k++) {
         list.children[k].setAttribute("aria-selected", k === i ? "true" : "false");
       }
       if (i >= 0) input.setAttribute("aria-activedescendant", list.id + "-" + i);
       else input.removeAttribute("aria-activedescendant");
+      if (scroll && i >= 0) list.children[i].scrollIntoView({ block: "nearest" });
     }
     function show(results) {
       items = results;
@@ -134,21 +135,26 @@
     }
     function search() {
       var q = input.value.trim(), my = ++seq;
-      if (q.length < 2) { show([]); say(""); return; }
+      if (!q) { show([]); say(""); return; }
       if (!engine) say("loading");
       searchEngine().then(function (e) {
         if (my !== seq || input.value.trim() !== q) return;
-        var found = e.search(q).slice(0, 8);
+        var found = e.search(q);
+        if (q.length === 1) found = found.filter(function (r) { return norm(r.n) === norm(q); });
+        found = found.slice(0, 8);
         show(found);
         say(found.length ? "found" : "none", found.length);
       }).catch(function () { if (my === seq) { show([]); say("error"); } });
     }
     input.addEventListener("focus", function () { searchEngine().catch(function () {}); });
-    input.addEventListener("input", search);
+    input.addEventListener("input", function () {
+      if (picks[side]) unpick(side, true);
+      search();
+    });
     input.addEventListener("keydown", function (ev) {
       var n = items.length;
-      if (ev.key === "ArrowDown" && n) { ev.preventDefault(); mark((active + 1) % n); }
-      else if (ev.key === "ArrowUp" && n) { ev.preventDefault(); mark((active - 1 + n) % n); }
+      if (ev.key === "ArrowDown" && n) { ev.preventDefault(); mark((active + 1) % n, true); }
+      else if (ev.key === "ArrowUp" && n) { ev.preventDefault(); mark((active - 1 + n) % n, true); }
       else if (ev.key === "Enter" && n) { ev.preventDefault(); pick(active >= 0 ? active : 0); }
       else if (ev.key === "Escape") { cancel(); }
     });
@@ -163,12 +169,12 @@
     return box;
   }
 
-  function unpick(side) {
+  function unpick(side, keepText) {
     req[side]++;
     delete picks[side];
     delete graphs[side];
     failed[side] = null;
-    ui.inputs[side].value = "";
+    if (!keepText) ui.inputs[side].value = "";
     save();
     render();
   }
@@ -299,6 +305,29 @@
     return col;
   }
 
+  function shelfComparison(a, b) {
+    var left = a.shelf || {}, right = b.shelf || {};
+    var common = Object.keys(left).filter(function (id) { return right[id] && left[id].total === right[id].total; });
+    if (!common.length || a.shelf_date !== b.shelf_date) return;
+    var table = el("table", "groups"), head = el("tr"), body = el("tbody");
+    ["Ниша", brandName("a"), brandName("b")].forEach(function (name) { head.appendChild(el("th", "", name)); });
+    var header = el("thead");
+    header.appendChild(head);
+    table.append(header, body);
+    common.forEach(function (id) {
+      var row = el("tr"), name = el("th");
+      name.setAttribute("scope", "row");
+      name.appendChild(link(left[id].name, left[id].url));
+      row.appendChild(name);
+      [left[id], right[id]].forEach(function (n) {
+        row.appendChild(el("td", "", n.items + " из " + n.total + " · " + n.share));
+      });
+      body.appendChild(row);
+    });
+    var date = a.shelf_date ? " на " + a.shelf_date.split("-").reverse().join(".") : "";
+    ui.notes.append(el("h2", "", "Товары в общих нишах"), el("p", "muted", "Выборка каталога «Магнита»" + date + "."), table);
+  }
+
   function render() {
     ui.cols.textContent = "";
     ui.graph.textContent = "";
@@ -365,6 +394,7 @@
       }
     });
     ui.cols.append(column("a", common), column("b", common));
+    shelfComparison(a, b);
     var show = el("button", "btn", "Показать на графе");
     show.type = "button";
     show.addEventListener("click", function () {

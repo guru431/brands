@@ -12,12 +12,10 @@ from brands.db import tx
 from brands.http import FetchError
 from brands.norm import org_forms, org_query
 from brands.sources.egrul import EgrulError, EgrulLimit, EgrulServiceError, OrgCandidate
-from brands.sources.gleif import LeiRecord, is_person, name_key
+from brands.sources.gleif import VALID_LEI, LeiRecord, is_person, name_key
 from brands.steps import foreign, owners
 
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
-# LEI действует: выдан или переводится к другому оператору (перевод на действие кода не влияет).
-VALID_LEI = ("ISSUED", "PENDING_TRANSFER", "PENDING_ARCHIVAL")
 RETRY_DAYS = 30
 # Доля лимита ЕГРЮЛ за запуск, которую шаг может потратить: остаток — шагу owners, он идёт следом в том же цикле.
 # Без остатка владельцы новых изготовителей ищутся лишь следующими ночами, и цепочки, достроенные позже, сдвигают
@@ -58,8 +56,9 @@ def exact_org(con: sqlite3.Connection, egrul, name: str) -> str | None:
     exact = _same_name(found, query)
     forms = org_forms(name)
     if (found is None or len(exact) > 1) and len(forms) == 1:
-        exact = [c for c in _same_name(egrul.search_exact(name), query)
-                 if forms & (org_forms(c.name_short or "") | org_forms(c.name_full or ""))]
+        exact = _same_name(egrul.search_exact(name), query)
+    if len(forms) == 1:
+        exact = [c for c in exact if forms & (org_forms(c.name_short or "") | org_forms(c.name_full or ""))]
     return _save_org(con, exact[0]) if len(exact) == 1 else None
 
 
@@ -122,12 +121,18 @@ def run(con: sqlite3.Connection, egrul, settings, gleif=None) -> dict[str, int]:
               "stopped": 0}
     retry = clock.days_ago_iso(RETRY_DAYS)
     marks = ", ".join("?" * len(_CARD_OUTCOMES))
+    with tx(con):
+        con.execute(f"UPDATE maker_check SET org_id = NULL WHERE outcome IN ({marks}) AND org_id IN ("
+                    "SELECT o.id FROM org o LEFT JOIN org_card c ON c.org_id = o.id "
+                    "WHERE o.kind = 'ru' AND (o.status = 'liquidated' OR (o.name = o.inn AND c.org_id IS NULL)))",
+                    _CARD_OUTCOMES)
     rows = con.execute(f"SELECT inn, rejected, rejected_at, outcome FROM maker_check WHERE outcome IN ({marks}) "
                        f"AND inn IS NOT NULL AND org_id IS NULL", _CARD_OUTCOMES).fetchall()
     # у replaced прежнее звено уже снято (makers.label_orgs) — до выписки нового ИНН у бренда нет производителя
     first = {r[0] for r in rows if r[3] == "replaced"}
     for inn in sorted(_waiting(rows, retry), key=lambda inn: inn not in first):
-        known = con.execute("SELECT id FROM org WHERE id = ? AND status = 'active'", (store.ru_org_id(inn),)).fetchone()
+        known = con.execute("SELECT id FROM org JOIN org_card ON org_card.org_id = org.id "
+                            "WHERE id = ? AND status = 'active'", (store.ru_org_id(inn),)).fetchone()
         if known:  # юрлицо уже заведено по выписке (шаг owners, другая пара) — выписка не нужна
             with tx(con):
                 con.execute("UPDATE maker_check SET org_id = ?, rejected = NULL, rejected_at = NULL "
@@ -150,7 +155,9 @@ def run(con: sqlite3.Connection, egrul, settings, gleif=None) -> dict[str, int]:
             counts["errors"] += 1
             continue
         if card.liquidated:
-            _reject(con, "inn", inn, LIQUIDATED)
+            with tx(con):
+                owners.upsert_card_org(con, card)
+                _reject(con, "inn", inn, LIQUIDATED)
             counts["rejected"] += 1
             continue
         with tx(con):

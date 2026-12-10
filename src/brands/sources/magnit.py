@@ -14,7 +14,7 @@ _LDJSON_RE = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</sc
 _NUXT_RE = re.compile(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', re.S)
 _NUXT_REFS = ("Ref", "ShallowRef", "Reactive", "ShallowReactive")
 # Поля Product, которые читает parse_product; отзывы (review — с именами авторов), цены и остальное не хранятся.
-_KEEP = ("@context", "@type", "@id", "name", "sku", "url", "brand", "manufacturer")
+_KEEP = ("@id", "name", "sku", "url", "brand", "manufacturer")
 INDIVIDUAL = "индивидуальный предприниматель"
 
 
@@ -107,7 +107,13 @@ def product_only(body: bytes) -> bytes:
     заменяется подписью. Повторное применение ничего не меняет; нет Product — пустое тело."""
     blocks = []
     for product in _ld_products(body.decode("utf-8", errors="replace")):
-        kept = {k: product[k] for k in _KEEP if k in product}
+        kept = {"@type": "Product"}
+        for key in _KEEP:
+            value = product.get(key)
+            if key in ("brand", "manufacturer"):
+                value = _name(value)
+            if isinstance(value, str) or (key == "sku" and type(value) is int):
+                kept[key] = value
         if is_individual(_name(kept.get("manufacturer"))):
             kept["manufacturer"] = INDIVIDUAL
         data = json.dumps(kept, ensure_ascii=False).replace("</", "<\\/")

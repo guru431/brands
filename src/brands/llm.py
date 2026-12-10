@@ -16,12 +16,13 @@ _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 EXTRACT_SYSTEM = (
     "Ты извлекаешь из текста факты о владении компанией-субъектом, указанной пользователем. Нужны только "
     "утверждения самого текста: кто владеет субъектом (relation=owner) и обращаются ли акции субъекта на бирже "
-    "(relation=listed). Для каждого факта — дословная цитата из текста: одно-два предложения или строка таблицы — "
+    "(relation=listed). Явное сообщение, что конкретная компания перестала владеть субъектом, обозначь "
+    "relation=owner_ended и укажи эту компанию. Для каждого факта — дословная цитата из текста: одно-два предложения или строка таблицы — "
     "подряд, без изменений, пропусков и многоточий. "
     "Если владелец — человек, укажи object_type=person, а object_name оставь пустым. date — день, с которого "
     "владелец владеет субъектом, если текст его называет; дата отчёта или таблицы («по состоянию на …») — не он, "
     "тогда null. Ничего не додумывай. "
-    'Ответ — только JSON вида {"claims": [{"relation": "owner|listed", "object_name": "", '
+    'Ответ — только JSON вида {"claims": [{"relation": "owner|owner_ended|listed", "object_name": "", '
     '"object_type": "company|person|state|fund", "object_country": "ISO-код страны или null", '
     '"share": <процент или null>, "date": "YYYY-MM-DD или null", "quote": ""}]}.'
 )
@@ -125,7 +126,7 @@ def extract_ownership(llm, *, subject: str, text: str) -> list[ExtractedClaim]:
         if not isinstance(item, dict):
             continue
         relation, kind = item.get("relation"), item.get("object_type")
-        if relation not in ("owner", "listed") or kind not in ("company", "person", "state", "fund"):
+        if relation not in ("owner", "owner_ended", "listed") or kind not in ("company", "person", "state", "fund"):
             continue
         share = item.get("share")
         date = _str(item.get("date"))

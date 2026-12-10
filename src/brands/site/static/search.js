@@ -51,13 +51,14 @@
   }
   function preload() { load().catch(function () {}); }
 
-  function select(i) {
+  function select(i, scroll) {
     active = i;
     for (var k = 0; k < list.children.length; k++) {
       list.children[k].setAttribute("aria-selected", k === i ? "true" : "false");
     }
     if (i >= 0) input.setAttribute("aria-activedescendant", "q-opt-" + i);
     else input.removeAttribute("aria-activedescendant");
+    if (scroll && i >= 0) list.children[i].scrollIntoView({ block: "nearest" });
   }
   function render(results) {
     items = results;
@@ -108,11 +109,13 @@
   function cancel() { seq++; render([]); say(""); }
   function search() {
     var q = input.value.trim(), my = ++seq;
-    if (q.length < 2) { render([]); say(""); return; }
+    if (!q) { render([]); say(""); return; }
     if (!engine) say("loading");
     load().then(function () {
       if (my !== seq || input.value.trim() !== q) return;
-      var found = engine.search(q).slice(0, 10);
+      var found = engine.search(q);
+      if (q.length === 1) found = found.filter(function (r) { return r.t === "b" && norm(r.n) === norm(q); });
+      found = found.slice(0, 10);
       found.sort(function (a, b) { return ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
       render(found);
       say(found.length ? "found" : "none", found.length);
@@ -122,8 +125,8 @@
   input.addEventListener("focus", preload);
   input.addEventListener("input", search);
   input.addEventListener("keydown", function (ev) {
-    if (ev.key === "ArrowDown" && items.length) { ev.preventDefault(); select((active + 1) % items.length); }
-    else if (ev.key === "ArrowUp" && items.length) { ev.preventDefault(); select((active - 1 + items.length) % items.length); }
+    if (ev.key === "ArrowDown" && items.length) { ev.preventDefault(); select((active + 1) % items.length, true); }
+    else if (ev.key === "ArrowUp" && items.length) { ev.preventDefault(); select((active - 1 + items.length) % items.length, true); }
     else if (ev.key === "Escape") { cancel(); }
   });
   input.form.addEventListener("submit", function (ev) { ev.preventDefault(); go(active >= 0 ? active : 0); });

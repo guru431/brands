@@ -435,7 +435,12 @@ class Egrul:
         token = self._json(posted).get("t")
         if not token:
             raise self._down(f"поиск «{query}»: нет токена в ответе")
-        return self._json(self._get(f"search-result/{token}", r="1", _="1")).get("rows") or []
+        response = self._json(self._get(f"search-result/{token}", r="1", _="1"))
+        rows = response.get("rows")
+        if (response.get("status") in ("wait", "pending", "error") or response.get("errors")
+                or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)):
+            raise self._down(f"поиск «{query}»: нет итогового списка строк в ответе")
+        return rows
 
     def search(self, query: str, *, region: str = "") -> tuple[list[OrgCandidate], bytes]:
         rows = self._rows(query, region)

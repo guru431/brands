@@ -26,6 +26,7 @@ NOT_OWNERS = re.compile(r"регистратор|реестродержател|
 # «связанные стороны» и «уставный капитал» бывают шапкой таблицы дочерних обществ и сумм (решение владельца 2026-10-14).
 HEADER_WORDS = re.compile(r"акционер|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар",
                           re.IGNORECASE)
+OTHER_TABLE = re.compile(r"поставщик\w*|покупател\w*|подрядчик\w*|дебитор\w*|кредитор\w*", re.IGNORECASE)
 HEADER = 500  # символов нормализованного текста перед цитатой, где ищется шапка
 # Строка о руководстве шапкой таблицы акционеров не оправдывается: «Генеральный директор — …» под ней не физлицо-владелец.
 OFFICERS = re.compile(r"директор|руководител|бухгалтер|председател|правлени|наблюдательн", re.IGNORECASE)
@@ -97,8 +98,8 @@ def _date(value: str) -> dt.date | None:
         return None
 
 
-def _current_period(quote: str, text: str, as_of: str | None) -> bool:
-    """Сравнительная таблица и закрытый период владения — не владельцы на дату отчёта."""
+def _current_period(quote: str, before: str, as_of: str | None) -> bool:
+    """Период конкретного вхождения цитаты."""
     if as_of is None:
         return True
     cutoff = dt.date.fromisoformat(as_of)
@@ -106,17 +107,10 @@ def _current_period(quote: str, text: str, as_of: str | None) -> bool:
                if (start := _date(match[1])) is not None and (end := _date(match[2])) is not None]
     if periods and not any(start <= cutoff <= end for start, end in periods):
         return False
-    full, said = normalize_text(text), normalize_text(quote)
-    at = full.find(said)
-    while at >= 0:
-        window = full[max(0, at - HEADER):at + len(said)]
-        snapshots = [date for match in _AS_OF.finditer(window)
-                     if HEADER_WORDS.search(window[max(0, match.start() - HEADER):match.start()])
-                     and (date := _date(match[1])) is not None]
-        if not snapshots or snapshots[-1] == cutoff:
-            return True
-        at = full.find(said, at + 1)
-    return False
+    window = before + quote
+    snapshots = [date for match in _AS_OF.finditer(window)
+                 if HEADER_WORDS.search(window[:match.start()]) and (date := _date(match[1])) is not None]
+    return not snapshots or snapshots[-1] == cutoff
 
 
 def accept(holder: Holder, text: str, *, as_of: str | None = None) -> bool:
@@ -126,9 +120,7 @@ def accept(holder: Holder, text: str, *, as_of: str | None = None) -> bool:
     «Аудитор Общества — ООО …» — владельцем. У компании название стоит в цитате целиком (одно общее слово с чужим
     названием не в счёт) и несёт признак юрлица — российскую ОПФ или иностранную форму: без него это может быть
     человек, которого LLM назвала компанией («Иванов Б.В.»)."""
-    if not verify_quote(holder.quote, text) or not _about_owners(holder.quote, text):
-        return False
-    if not _current_period(holder.quote, text, as_of):
+    if not verify_quote(holder.quote, text) or not _about_owners(holder.quote, text, as_of):
         return False
     if holder.object_type != "company":
         return True
@@ -137,22 +129,25 @@ def accept(holder: Holder, text: str, *, as_of: str | None = None) -> bool:
     return _has_form(holder.object_name) if _russian(holder) else foreign_holder_is_org(holder.object_name)
 
 
-def _about_owners(quote: str, text: str) -> bool:
+def _about_owners(quote: str, text: str, as_of: str | None) -> bool:
     """Цитата говорит о владельцах: слово из KEYWORDS в ней самой — или, у строки таблицы, слово из HEADER_WORDS в шапке
     не дальше HEADER символов перед ней. Регистратор и аудитор запрещены и в цитате, и в этом окне; строка о директоре
     или правлении без слова о владельцах не принимается."""
     said = normalize_text(quote)
     if NOT_OWNERS.search(said):
         return False
-    if KEYWORDS.search(said):
-        return True
-    if OFFICERS.search(said):
+    own_words = KEYWORDS.search(said)
+    if not own_words and OFFICERS.search(said):
         return False
     full = normalize_text(text)
     at = full.find(said)
     while at >= 0:
         window = full[max(0, at - HEADER):at]
-        if HEADER_WORDS.search(window) and not NOT_OWNERS.search(window):
+        headers = list(HEADER_WORDS.finditer(window))
+        exclusions = list(OTHER_TABLE.finditer(window))
+        under_owner_header = bool(headers) and (not exclusions or headers[-1].start() > exclusions[-1].start())
+        if ((own_words or under_owner_header and not NOT_OWNERS.search(window))
+                and _current_period(said, window, as_of)):
             return True
         at = full.find(said, at + 1)
     return False
@@ -191,9 +186,9 @@ def _target(con: sqlite3.Connection, holder: Holder, resolve_ru) -> str | None:
             return resolve_ru(searchable_name(holder.object_name, holder.quote)) if resolve_ru else None
         except store.StoreError:  # кандидат с испорченным ИНН — связи нет
             return None
-    found = store.find_org_by_name(con, holder.object_name, holder.object_country)
-    if found:
-        return found
+    matches = store.foreign_org_matches(con, holder.object_name, holder.object_country)
+    if matches:
+        return matches[0] if len(matches) == 1 else None
     latin = None if _CYRILLIC.search(holder.object_name) else holder.object_name
     return store.upsert_org(con, store.Org(
         id=store.foreign_org_id(country=holder.object_country, name=holder.object_name), name=holder.object_name,

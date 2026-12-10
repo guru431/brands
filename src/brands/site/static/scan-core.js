@@ -69,12 +69,17 @@
     var title = String(product.product_name || "").trim();
     var names = String(product.brands || "").split(",").map(function (n) { return n.trim(); }).filter(Boolean);
     if (!names.length) return { state: "no_brand", product: title };
+    var entries = [], labels = [], seen = new Set();
     for (var i = 0; i < names.length; i++) {
       var key = matchKey(names[i]);
       if (Object.prototype.hasOwnProperty.call(index, key)) {
-        return { state: "found", brand: names[i], product: title, entries: index[key] };
+        labels.push(names[i]);
+        index[key].forEach(function (entry) {
+          if (!seen.has(entry.u)) { seen.add(entry.u); entries.push(entry); }
+        });
       }
     }
+    if (entries.length) return { state: "found", brand: labels.join(", "), product: title, entries: entries };
     return { state: "unknown_brand", brand: names[0], product: title };
   }
 

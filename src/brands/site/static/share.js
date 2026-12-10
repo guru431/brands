@@ -43,11 +43,32 @@
     return b;
   }
 
+  document.querySelectorAll("[data-copy-edge]").forEach(function (anchor) {
+    anchor.addEventListener("click", function (event) {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+      event.preventDefault();
+      var url = new URL(anchor.getAttribute("href"), window.location.href);
+      navigator.clipboard.writeText(url.href).then(function () {
+        anchor.nextElementSibling.textContent = LINK.done;
+      }, function () { window.location.hash = url.hash; });
+    });
+  });
+
   Array.prototype.forEach.call(document.querySelectorAll("div.share-actions"), function (box) {
     var url = box.getAttribute("data-share-url"), text = box.getAttribute("data-share-text");
     var title = box.getAttribute("data-share-title") || "";
     var status = el("span", "share-status");
     status.setAttribute("aria-live", "polite");
+    var actions = box;
+    if (box.getAttribute("data-share-menu") !== null) {
+      var menu = el("details", "share-menu"), trigger = el("summary", "btn", "Поделиться");
+      actions = el("div", "share-options");
+      menu.append(trigger, actions);
+      box.appendChild(menu);
+      menu.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && menu.open) { menu.open = false; trigger.focus(); }
+      });
+    }
     var buttons = [button("Скопировать ссылку", function () { copy(url, status, LINK); }),
                    button("Скопировать справку", function () { copy(text, status, NOTE); })];
     var nav = window.navigator;
@@ -59,8 +80,8 @@
         });
       }));
     }
-    buttons.forEach(function (b) { box.appendChild(b); });
-    box.appendChild(status);
+    buttons.forEach(function (b) { actions.appendChild(b); });
+    actions.appendChild(status);
     box.hidden = false;
   });
 })();

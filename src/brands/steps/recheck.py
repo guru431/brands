@@ -12,7 +12,7 @@ from brands.evidence import mentions_any
 from brands.http import FetchError, RobotsDenied
 from brands.llm import LlmError
 from brands.norm import match_key, org_query
-from brands.sources import fsa
+from brands.sources import fsa, rospatent
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER as GIRBO, GirboError
 from brands.steps import foreign, gaps, girbo, manufacturers, owners, reports, shelf
@@ -25,8 +25,9 @@ def _source(con: sqlite3.Connection, claim: dict) -> sqlite3.Row:
 
 
 def _same_claim(con: sqlite3.Connection, claim: dict, source_id: int) -> bool:
-    return con.execute("SELECT 1 FROM claim WHERE subject = ? AND relation = ? AND object = ? AND source_id = ?",
-                       (claim["subject"], claim["relation"], claim["object"], source_id)).fetchone() is not None
+    row = con.execute("SELECT share_exact FROM claim WHERE subject = ? AND relation = ? AND object = ? AND source_id = ?",
+                      (claim["subject"], claim["relation"], claim["object"], source_id)).fetchone()
+    return row is not None and store.same_share(row["share_exact"], claim["share_exact"])
 
 
 def _egrul(con, claim, ctx):
@@ -45,7 +46,7 @@ def _egrul(con, claim, ctx):
         owners.apply_card(con, org_id, card, source_id)
     if _same_claim(con, claim, source_id):
         return CONFIRMED, f"выписка ЕГРЮЛ, источник {source_id}"
-    return REFUTED, f"в свежей выписке ЕГРЮЛ связи нет (источник {source_id})"
+    return REFUTED, f"свежая выписка ЕГРЮЛ не подтверждает связь с прежней долей (источник {source_id})"
 
 
 def _gleif(con, claim, ctx):
@@ -65,7 +66,7 @@ def _rospatent(con, claim, ctx):
     row = con.execute("SELECT * FROM tm_registry WHERE reg_no = ?", (claim["subject"][3:],)).fetchone()
     if row is None:
         return UNAVAILABLE, "знака нет в загруженном реестре Роспатента"
-    if not row["actual"] or row["holder_is_person"]:
+    if not rospatent.is_current(row["actual"], row["expiry_date"]) or row["holder_is_person"]:
         return REFUTED, "знак не действует по реестру Роспатента"
     found = (f"ru:{row['holder_inn']}" if row["holder_inn"]
              else store.find_org_by_name(con, row["holder_name"] or "", row["holder_country"]))
@@ -83,11 +84,15 @@ def _retailer(con, claim, ctx):
         return UNAVAILABLE, "карточки товара больше нет в данных полки"
     counts = {"products": 0, "skipped": 0, "brands_new": 0}
     shelf.read_product(con, ctx.http, ctx.settings, ctx.settings.magnit_shops[0], urlsplit(url).path,
-                       item["category_id"], counts, max_age_days=0, on_shelf=False)
+                       item["category_id"], counts, max_age_days=0, on_shelf=False, expected_sku=item["sku"])
+    if counts.get("replaced"):
+        return REFUTED, "по адресу карточки теперь опубликован другой товар"
     if not counts["products"]:
         return UNAVAILABLE, "карточка товара не открылась"
-    now = con.execute("SELECT manufacturer_norm FROM shelf_item WHERE retailer = ? AND sku = ?",
+    now = con.execute("SELECT manufacturer_norm, brand_id FROM shelf_item WHERE retailer = ? AND sku = ?",
                       (item["retailer"], item["sku"])).fetchone()
+    if now and f"brand:{now['brand_id']}" != claim["subject"]:
+        return REFUTED, "карточка товара теперь называет другую марку"
     retailer_inns = [inn for inns in ctx.settings.retailer_inns.values() for inn in inns]
     org = makers.label_orgs(con, retailer_inns).get((claim["subject"].removeprefix("brand:"), now[0] if now else None))
     if org and f"org:{org}" == claim["object"]:  # юрлицо пары — по тому же правилу, что у сборки
@@ -191,7 +196,7 @@ def _press(con, claim, ctx):
     mismatch = None  # последнее чтение, где отношение есть, а доля другая: (доля, принятые записи)
     for _ in range(gaps.ATTEMPTS):  # долю LLM то называет, то пропускает — расхождение перечитывается
         try:  # те же вопросы LLM и правила приёма, что при сборе: владелец из записи файла, повтор при пересказе
-            accepted, _ = gaps.extract(ctx.llm, org, page, text, names)
+            accepted, rejected = gaps.extract(ctx.llm, org, page, text, names)
         except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей со страницы
             return UNAVAILABLE, f"LLM: {type(exc).__name__}"
         shares = _page_shares(claim, keys, accepted)
@@ -200,6 +205,8 @@ def _press(con, claim, ctx):
         if shares:
             mismatch = shares[0], accepted
         elif mismatch is None:
+            if rejected and not accepted:
+                return UNAVAILABLE, "извлечённые сведения требуют повторной проверки цитаты"
             break  # отношения на странице нет — перечитывать нечего
     if mismatch:  # отношение страница подтверждает, долю — нет: это её слово, а не заглушка без названия
         return REFUTED, (_share_detail("на странице", mismatch[0], claim["share_exact"]) + "; "
@@ -320,6 +327,9 @@ def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
         con.executemany("INSERT INTO claim_check(claim_id, checked_at, result, detail) VALUES (?, ?, ?, ?)",
                         [(c["id"], now, result, detail) for c, result, detail in results])
         con.execute("UPDATE recheck SET done_at = ?, result = ? WHERE edge_key = ?", (now, edge, key))
+        if edge == REFUTED:
+            con.execute("INSERT INTO recheck_notice(edge_key, corrected) VALUES (?, ?)",
+                        (key, bool(_edge_claims(con, key))))
     return edge
 
 
@@ -327,7 +337,6 @@ def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
     counts = {"edges": 0, CONFIRMED: 0, REFUTED: 0, UNAVAILABLE: 0, "stopped": 0}
     queue = [r[0] for r in con.execute("SELECT edge_key FROM recheck WHERE done_at IS NULL "
                                        "ORDER BY requested_at, edge_key LIMIT ?", (ctx.settings.recheck_max,))]
-    removed, corrected = [], []
     for key in queue:
         try:
             result = check_edge(con, key, ctx)
@@ -336,12 +345,14 @@ def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
             break
         counts["edges"] += 1
         counts[result] += 1
-        if result == REFUTED:  # действующее утверждение после опровержения — из новой версии источника, с новой долей
-            (corrected if _edge_claims(con, key) else removed).append(key)
+    pending = con.execute("SELECT id, edge_key, corrected FROM recheck_notice ORDER BY id LIMIT 20").fetchall()
+    removed = [r["edge_key"] for r in pending if not r["corrected"]]
+    corrected = [r["edge_key"] for r in pending if r["corrected"]]
     parts = [f"{title} — {len(keys)} ({when}):\n" + "\n".join("• " + reports.describe(con, k) for k in keys)
              for title, keys, when in (("источник больше не подтверждает", removed, "снимутся этой ночью"),
                                        ("доля исправлена по новой версии источника", corrected,
                                         "выйдут с новой долей этой ночью")) if keys]
-    if parts:
-        notify.send(f"brands: по сообщениям перепроверено звеньев — {counts['edges']}, " + ";\n".join(parts))
+    if parts and notify.send(f"brands: результаты перепроверки по сообщениям — {len(pending)}, " + ";\n".join(parts)):
+        with tx(con):
+            con.executemany("DELETE FROM recheck_notice WHERE id = ?", [(r["id"],) for r in pending])
     return counts

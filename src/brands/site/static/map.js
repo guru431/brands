@@ -132,13 +132,14 @@
     return out.slice(0, LIMIT).map(function (x) { return x.e; });
   }
 
-  function select(i) {
+  function select(i, scroll) {
     active = i;
     for (var k = 0; k < list.children.length; k++) {
       list.children[k].setAttribute("aria-selected", k === i ? "true" : "false");
     }
     if (i >= 0) input.setAttribute("aria-activedescendant", "map-opt-" + i);
     else input.removeAttribute("aria-activedescendant");
+    if (scroll && i >= 0) list.children[i].scrollIntoView({ block: "nearest" });
   }
   function span(cls, text) {
     var s = document.createElement("span");
@@ -261,7 +262,8 @@
   }
   /* Участок из адреса: #g= — сразу по SVG, #b= — после загрузки индекса. Испорченный адрес карту не трогает. */
   function fromHash() {
-    var m = /^#([gb])=(.+)$/.exec(location.hash), key, my;
+    var hash = location.hash, my = ++seq, m = /^#([gb])=(.+)$/.exec(hash), key;
+    say("");
     if (!m) return;
     try { key = decodeURIComponent(m[2]); } catch (err) { return; }
     if (m[1] === "g") {
@@ -269,10 +271,9 @@
       if (e) show(e);
       return;
     }
-    my = ++seq;
     if (!entries) say("loading");
     load().then(function () {
-      if (my !== seq) return;
+      if (my !== seq || location.hash !== hash) return;
       say("");
       if (byKey["b=" + key]) show(byKey["b=" + key]);
     }).catch(function () { if (my === seq) { again = fromHash; say("error"); } });
@@ -281,8 +282,8 @@
   input.addEventListener("focus", function () { load().catch(function () {}); });
   input.addEventListener("input", search);
   input.addEventListener("keydown", function (ev) {
-    if (ev.key === "ArrowDown" && found.length) { ev.preventDefault(); select((active + 1) % found.length); }
-    else if (ev.key === "ArrowUp" && found.length) { ev.preventDefault(); select((active - 1 + found.length) % found.length); }
+    if (ev.key === "ArrowDown" && found.length) { ev.preventDefault(); select((active + 1) % found.length, true); }
+    else if (ev.key === "ArrowUp" && found.length) { ev.preventDefault(); select((active - 1 + found.length) % found.length, true); }
     else if (ev.key === "Enter" && found.length) { ev.preventDefault(); choose(active >= 0 ? active : 0); }
     else if (ev.key === "Escape") { seq++; render([]); say(""); }
   });
@@ -296,6 +297,7 @@
   window.addEventListener("hashchange", function () {
     if (location.hash) fromHash();
     else if (current) overview();
+    else { seq++; say(""); }
   });
   /* Браузер сам прокручивает к дереву с id из адреса — после загрузки участок снова ставится в середину. */
   window.addEventListener("load", function () { if (current) reveal(current); });

@@ -21,8 +21,11 @@ def label_orgs(con: sqlite3.Connection, retailer_inns: Collection[str]) -> dict[
     retailers = {f"ru:{inn}" for inn in retailer_inns}
     out: dict[tuple[str, str], str | None] = {}
     for brand_id, norm, outcome, checked_org, prior in con.execute(
-            "SELECT DISTINCT s.brand_id, s.manufacturer_norm, k.outcome, k.org_id, m.org_id FROM shelf_item s "
+            "SELECT DISTINCT s.brand_id, s.manufacturer_norm, k.outcome, "
+            "CASE WHEN o.status = 'liquidated' OR (o.kind = 'ru' AND o.name = o.inn AND c.org_id IS NULL) "
+            "THEN NULL ELSE k.org_id END, m.org_id FROM shelf_item s "
             "LEFT JOIN maker_check k ON k.brand_id = s.brand_id AND k.name_norm = s.manufacturer_norm "
+            "LEFT JOIN org o ON o.id = k.org_id LEFT JOIN org_card c ON c.org_id = o.id "
             "LEFT JOIN manufacturer_name m ON m.name_norm = s.manufacturer_norm AND m.status = 'resolved' "
             "WHERE COALESCE(s.manufacturer_norm, '') != ''"):
         if outcome in OWN_ORG:

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brands import clock
+from brands.db import tx
 from brands.fsutil import write_atomic
 from brands.norm import latin_lookalikes, match_key, slugify
 from brands.persons import is_person_inn
@@ -72,18 +73,23 @@ def foreign_org_id(*, country: str | None, reg_no: str | None = None, lei: str |
 
 
 def add_source(con: sqlite3.Connection, *, url: str, kind: str, publisher: str, content: bytes,
-               published_at: str | None = None) -> int:
+               published_at: str | None = None, retrieved_at: str | None = None) -> int:
     if kind not in SOURCE_KINDS:
         raise StoreError(f"неизвестный тип источника: {kind}")
     sha = hashlib.sha256(content).hexdigest()
-    con.execute(
-        "INSERT INTO source(url, kind, publisher, published_at, retrieved_at, content_sha256) "
-        "VALUES (?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(url, content_sha256) DO UPDATE SET retrieved_at = excluded.retrieved_at",
-        (url, kind, publisher, published_at, clock.now_iso(), sha),
-    )
-    row = con.execute("SELECT id FROM source WHERE url = ? AND content_sha256 = ?", (url, sha)).fetchone()
-    return int(row["id"])
+    with tx(con):
+        seen = con.execute(
+            "INSERT INTO source(url, kind, publisher, published_at, retrieved_at, content_sha256) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(url, content_sha256) DO UPDATE SET retrieved_at = excluded.retrieved_at "
+            "WHERE excluded.retrieved_at >= source.retrieved_at RETURNING id",
+            (url, kind, publisher, published_at, retrieved_at or clock.now_iso(), sha),
+        ).fetchone()
+        if seen:
+            con.execute("INSERT OR REPLACE INTO source_observation(source_id) VALUES (?)", (seen[0],))
+            return int(seen[0])
+        row = con.execute("SELECT id FROM source WHERE url = ? AND content_sha256 = ?", (url, sha)).fetchone()
+        return int(row["id"])
 
 
 def same_share(a: float | None, b: float | None) -> bool:
@@ -179,16 +185,22 @@ def find_foreign_org(con: sqlite3.Connection, country: str | None, reg_no: str |
 
 
 def find_org_by_name(con: sqlite3.Connection, name: str, country: str | None) -> str | None:
+    matches = foreign_org_matches(con, name, country)
+    return matches[0] if len(matches) == 1 else None
+
+
+def foreign_org_matches(con: sqlite3.Connection, name: str, country: str | None) -> list[str]:
     key = match_key(name)
     if not key:
-        return None
-    rows = con.execute("SELECT id, name, name_en, country FROM org WHERE kind = 'foreign'").fetchall()
+        return []
+    rows = con.execute("SELECT id, name, name_en, country FROM org WHERE kind = 'foreign'")
+    matches = []
     for row in rows:
-        if country and row["country"] and row["country"] != country:
+        if country and row["country"] != country:
             continue
         if key in (match_key(row["name"]), match_key(row["name_en"] or "")):
-            return row["id"]
-    return None
+            matches.append(row["id"])
+    return matches
 
 
 def _new_brand(con: sqlite3.Connection, name: str, key: str, category_id: str, created_at: str,

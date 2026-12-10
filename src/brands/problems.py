@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from brands import clock
@@ -22,20 +24,32 @@ def load(settings) -> dict[str, dict]:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
+@contextmanager
+def _edit(settings):
+    path = _path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path.with_suffix(".lock"), timeout=30)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        previous = load(settings)
+        current = dict(previous)
+        yield current
+        if current != previous:
+            _save(settings, current)
+
+
 def report(settings, key: str, title: str, what: str, proposal: str, priority: str = "P2") -> None:
     """Открыть или обновить проблему key. title — заголовок записи в FINDINGS.md: без дат и номеров сборок, иначе
     каждая ночь заводит новую запись вместо прежней."""
-    current = load(settings)
-    since = current.get(key, {}).get("since", clock.today().isoformat())
-    current[key] = {"title": title, "what": what, "proposal": proposal, "priority": priority, "since": since}
-    _save(settings, current)
+    with _edit(settings) as current:
+        since = current.get(key, {}).get("since", clock.today().isoformat())
+        current[key] = {"title": title, "what": what, "proposal": proposal, "priority": priority, "since": since}
 
 
 def clear(settings, *keys: str) -> None:
     """Повод отпал: запись в FINDINGS.md удалит следующий забор."""
-    current = load(settings)
-    if any(k in current for k in keys):
-        _save(settings, {k: v for k, v in current.items() if k not in keys})
+    with _edit(settings) as current:
+        for key in keys:
+            current.pop(key, None)
 
 
 def _save(settings, current: dict[str, dict]) -> None:

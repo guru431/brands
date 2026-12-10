@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
 <channel>
-<title>Кто владеет — изменения</title>
-<link>{{ base }}/changes/</link>
+<title>Кто владеет — {{ feed_name|default("изменения") }}</title>
+<link>{{ base }}{{ feed_path|default("/changes/") }}</link>
 <description>Изменения в данных о владельцах брендов</description>
 <language>ru</language>
 {% for item in items %}

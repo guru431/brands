@@ -28,6 +28,7 @@
 <details class="report-form"><summary class="link">Ошибка в этом звене?</summary>
 <form method="post" action="/report.php">
   <input type="hidden" name="e" value="{{ item.edge }}">
+  <input type="hidden" name="build" value="{{ item.build }}">
   <label>Что не так
     <select name="what">
       <option value="owner">Владелец указан неверно</option>
@@ -46,12 +47,16 @@
 {% endif %}
 {% endmacro %}
 
-{% macro step(s) %}
-<li class="step step-{{ s.kind }}{% if s.dashed %} dashed{% endif %}">
+{% macro step(s, anchor=false) %}
+<li class="step step-{{ s.kind }}{% if s.dashed %} dashed{% endif %}"{% if anchor %} id="edge-{{ s.edge }}"{% endif %}>
   <span class="kind">{{ s.label }}</span>
   <span class="who">{% if s.url and s.kind == 'trademark' %}<a href="{{ s.url }}" rel="nofollow noopener">{{ s.name }}</a>{% else %}{{ link(s) }}{% endif %}{% if s.share %} <span class="share">{{ s.share }}</span>{% endif %}{% if s.note %} <span class="note">{{ s.note }}</span>{% endif %}</span>
   {{ badge(s.level, s.level_label) }}{% if s.since %} <span class="since">с {{ s.since }}</span>{% endif %}
   {{ sources(s.sources) }}
+  {% if s.get("declarations") %}<ul class="plain">{% for decl in s.declarations %}
+    <li>Декларация {{ decl.number }}{% if decl.role %} · {{ decl.role }}{% endif %}{% if decl.date %} · выпуск {{ decl.date }}{% endif %}</li>
+  {% endfor %}</ul>{% endif %}
+  {% if anchor %}<a class="small edge-link" href="#edge-{{ s.edge }}" data-copy-edge>Ссылка на звено</a><span class="sr" aria-live="polite"></span>{% endif %}
   {{ report(s) }}
 </li>
 {% endmacro %}
@@ -82,7 +87,7 @@
 
 {# «Скопировать ссылку», «Скопировать справку», «Отправить…»: текст справки собран при сборке, кнопки рисует share.js;
    без JS блок скрыт и страница работает как раньше #}
-{% macro share_box(share, title) %}{% if share %}<div class="share-actions" data-share-url="{{ share.url }}" data-share-title="{{ title }}" data-share-text="{{ share.text }}" hidden></div>{% endif %}{% endmacro %}
+{% macro share_box(share, title, menu=false) %}{% if share %}<div class="share-actions" data-share-url="{{ share.url }}" data-share-title="{{ title }}" data-share-text="{{ share.text }}"{% if menu %} data-share-menu{% endif %} hidden></div>{% endif %}{% endmacro %}
 
 {% macro share_note() %}<p class="share-note"><b>Доля полки</b> — доля товаров в каталоге «Магнита», а не доля продаж.</p>{% endmacro %}
 
@@ -108,6 +113,20 @@
 {% macro matrix_cell(c) %}{% if c.text %}<td{% if c.heat %} class="{{ c.heat }}"{% endif %}>{{ c.text }}</td>{% else %}<td class="zero"><span aria-hidden="true">·</span><span class="sr">0%</span></td>{% endif %}{% endmacro %}
 
 {% macro matrix_table(mx) %}
+<div class="matrix-mobile">
+  <p>Выберите нишу</p>
+  {% for n in mx.niches %}
+  <details name="matrix-{{ mx.id }}">
+    <summary>{{ n.name }}</summary>
+    {% if n.owners %}
+    <ol class="short">{% for o in n.owners %}
+      <li><span class="name">{{ link(o) }}</span><span class="n">{{ o["items"] }}</span><b>{{ o.share }}</b></li>
+    {% endfor %}</ol>
+    {% else %}<p>Для этой ниши группы пока не установлены.</p>{% endif %}
+    <p><a href="{{ n.url }}">Вся выборка ниши</a></p>
+  </details>
+  {% endfor %}
+</div>
 <p class="matrix-hint">Таблица шире экрана — прокрутите её вбок; названия владельцев и ниш остаются на месте.</p>
 <div class="matrix-wrap">
   <table class="matrix" style="--niches: {{ mx.niches|length }}">

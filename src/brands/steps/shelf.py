@@ -17,7 +17,9 @@ _UPSERT_ITEM = (
     "ON CONFLICT(retailer, sku) DO UPDATE SET name = excluded.name, brand_raw = excluded.brand_raw, "
     "manufacturer_raw = excluded.manufacturer_raw, manufacturer_norm = excluded.manufacturer_norm, "
     "category_id = excluded.category_id, url = excluded.url, source_id = excluded.source_id, "
-    "brand_id = excluded.brand_id, observed_at = excluded.observed_at"
+    "brand_id = excluded.brand_id, observed_at = excluded.observed_at "
+    "WHERE excluded.observed_at > shelf_item.observed_at OR "
+    "(excluded.observed_at = shelf_item.observed_at AND excluded.category_id <= shelf_item.category_id)"
 )
 
 
@@ -46,6 +48,7 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
     for shop in settings.magnit_shops:
         for cat_path, category_id in settings.magnit_categories.items():
             seen: set[str] = set()
+            card_errors = 0
             reason = "max_pages"  # цикл дошёл до max_pages, а новые товары ещё шли
             for page in range(1, settings.magnit_max_pages + 1):
                 url = magnit.category_url(cat_path, shop=shop, shop_type=settings.magnit_shop_type, page=page)
@@ -70,8 +73,15 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                 for path in fresh:
                     if (path, category_id) in read:
                         continue
-                    read.add((path, category_id))
-                    read_product(con, http, settings, shop, path, category_id, counts)
+                    result = read_product(con, http, settings, shop, path, category_id, counts, observed_at=run_at)
+                    if result == "error":
+                        card_errors += 1
+                    else:
+                        read.add((path, category_id))
+            if card_errors:
+                counts["card_errors"] = counts.get("card_errors", 0) + card_errors
+                counts["errors"] += card_errors
+                reason = reason or "card_error"
             with tx(con):
                 con.execute("INSERT INTO shelf_crawl(run_at, shop, category_id, path, pages, products, complete, reason) "
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -80,7 +90,8 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
 
 
 def read_product(con, http, settings, shop: str, path: str, category_id: str, counts: dict, *,
-                 max_age_days: float = 25, on_shelf: bool = True) -> None:
+                 max_age_days: float = 25, on_shelf: bool = True, expected_sku: str | None = None,
+                 observed_at: str | None = None) -> str:
     """Карточка товара → бренд, производитель, строка shelf_item; max_age_days=0 — без кеша (перепроверка).
     on_shelf=False — карточку открыли по адресу, а не нашли в разделе каталога (перепроверка): дата, когда товар
     видели на полке, остаётся прежней — по ней считается срок свежести полки (export.SHELF_FRESH_DAYS).
@@ -90,32 +101,42 @@ def read_product(con, http, settings, shop: str, path: str, category_id: str, co
                            max_age_days=max_age_days, keep=magnit.product_only)
     except FetchError:
         counts["skipped"] += 1
-        return
-    item = magnit.parse_product(fetched.text()) if fetched.status == 200 else None
+        return "error"
+    if fetched.status != 200 or not fetched.content.strip():
+        counts["skipped"] += 1
+        return "error"
+    item = magnit.parse_product(fetched.text())
+    if item is not None and expected_sku is not None and item.sku != expected_sku:
+        counts["replaced"] = counts.get("replaced", 0) + 1
+        return "replaced"
     if item is None or is_generic(item.brand, settings.generic_brand_names) or not match_key(item.brand):
         counts["skipped"] += 1
-        return
+        return "skipped"
     maker = INDIVIDUAL if is_individual(item.manufacturer) else item.manufacturer
     # вариант написания марки ([brand_variants]) заводится её брендом; написание карточки остаётся в brand_raw;
     # тёзка в своём разделе ([brand_namesakes]) — отдельным брендом
     brand = settings.brand_variants.get(match_key(item.brand), item.brand)
     section = settings.namesake_section(match_key(brand), category_id)
     with tx(con):
+        seen = None if on_shelf else con.execute("SELECT observed_at FROM shelf_item WHERE retailer = 'magnit' "
+                                                 "AND sku = ?", (item.sku,)).fetchone()
+        if not on_shelf and not seen:
+            counts["skipped"] += 1
+            return "skipped"
         known = con.execute("SELECT 1 FROM brand_alias WHERE alias_norm = ?",
                             (store.namesake_key(match_key(brand), section),)).fetchone()
         brand_id = store.upsert_brand(con, brand, category_id, section)
         counts["brands_new"] += 0 if known else 1
         source_id = store.add_source(con, url=item.url or magnit.BASE + path, kind="retailer", publisher="magnit.ru",
-                                     content=fetched.content)
+                                      content=fetched.content, retrieved_at=fetched.fetched_at)
         maker_norm = org_query(maker) if maker and maker != INDIVIDUAL else None  # ИП в ЕГРЮЛ не ищем
-        seen = None if on_shelf else con.execute("SELECT observed_at FROM shelf_item WHERE retailer = 'magnit' "
-                                                 "AND sku = ?", (item.sku,)).fetchone()
         con.execute(_UPSERT_ITEM, (item.sku, item.name, item.brand, maker, maker_norm, category_id,
                                    item.url or magnit.BASE + path, source_id, brand_id,
-                                   seen[0] if seen else clock.now_iso()))
+                                    seen[0] if seen else observed_at or clock.now_iso()))
         store.add_claim(con, subject=store.ref("brand", brand_id), relation="sold_in", obj="retailer:magnit",
                         source_id=source_id, method="parser")
         if maker_norm:
             con.execute("INSERT OR IGNORE INTO manufacturer_name(name_norm, raw_name) VALUES (?, ?)",
                         (maker_norm, maker))
     counts["products"] += 1
+    return "read"

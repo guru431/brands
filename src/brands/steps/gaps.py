@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from dataclasses import replace
 
@@ -36,6 +37,8 @@ class TextFromMissing(PageError):
 OUTCOMES = {"claims": "записаны утверждения", "no_claims": "прочитана, утверждений не принято",
             "blocked": "запрет robots.txt", "error": "ошибка чтения", "unmentioned": "нет названия юрлица",
             "llm_error": "ошибка LLM", "text_from": "нет строки text_from"}
+_WITHDRAWAL = re.compile(r"перестал\w*\s+владеть|больше\s+не\s+(?:владеет|является\s+владельцем)"
+                         r"|no longer owns|ceased to own", re.IGNORECASE)
 
 
 def _challenge(body: bytes) -> str:
@@ -102,6 +105,17 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
     цитата — строка списка — может его не называть."""
     if claim.object_type == "person":
         return False
+    percentage = r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:%|процент\w*|percent\b)"
+    if claim.share is not None:
+        clauses = re.split(r"[;\n]+|(?<=[.!?])\s+(?=[А-ЯЁA-Z])", claim.quote)
+        if claim.object_type == "company" and claim.object_name != group:
+            clauses = [part for part in clauses if names_every_word(part, claim.object_name)]
+        shares = {float(n.replace(",", ".")) for part in clauses
+                  for n in re.findall(percentage, part, re.IGNORECASE)}
+        if len(shares) != 1 or not store.same_share(next(iter(shares)), claim.share):
+            return False
+    elif claim.relation == "owner" and re.search(percentage, claim.quote, re.IGNORECASE):
+        return False
     if own_site:
         if not verify_quote(claim.quote, text):
             return False
@@ -109,6 +123,9 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
         return False
     if claim.relation == "listed":  # биржа материнской компании не переходит к дочке с общим словом в названии
         return names_in_full(claim.quote, subject_names)
+    if claim.relation == "owner_ended":
+        return (claim.object_type == "company" and bool(_WITHDRAWAL.search(claim.quote))
+                and names_in_full(claim.quote, subject_names) and names_in_full(claim.quote, [claim.object_name]))
     if claim.relation == "owner" and claim.object_type == "company":
         if group and claim.object_name == group:
             return True
@@ -133,7 +150,7 @@ def extract(llm, org: sqlite3.Row, page: OwnerPage, text: str, names: list[str])
     return accepted, len(extracted) - len(accepted)
 
 
-def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, source_id: int, resolve_ru,
+def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, source_id: int, ru_target: str | None,
            stated: dict) -> bool:
     """stated — что утверждает чтение (store.reread): (субъект, отношение, объект) → доля."""
     subject, ref = store.ref("org", org["id"]), quote_ref(claim.quote)
@@ -146,18 +163,25 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
         return bool(store.add_claim(con, subject=subject, relation="chain_end", obj=f"end:{claim.object_type}",
                                     source_id=source_id, method="llm", quote=ref, share_exact=claim.share))
     if claim.object_country == "RU":
-        try:  # сбой ЕГРЮЛ (EgrulError, капча — EgrulLimit) идёт выше: это не «юрлицо не нашлось»
-            target = resolve_ru(searchable_name(claim.object_name, claim.quote)) if resolve_ru else None
-        except store.StoreError:  # кандидат с испорченным ИНН — связи нет
-            target = None
+        target = ru_target
     else:
-        target = store.find_org_by_name(con, claim.object_name, claim.object_country)
-        if target is None:
+        matches = store.foreign_org_matches(con, claim.object_name, claim.object_country)
+        if len(matches) > 1:
+            return False
+        if matches:
+            target = matches[0]
+        elif claim.relation == "owner_ended":
+            return False
+        else:
             target = store.upsert_org(con, store.Org(
                 id=store.foreign_org_id(country=claim.object_country, name=claim.object_name),
                 name=claim.object_name, name_en=claim.object_name, kind="foreign", country=claim.object_country))
     if target is None or target == org["id"]:
         return False
+    if claim.relation == "owner_ended":
+        con.execute("INSERT OR REPLACE INTO page_withdrawal(subject, object, source_id, valid_from) VALUES (?, ?, ?, ?)",
+                    (subject, store.ref("org", target), source_id, claim.date))
+        return True
     stated[(subject, "owner", store.ref("org", target))] = claim.share
     return bool(store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", target),
                                 source_id=source_id, method="llm", quote=ref, share_exact=claim.share,
@@ -170,10 +194,22 @@ def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, 
     сохраняется: в source — адрес и sha256 текста. Возвращает число записанных. Та же версия страницы прежние
     опровержения не снимает, если чтение не повторило утверждение с той же долей (store.reread)."""
     content = text.encode("utf-8")
+    targets = {}
+    if resolve_ru:
+        for claim in accepted:
+            if claim.object_type == "company" and claim.relation in ("owner", "owner_ended") and claim.object_country == "RU":
+                name = searchable_name(claim.object_name, claim.quote)
+                if name not in targets:
+                    try:
+                        targets[name] = resolve_ru(name)
+                    except store.StoreError:
+                        targets[name] = None
     with tx(con), store.reread(con, page.url, content) as stated:
         source_id = store.add_source(con, url=page.url, kind=page.kind, publisher=registrable_domain(page.url),
                                      content=content)
-        return sum(int(_write(con, org, claim, source_id, resolve_ru, stated)) for claim in accepted)
+        return sum(int(_write(con, org, claim, source_id,
+                              targets.get(searchable_name(claim.object_name, claim.quote)), stated))
+                   for claim in accepted)
 
 
 def note_page(con: sqlite3.Connection, org_id: str, url: str, outcome: str, detail: str = "",
@@ -224,6 +260,10 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
         counts["errors"] += 1
         return done(False, "llm_error", type(exc).__name__, truncated)
     counts["rejected"] += rejected
+    with tx(con):
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        con.execute("INSERT OR REPLACE INTO owner_page_version VALUES (?, ?, ?, ?)",
+                    (org["id"], page.url, digest, clock.now_iso()))
     written = 0
     if accepted:
         try:
@@ -234,7 +274,7 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
             counts["errors"] += 1
             return done(False, "error", f"ЕГРЮЛ: {type(exc).__name__}", truncated)
         counts["claims"] += written
-    outcome = "claims" if accepted and _has_claims(con, org, page.url, text) else "no_claims"
+    outcome = "claims" if written or accepted and _has_claims(con, org, page.url, text) else "no_claims"
     return done(True, outcome, f"принято {len(accepted)}, записано {written}, отвергнуто {rejected}", truncated)
 
 

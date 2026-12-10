@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from brands import clock, owner_pages, store
 from brands.db import tx
 from brands.makers import label_orgs
+from brands.norm import match_key, org_query
+from brands.sources import rospatent
 
 LEVEL_RANK = {"registry": 3, "company_report": 2, "press": 1, "unconfirmed": 0}
 KIND_LEVEL = {"registry": "registry", "company_report": "company_report", "retailer": "company_report",
@@ -64,12 +66,21 @@ def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[
     """Утверждения с источником и итогом последней перепроверки (check_result). Перепроверка старше последнего
     получения источника не считается: источник собран заново позже — его слово свежее (check_result = None).
     subject — только утверждения о нём (для current_claims этого достаточно: снимок реестра — по субъекту)."""
-    where, params = ("WHERE c.subject = ?", (subject,)) if subject else ("", ())
+    where, params = ("AND c.subject = ?", (subject,)) if subject else ("", ())
     rows = con.execute(
         "SELECT c.*, s.kind AS source_kind, s.publisher, s.url, s.retrieved_at, s.published_at, "
+        "o.id AS source_observation, "
         "(SELECT k.result FROM claim_check k WHERE k.claim_id = c.id AND k.checked_at >= s.retrieved_at "
         "ORDER BY k.id DESC LIMIT 1) AS check_result "
-        f"FROM claim c JOIN source s ON s.id = c.source_id {where}", params)
+        "FROM claim c JOIN source s ON s.id = c.source_id LEFT JOIN source_observation o ON o.source_id = s.id "
+        "WHERE NOT (c.relation = 'owner' AND s.kind IN ('company_report', 'press') AND EXISTS ("
+        "SELECT 1 FROM page_withdrawal w JOIN source ws ON ws.id = w.source_id "
+        "LEFT JOIN source_observation wo ON wo.source_id = ws.id "
+        "WHERE w.subject = c.subject AND w.object = c.object AND ws.url = s.url "
+        "AND (w.valid_from IS NULL OR w.valid_from <= ?) AND "
+        "(ws.retrieved_at > s.retrieved_at OR (ws.retrieved_at = s.retrieved_at AND "
+        "COALESCE(wo.id, 0) >= COALESCE(o.id, 0))))) " + where,
+        (clock.today().isoformat(), *params))
     return [dict(r) for r in rows]
 
 
@@ -86,13 +97,19 @@ def current_claims(claims: list[dict]) -> list[dict]:
     expired = f"{clock.today().year - 2}-12-31"
     claims = [c for c in claims
               if not (c["publisher"] in SNAPSHOT_PUBLISHERS and (c.get("published_at") or "") < expired)]
-    latest: dict[tuple[str, str], str] = {}
+    latest = {}
     for c in claims:
         if key := snapshot(c):
-            latest[key] = max(latest.get(key, ""), c["retrieved_at"])
+            latest[key] = max(latest.get(key, ("", False, 0)), _source_version(c))
     today = clock.today().isoformat()
-    return [c for c in claims if (not (key := snapshot(c)) or c["retrieved_at"] == latest[key])
+    return [c for c in claims if (not (key := snapshot(c)) or _source_version(c) == latest[key])
+            and not (c.get("valid_from") and c["valid_from"] > today)
             and not (c.get("valid_to") and c["valid_to"] < today)]
+
+
+def _source_version(claim: dict) -> tuple[str, bool, int]:
+    order = claim.get("source_observation")
+    return claim["retrieved_at"], order is not None, order if order is not None else claim.get("source_id", 0)
 
 
 def _live(claims: list[dict]) -> list[dict]:
@@ -147,18 +164,8 @@ def index(edges: list[Edge]) -> dict[str, list[Edge]]:
     return by_subject
 
 
-def ancestors(by_subject: dict[str, list[Edge]], ref: str) -> set[str]:
-    seen, queue = {ref}, [ref]
-    while queue:
-        current = queue.pop()
-        for e in by_subject.get(current, []):
-            if e.relation == "owner" and e.level != "unconfirmed" and e.object not in seen:
-                seen.add(e.object)
-                queue.append(e.object)
-    return seen
-
-
-def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], enabled: bool) -> list[Edge]:
+def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], enabled: bool,
+                             controlled: Collection[tuple[str, str]]) -> list[Edge]:
     by_subject = index(edges)
     out = []
     for e in edges:
@@ -170,8 +177,8 @@ def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], e
                 makers = {m.object for m in by_subject.get(e.subject, []) if m.relation == "manufacturer"}
                 maker_group: set[str] = set()
                 for maker in makers:
-                    maker_group |= ancestors(by_subject, maker)
-                if any(ancestors(by_subject, h) & (maker_group | retailer_refs) for h in holders):
+                    maker_group.update(walk_up(by_subject, maker, controlled))
+                if any(set(walk_up(by_subject, h, controlled)) & (maker_group | retailer_refs) for h in holders):
                     e = replace(e, level="press")
         out.append(e)
     return out
@@ -215,23 +222,26 @@ def _stale_label(c: dict, makers: dict[str, frozenset[str]]) -> bool:
 
 def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset(),
                 confirm_tm: bool = True, inactive_marks: frozenset[str] = frozenset(),
-                makers: dict[str, frozenset[str]] | None = None) -> list[Edge]:
+                makers: dict[str, frozenset[str]] | None = None,
+                consolidation=None) -> list[Edge]:
     """makers — текущие производители по этикеткам (shelf_makers); None — без этой проверки."""
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for c in _live(claims):
-        if c["subject"] in inactive_marks or c["object"] in inactive_marks:
-            continue  # знак больше не действует по CSV Роспатента — связи с ним не публикуются
         if makers is not None and _stale_label(c, makers):
             continue  # на этикетке теперь другой производитель
         groups[(c["subject"], c["relation"], c["object"])].append(c)
     edges = []
     for (subject, relation, obj), evidence in groups.items():
-        best = max(evidence, key=lambda e: (LEVEL_RANK[KIND_LEVEL[e["source_kind"]]], e["retrieved_at"],
-                                            e["source_id"]))
+        best = max(evidence, key=lambda e: (LEVEL_RANK[KIND_LEVEL[e["source_kind"]]], _source_version(e)))
         edges.append(Edge(subject, relation, obj, best["share_exact"], best["share_min"], best["share_max"],
                           best["valid_from"], _level(evidence), tuple(sorted({e["source_id"] for e in evidence})),
                           max(e["retrieved_at"] for e in evidence)))
-    return _confirm_trademark_links(_apply_precedence(edges), retailer_refs, confirm_tm)
+    edges = _apply_precedence(edges)
+    active = [e for e in edges if e.relation != "uses_trademark" or e.object not in inactive_marks]
+    historic = [replace(e, level="unconfirmed") for e in edges
+                if e.relation == "uses_trademark" and e.object in inactive_marks]
+    return _confirm_trademark_links(active, retailer_refs, confirm_tm,
+                                    consolidation(edges) if consolidation else ()) + historic
 
 
 def consolidated(con: sqlite3.Connection, edges: list[Edge],
@@ -240,12 +250,24 @@ def consolidated(con: sqlite3.Connection, edges: list[Edge],
     с subsidiary_of): группа включает такое юрлицо в свою отчётность целиком, поэтому звено — контроль и при доле
     не больше половины (решение владельца 2026-10-13). Считается только звено, опубликованное по самой этой
     странице; та же доля из другого источника контроля не даёт."""
-    listed = {(f"org:{p.org}", p.url) for p in pages if p.subsidiary_of}
-    if not listed:
+    declarations = [p for p in pages if p.subsidiary_of]
+    if not declarations:
         return frozenset()
     urls = dict(con.execute("SELECT id, url FROM source WHERE kind = 'company_report'").fetchall())
+    names = defaultdict(set)
+    for oid, name, name_en, country in con.execute("SELECT id, name, name_en, country FROM org WHERE kind = 'foreign'"):
+        for n in (name, name_en):
+            if n:
+                names[(match_key(org_query(n)), country)].add(f"org:{oid}")
+    listed = {}
+    for page in declarations:
+        name, country = page.subsidiary_of
+        candidates = names[(match_key(org_query(name)), country)]
+        if len(candidates) <= 1:
+            expected = next(iter(candidates), None) or "org:" + store.foreign_org_id(country=country, name=name)
+            listed[(f"org:{page.org}", page.url)] = expected
     return frozenset((e.subject, e.object) for e in edges if e.relation == "owner"
-                     and any((e.subject, urls.get(sid)) in listed for sid in e.source_ids))
+                     and any(listed.get((e.subject, urls.get(sid))) == e.object for sid in e.source_ids))
 
 
 def _control_candidates(own: list[Edge], ref: str, controlled: Collection[tuple[str, str]]) -> set[str]:
@@ -286,14 +308,21 @@ def controlling(by_subject: dict[str, list[Edge]], ref: str,
 
 def walk_up(by_subject: dict[str, list[Edge]], start: str,
             controlled: Collection[tuple[str, str]] = ()) -> list[str]:
+    return ownership_path(by_subject, start, controlled)[0]
+
+
+def ownership_path(by_subject: dict[str, list[Edge]], start: str,
+                   controlled: Collection[tuple[str, str]] = ()) -> tuple[list[str], str | None]:
     path, seen = [start], {start}
     while len(path) <= MAX_DEPTH:
         nxt = controlling(by_subject, path[-1], controlled)
-        if nxt is None or nxt in seen:
-            break
+        if nxt is None:
+            return path, None
+        if nxt in seen:
+            return path, "cycle"
         path.append(nxt)
         seen.add(nxt)
-    return path
+    return path, "depth_limit"
 
 
 def brand_starts(by_subject: dict[str, list[Edge]], brand_ref: str) -> tuple[str, list[str]]:
@@ -314,7 +343,8 @@ def top_owners(edges: list[Edge],
     result = {}
     for brand in sorted({e.subject for e in edges if e.subject.startswith("brand:")}):
         kind, starts = brand_starts(by_subject, brand)
-        result[brand] = (kind, sorted({walk_up(by_subject, s, controlled)[-1] for s in starts}))
+        paths = (ownership_path(by_subject, s, controlled) for s in starts)
+        result[brand] = (kind, sorted({path[-1] for path, end in paths if end is None}))
     return result
 
 
@@ -354,7 +384,16 @@ def diff(prev_edges: dict[str, Edge], new_edges: dict[str, Edge], prev_tops: dic
     return changes
 
 
-def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> BuildResult:
+def run(con: sqlite3.Connection, settings, *, accept_held: bool = False, reviewed_build: int | None = None) -> BuildResult:
+    with tx(con):
+        return _run(con, settings, accept_held, reviewed_build)
+
+
+def _run(con: sqlite3.Connection, settings, accept_held: bool, reviewed_build: int | None) -> BuildResult:
+    if reviewed_build is not None:
+        latest = con.execute("SELECT id, status FROM build ORDER BY id DESC LIMIT 1").fetchone()
+        if latest is None or tuple(latest) != (reviewed_build, "held"):
+            raise ValueError(f"сборка {reviewed_build} больше не является последней остановленной сборкой")
     with tx(con):  # до сборки: дубли из вариантов написания сливаются, тёзки делятся
         merged = {f"brand:{b}" for b in store.merge_brand_variants(con, settings.brand_variants)}
         split = store.split_namesakes(con, settings.brand_namesakes, settings.section_of)
@@ -363,12 +402,17 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
     fixed = merged | {f"brand:{b}" for pair in split for b in pair}
     retailer_inns = [inn for inns in settings.retailer_inns.values() for inn in inns]
     retailer_refs = frozenset(f"org:ru:{inn}" for inn in retailer_inns)
-    inactive = frozenset(r[0] for r in con.execute(
-        "SELECT DISTINCT c.object FROM claim c JOIN tm_registry t ON t.reg_no = substr(c.object, 4) "
-        "WHERE c.relation = 'uses_trademark' AND t.actual = 0"))
+    mark_status = {f"tm:{reg_no}": "active" if rospatent.is_current(actual, expiry) else "expired"
+                   for reg_no, actual, expiry in con.execute(
+        "SELECT reg_no, actual, expiry_date FROM tm_registry WHERE reg_no IN "
+        "(SELECT substr(object, 4) FROM claim WHERE relation = 'uses_trademark' UNION "
+        "SELECT substr(subject, 4) FROM claim WHERE relation = 'holder')")}
+    inactive = frozenset(ref for ref, status in mark_status.items() if status == "expired")
+    pages = owner_pages.load(settings.owner_pages_path)
     edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
-                        inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors, retailer_inns))
-    controlled = consolidated(con, edges, owner_pages.load(settings.owner_pages_path))
+                         inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors, retailer_inns),
+                         consolidation=lambda candidates: consolidated(con, candidates, pages))
+    controlled = consolidated(con, edges, pages)
     tops = top_owners(edges, controlled)
     # юрлица, где источники называют разных контролирующих владельцев: цепочка на них остановлена
     by_subject = index(edges)
@@ -385,18 +429,26 @@ def run(con: sqlite3.Connection, settings, *, accept_held: bool = False) -> Buil
                   for b in pair}
         changes = [c for c in diff(prev_edges, new_edges, prev_tops, tops)
                    if c["entity"].split(":", 1)[1].split("|")[0] not in fixed]
-        common = [b for b, (_, t) in prev_tops.items() if t and b in tops and b not in fixed]
-        changed = [b for b in common if prev_tops[b][1] != tops[b][1]]
+        common = [b for b, (_, t) in prev_tops.items() if t and b not in fixed]
+        changed = [b for b in common if prev_tops[b][1] != tops.get(b, ("none", []))[1]]
         ratio_top = len(changed) / len(common) if common else 0.0
         removed = [k for k in prev_edges.keys() - new_edges.keys() if k.split("|")[0] not in fixed]
         ratio_removed = len(removed) / len(prev_edges) if prev_edges else 0.0
         big_enough = len(prev_tops) >= settings.breaker_min_brands
         held = (big_enough and not accept_held
                 and (ratio_top > settings.breaker_ratio or ratio_removed > settings.breaker_ratio))
+    if reviewed_build is not None:
+        reviewed = {e.key: e for e in load_build_edges(con, reviewed_build)}
+        original_tops = load_build_tops(con, reviewed_build)
+        saved = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (reviewed_build,)).fetchone()[0])
+        held = (reviewed != new_edges or original_tops != tops
+                or saved.get("consolidated") != [list(pair) for pair in sorted(controlled)]
+                or saved.get("mark_status") != mark_status)
     status = "held" if held else "ok"
     stats = {"brands": len(tops), "with_owner": sum(1 for _, t in tops.values() if t), "edges": len(edges),
              "ratio_top": round(ratio_top, 4), "ratio_removed": round(ratio_removed, 4), "changes": len(changes),
-             "brands_merged": len(merged), "brands_split": len(split), "control_conflicts": conflicts}
+             "brands_merged": len(merged), "brands_split": len(split), "control_conflicts": conflicts,
+             "consolidated": sorted(controlled), "mark_status": mark_status}
     with tx(con):
         build_id = con.execute("INSERT INTO build(created_at, status, stats) VALUES (?, ?, ?)",
                                (clock.now_iso(), status, json.dumps(stats))).lastrowid

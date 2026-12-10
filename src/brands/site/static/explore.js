@@ -141,6 +141,8 @@
       if (ev.key === "Escape") closeDrawer(false);
       else if (ev.key === "Tab") trapFocus(ev);
     });
+    var mobile = window.matchMedia("(max-width: 719px)");
+    mobile.addEventListener("change", function (ev) { if (!ev.matches && pending) closeDrawer(false, true); });
   }
 
   /* Шторка на весь экран — модальная: Tab и Shift+Tab ходят по кругу внутри неё. */
@@ -184,6 +186,9 @@
       out.sort(function (a, b) { return b.n - a.n || a.label.localeCompare(b.label, "ru"); });
     } else if (f === "country") {
       Object.keys(c).forEach(function (code) { out.push({ v: code, label: ix.data.countries[code] || code, n: c[code] }); });
+      s.country.forEach(function (code) {
+        if (!(code in c)) out.push({ v: code, label: ix.data.countries[code], n: 0 });
+      });
       out.sort(function (a, b) { return b.n - a.n || a.label.localeCompare(b.label, "ru"); });
     } else if (f === "ret") {
       Object.keys(ix.data.retailers).forEach(function (k) { out.push({ v: k, label: ix.data.retailers[k], n: c[k] || 0 }); });
@@ -261,15 +266,17 @@
     var first = ui.facets.querySelector("button, input");
     if (first) first.focus();
   }
-  function closeDrawer(apply) {
+  function closeDrawer(apply, desktop) {
     var next = pending;
     pending = null;
     ui.facets.classList.remove("open");
     ui.facets.removeAttribute("role");
     ui.facets.removeAttribute("aria-modal");
+    ui.facets.removeAttribute("aria-label");
     document.body.classList.remove("graph-open");
     if (apply) setState(next); else renderFacets();
-    ui.open.focus();
+    var focus = desktop ? ui.facets.querySelector("input, button") : ui.open;
+    if (focus) focus.focus();
   }
 
   /* --- результаты --- */

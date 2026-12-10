@@ -4,12 +4,14 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlsplit
 
 from brands.http import FetchError, Http
 from brands.norm import latin_lookalikes
 
 API = "https://api.gleif.org/api/v1"
 PERSON_REASONS = {"NATURAL_PERSONS"}  # NO_KNOWN_PERSON — контролирующего лица нет, это не «физлица»
+VALID_LEI = ("ISSUED", "PENDING_TRANSFER", "PENDING_ARCHIVAL")
 
 
 @dataclass(frozen=True)
@@ -93,9 +95,13 @@ def _data(fetched, what: str, *, missing_ok: bool = False):
     if fetched.status != 200:
         raise FetchError(f"GLEIF: HTTP {fetched.status} на {what}", status=fetched.status)
     try:
-        return fetched.json()
+        data = fetched.json()
     except ValueError as exc:
-        raise FetchError(f"GLEIF: не JSON на {what}", status=200, body=fetched.content[:200]) from exc
+        raise FetchError(f"GLEIF: не JSON на {what}", status=200) from exc
+    if (not isinstance(data, dict) or data.get("errors") or "data" not in data
+            or not isinstance(data["data"], (list, dict, type(None)))):
+        raise FetchError(f"GLEIF: неожиданный ответ на {what}", status=200)
+    return data
 
 
 class Gleif:
@@ -110,11 +116,42 @@ class Gleif:
                 params["filter[entity.legalAddress.country]"] = country
         elif name:
             params = {"filter[entity.legalName]": name}
+            if country:
+                params["filter[entity.legalAddress.country]"] = country
         else:
             raise ValueError("нужен рег. номер или название")
         fetched = self.http.get(f"{API}/lei-records", params=params, robots=False)
-        records = parse_records(_data(fetched, f"поиск записи «{reg_no or name}»"))
+        records = self._records(fetched, f"поиск записи «{reg_no or name}»")
+        if name and not reg_no:
+            key = name_key(name)
+            records = [r for r in records if r.entity_status == "ACTIVE" and not is_person(r)
+                       and r.lei_status in VALID_LEI and (not country or r.country == country)
+                       and key and key in {name_key(n) for n in r.names or (r.name,)}]
         return (records[0] if len(records) == 1 else None), fetched.content, fetched.url
+
+    def _records(self, fetched, what: str) -> list[LeiRecord]:
+        seen = {fetched.url}
+        records: dict[str, LeiRecord] = {}
+        while True:
+            data = _data(fetched, what)
+            for record in parse_records(data):
+                if not record.lei or not record.name:
+                    raise FetchError(f"GLEIF: неполная запись на {what}")
+                records.setdefault(record.lei, record)
+            links = data.get("links") or {}
+            if not isinstance(links, dict):
+                raise FetchError(f"GLEIF: неверный список ссылок на {what}")
+            following = links.get("next")
+            if following is None:
+                return list(records.values())
+            if not isinstance(following, str) or not following:
+                raise FetchError(f"GLEIF: неверная ссылка на следующую страницу на {what}")
+            url = urljoin(fetched.url, following)
+            target, expected = urlsplit(url), urlsplit(f"{API}/lei-records")
+            if (target.scheme, target.netloc, target.path) != (expected.scheme, expected.netloc, expected.path) or url in seen:
+                raise FetchError(f"GLEIF: неверная ссылка на следующую страницу на {what}")
+            seen.add(url)
+            fetched = self.http.get(url, robots=False)
 
     def search(self, name: str) -> list[LeiRecord]:
         """Кандидаты по названию: legalName (GLEIF ищет по словам) и полнотекстовый поиск, без повторов по LEI.
@@ -122,7 +159,7 @@ class Gleif:
         found: dict[str, LeiRecord] = {}
         for key in ("filter[entity.legalName]", "filter[fulltext]"):
             fetched = self.http.get(f"{API}/lei-records", params={key: name, "page[size]": 50}, robots=False)
-            for record in parse_records(_data(fetched, f"поиск «{name}»")):
+            for record in self._records(fetched, f"поиск «{name}»"):
                 found.setdefault(record.lei, record)
         return list(found.values())
 
@@ -131,10 +168,22 @@ class Gleif:
         любой другой не-200 — FetchError, а не «дальше не прослежено»."""
         url = f"{API}/lei-records/{lei}/direct-parent"
         fetched = self.http.get(url, robots=False)
-        records = parse_records(_data(fetched, f"родителя {lei}", missing_ok=True) or {})
+        data = _data(fetched, f"родителя {lei}", missing_ok=True)
+        records = parse_records(data or {})
         if records:
+            if len(records) != 1 or not records[0].lei or not records[0].name:
+                raise FetchError(f"GLEIF: некорректная запись родителя {lei}")
             return Parent(records[0], None), fetched.content, url
+        if data and data["data"] not in (None, []):
+            raise FetchError(f"GLEIF: некорректная запись родителя {lei}")
         ex_url = f"{url}-reporting-exception"
         exception = self.http.get(ex_url, robots=False)
-        data = _data(exception, f"исключение {lei}", missing_ok=True) or {}
-        return Parent(None, ((data.get("data") or {}).get("attributes") or {}).get("reason")), exception.content, ex_url
+        data = _data(exception, f"исключение {lei}", missing_ok=True)
+        entry = data["data"] if data else None
+        if entry is None or entry == []:
+            return Parent(None, None), exception.content, ex_url
+        attrs = entry.get("attributes") if isinstance(entry, dict) else None
+        reason = attrs.get("reason") if isinstance(attrs, dict) else None
+        if not isinstance(reason, str) or not reason:
+            raise FetchError(f"GLEIF: некорректное исключение {lei}")
+        return Parent(None, reason), exception.content, ex_url

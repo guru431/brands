@@ -17,6 +17,10 @@ def send(text: str, *, echo: bool = True) -> bool:
     """Полный текст — владельцу в Telegram и личную комнату Matrix.
     echo=False скрывает слова посетителя только в stderr (журнал systemd): при сбое там остаётся длина."""
     send_matrix(text)
+    return send_telegram(text, echo=echo)
+
+
+def send_telegram(text: str, *, echo: bool = True) -> bool:
     token, chat = os.environ.get("TG_BOT_TOKEN", ""), os.environ.get("TG_CHAT_ID", "")
     shown = text if echo else f"{len(text)} знаков, текст не выводится"
     if not token or not chat:
@@ -26,8 +30,11 @@ def send(text: str, *, echo: bool = True) -> bool:
     request = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body,
                                      headers={"Content-Type": "application/json"})
     try:
-        urllib.request.urlopen(request, timeout=20).read()
-    except (OSError, http.client.HTTPException) as exc:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            result = json.load(response)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise ValueError("Telegram не подтвердил доставку")
+    except (OSError, http.client.HTTPException, ValueError) as exc:
         # в журнал — тип и код ответа, без текста ошибки: InvalidURL (токен с пробелом) приводит адрес с токеном
         code = getattr(exc, "code", None)
         print(f"[notify] не отправлено ({type(exc).__name__}{f' {code}' if code else ''}): {shown}", file=sys.stderr)
@@ -35,16 +42,21 @@ def send(text: str, *, echo: bool = True) -> bool:
     return True
 
 
-def send_matrix(text: str) -> bool:
+def matrix_enabled() -> bool:
+    return bool(os.environ.get("MATRIX_ACCESS_TOKEN") and os.environ.get("MATRIX_ROOM_ID"))
+
+
+def send_matrix(text: str, *, delivery_id: str | None = None) -> bool:
     """Дубль в Matrix: MATRIX_ACCESS_TOKEN и MATRIX_ROOM_ID в brands.env, нет их — дубля нет.
     Сбой — строка в stderr без текста сообщения (в нём бывают слова посетителей)."""
     token, room = os.environ.get("MATRIX_ACCESS_TOKEN", ""), os.environ.get("MATRIX_ROOM_ID", "")
     if not token or not room:
         return False
     homeserver = os.environ.get("MATRIX_HOMESERVER") or "https://example.invalid"
+    transaction = delivery_id or f"{time.time_ns()}-{os.getpid()}"
     request = urllib.request.Request(
         f"{homeserver}/_matrix/client/v3/rooms/{urllib.parse.quote(room, safe='')}"
-        f"/send/m.room.message/brands-{time.time_ns()}-{os.getpid()}",
+        f"/send/m.room.message/brands-{transaction}",
         data=json.dumps({"msgtype": "m.text", "body": text}).encode("utf-8"), method="PUT",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     try:

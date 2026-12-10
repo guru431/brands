@@ -9,10 +9,13 @@ const KV_PER_IP = 5;
 const KV_PER_DAY = 200;
 const KV_MAX_NOTE = 1000;
 
-function kv_known(string $ids, string $edge): bool
+function kv_build(string $ids, string $edge): ?int
 {
     $list = @file($ids, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-    return $list !== false && in_array($edge, $list, true);
+    if ($list === false || !in_array($edge, $list, true)) {
+        return null;
+    }
+    return preg_match('/^build=([1-9][0-9]*)$/', $list[0], $match) ? (int)$match[1] : 0;
 }
 
 function kv_count(string $file): int
@@ -56,8 +59,16 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         return [400, 'Сообщение не принято.'];
     }
     $edge = (string)($post['e'] ?? '');
-    if (!preg_match('/^[0-9a-f]{16}$/', $edge) || !kv_known($ids, $edge)) {
+    $build = preg_match('/^[0-9a-f]{16}$/', $edge) ? kv_build($ids, $edge) : null;
+    if ($build === null) {
         return [400, 'Звено не найдено — обновите страницу и попробуйте ещё раз.'];
+    }
+    if (isset($post['build'])) {
+        $shown = filter_var($post['build'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($shown === false || $build > 0 && $shown > $build) {
+            return [400, 'Номер сборки не найден — обновите страницу и попробуйте ещё раз.'];
+        }
+        $build = $shown;
     }
     $what = (string)($post['what'] ?? '');
     if (!in_array($what, KV_WHAT, true)) {
@@ -109,9 +120,11 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
             return [429, 'Слишком много сообщений за сутки — попробуйте завтра.'];
         }
         $name = gmdate('Ymd\THis', $now) . '-' . bin2hex(random_bytes(4)) . '.json';
-        $body = json_encode(['edge' => $edge, 'what' => $what, 'note' => $note,
-                             'received_at' => gmdate('Y-m-d\TH:i:s\Z', $now)],
-                            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $report = ['edge' => $edge, 'what' => $what, 'note' => $note, 'received_at' => gmdate('Y-m-d\TH:i:s\Z', $now)];
+        if ($build > 0) {
+            $report['build'] = $build;
+        }
+        $body = json_encode($report, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $tmp = $inbox . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
         if (file_put_contents($tmp, $body) === false || !rename($tmp, $inbox . '/' . $name)) {
             return [503, 'Приём сообщений временно недоступен.'];

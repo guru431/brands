@@ -5,11 +5,14 @@ import datetime as dt
 import functools
 import hashlib
 import json
+import os
 import re
 import ssl
 import string
+import tempfile
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -44,6 +47,21 @@ class FetchError(RuntimeError):
 
 class RobotsDenied(FetchError):
     """robots.txt сайта запрещает адрес или сам недоступен — в этом запуске адрес не запрашивается."""
+
+
+@contextmanager
+def temporary_download(http, url: str, filename: str):
+    """Исходник с персональными данными живёт только в закрытом временном каталоге."""
+    # На Debian архивы превышают гигабайт, поэтому используем дисковый /var/tmp из PrivateTmp юнита.
+    disk_tmp = "/var/tmp" if os.name == "posix" and Path("/var/tmp").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="brands-registry-", dir=disk_tmp) as directory:
+        yield http.download(url, Path(directory) / filename)
+
+
+def remove_legacy_downloads(directory: Path, pattern: str) -> None:
+    for path in directory.glob(pattern):
+        if path.is_file() or path.is_symlink():
+            path.unlink(missing_ok=True)
 
 
 _ASCII = "".join(chr(i) for i in range(33, 127))

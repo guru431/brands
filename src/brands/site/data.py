@@ -83,7 +83,7 @@ class Data:
         key = edge_key(subject, relation, obj)
         if key not in self.rechecked:
             return {"edge": None, "rechecked": ""}
-        return {"edge": edge_id(key), "rechecked": ru_date(self.rechecked[key])}
+        return {"edge": edge_id(key), "rechecked": ru_date(self.rechecked[key]), "build": self.meta["data_build"]}
 
     def edge_ids(self) -> list[str]:
         """id всех опубликованных звеньев — список, по которому report.php принимает сообщения."""

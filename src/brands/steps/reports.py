@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from brands import clock, notify, resolve
+from brands import clock, notify, problems, resolve, store
 from brands.config import SiteSettings, secret
 from brands.db import tx
 from brands.site.text import END_LABELS
@@ -35,12 +35,14 @@ def pull_command(site: SiteSettings, key_path: str, inbox: Path) -> list[str]:
             f"{inbox.as_posix()}/"]
 
 
-def edge_keys(con: sqlite3.Connection) -> dict[str, str]:
-    """id звена (как на сайте) → «субъект|отношение|объект» по последней принятой сборке."""
-    build_id = resolve.latest_ok_build(con)
+def edge_keys(con: sqlite3.Connection, build_id: int | None = None) -> dict[str, str]:
+    """id звена → «субъект|отношение|объект» в указанной принятой сборке."""
+    if build_id is None:
+        build_id = resolve.latest_ok_build(con)
     if build_id is None:
         return {}
-    rows = con.execute("SELECT subject, relation, object FROM published_edge WHERE build_id = ?", (build_id,))
+    rows = con.execute("SELECT subject, relation, object FROM published_edge JOIN build ON build.id = build_id "
+                       "WHERE build_id = ? AND build.status = 'ok'", (build_id,))
     return {resolve.edge_id(f"{s}|{r}|{o}"): f"{s}|{r}|{o}" for s, r, o in rows}
 
 
@@ -67,6 +69,7 @@ def _parse(path: Path) -> dict:
     if not (isinstance(item, dict) and isinstance(item.get("edge"), str) and EDGE_ID.fullmatch(item["edge"])
             and isinstance(item.get("what"), str) and item["what"] in WHAT
             and isinstance(item.get("note", ""), str) and isinstance(item.get("received_at"), str)
+            and ("build" not in item or type(item["build"]) is int and item["build"] > 0)
             and dt.datetime.fromisoformat(item["received_at"]).tzinfo is not None):
         raise ValueError(f"{path.name}: не жалоба")
     return item
@@ -101,13 +104,28 @@ def _send_outbox(outbox: Path, send: Callable[[str], bool]) -> int:
     return len(pending) - done
 
 
-def _send_private(text: str) -> bool:
-    """В тексте пояснения посетителей: при сбое (а outbox повторяет каждую ночь) они не идут в журнал systemd."""
-    return notify.send(text, echo=False)
+def _deliver_private(outbox: Path) -> int:
+    unsent = 0
+    matrix_enabled = notify.matrix_enabled()
+    for path in sorted(outbox.glob("*.txt")):
+        text = f"brands: сообщение об ошибке\n{path.read_text(encoding='utf-8')}"
+        telegram = path.with_suffix(".telegram")
+        matrix = path.with_suffix(".matrix")
+        if not telegram.exists() and notify.send_telegram(text, echo=False):
+            telegram.touch()
+        if matrix_enabled and not matrix.exists() and notify.send_matrix(text, delivery_id=f"report-{path.stem}"):
+            matrix.touch()
+        if telegram.exists() and (matrix.exists() or not matrix_enabled):
+            path.unlink()
+            telegram.unlink(missing_ok=True)
+            matrix.unlink(missing_ok=True)
+        else:
+            unsent += 1
+    return unsent
 
 
 def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
-        send: Callable[[str], bool] = _send_private) -> dict[str, int]:
+        send: Callable[[str], bool] | None = None) -> dict[str, int]:
     counts = {"reports": 0, "stale": 0, "errors": 0, "unsent": 0}
     if not settings.site.reports_source:
         print("reports: [site] reports_source пуст — забор жалоб пропущен", file=sys.stderr)
@@ -125,14 +143,18 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
         # example.invalid недоступен: забранное раньше и строки в outbox всё равно разбираются и уходят владельцу
         print(f"reports: rsync не забрал жалобы: {type(exc).__name__}: {exc}", file=sys.stderr)
         counts["errors"] += 1
-    keys = edge_keys(con)
+    keys_by_build = {}
+    published = store.meta_get(con, "published_site_build")
     for path in sorted(inbox.glob("*.json")):
         if con.execute("SELECT 1 FROM report_file WHERE name = ?", (path.name,)).fetchone():
             path.unlink()  # предыдущий запуск уже зафиксировал жалобу и outbox, но не успел удалить inbox
             continue
         try:
             item = _parse(path)
-        except Exception:  # любой сбой разбора — в bad/, иначе файл застрянет в inbox и будет ронять каждый прогон
+        except OSError:
+            counts["errors"] += 1
+            continue
+        except ValueError:
             bad.mkdir(parents=True, exist_ok=True)
             dest = bad / path.name
             if dest.exists():
@@ -140,7 +162,10 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
             shutil.move(path, dest)
             counts["errors"] += 1
             continue
-        key, now = keys.get(item["edge"]), clock.now_iso()
+        build = item.get("build", int(published) if published else None)
+        if build not in keys_by_build:
+            keys_by_build[build] = edge_keys(con, build)
+        key, now = keys_by_build[build].get(item["edge"]), clock.now_iso()
         what = describe(con, key) if key else f"звено {item['edge']} (в выкладке его уже нет)"
         note = item.get("note", "").strip()
         line = f"• {what} — {WHAT[item['what']]}" + (f": {note}" if note else "")
@@ -162,5 +187,15 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
             tmp.replace(outbox / f"{path.stem}.txt")
         path.unlink()
         counts["reports" if key else "stale"] += 1
-    counts["unsent"] = _send_outbox(outbox, send)
+    counts["unsent"] = _send_outbox(outbox, send) if send is not None else _deliver_private(outbox)
+    remaining = list(outbox.glob("*.txt"))
+    if remaining:
+        oldest = dt.datetime.fromtimestamp(min(p.stat().st_mtime for p in remaining), dt.timezone.utc)
+        age = max(0, (clock.now() - oldest).days)
+        if age >= 1:
+            problems.report(settings, "reports:delivery", "Жалобы ожидают доставки",
+                            f"В очереди {len(remaining)} сообщений, старейшее ждёт {age} суток.",
+                            "Проверить отправку в Telegram и Matrix.")
+    else:
+        problems.clear(settings, "reports:delivery")
     return counts

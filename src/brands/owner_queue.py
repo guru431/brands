@@ -8,7 +8,7 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 
-from brands import clock, owner_pages, resolve
+from brands import clock, export, owner_pages, resolve
 from brands.display import org_display
 from brands.evidence import mentions_any
 from brands.http import RobotsDenied
@@ -16,9 +16,10 @@ from brands.llm import MAX_TEXT, ExtractedClaim, LlmError
 from brands.norm import is_generic
 from brands.owner_pages import OwnerPage, OwnerPagesError
 from brands.site.text import END_LABELS
-from brands.steps import gaps
+from brands.site.pages import STEP_RELATION
+from brands.steps import gaps, reports
 
-READ_ERRORS = ("blocked", "error", "unmentioned", "llm_error")
+READ_ERRORS = ("blocked", "error", "unmentioned", "llm_error", "no_claims")
 OBJECT_TYPES = {"company": "компания", "person": "физлица", "state": "государство", "fund": "фонд"}
 
 
@@ -122,6 +123,52 @@ def render(con: sqlite3.Connection, settings, rows: list[QueueRow], *, limit: in
                      f"| {_cell(pages)} |")
     lines += ["", "## Ошибки чтения", "", *_page_list(rows, READ_ERRORS),
               "", "## Обновить text_from", "", *_page_list(rows, ("text_from",))]
+    return "\n".join(lines) + "\n"
+
+
+def review_priorities(con: sqlite3.Connection, settings, *, limit: int | None = None) -> str:
+    build = resolve.latest_ok_build(con)
+    if build is None:
+        return "Нет принятой сборки.\n"
+    data = export.collect(con, settings, build)
+    edges = resolve.load_build_edges(con, build)
+    index = resolve.index(edges)
+    reviewed = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (build,)).fetchone()[0])
+    controlled = frozenset(map(tuple, reviewed.get("consolidated", ())))
+    pending = {r[0] for r in con.execute("SELECT edge_key FROM recheck WHERE done_at IS NULL")}
+    conflicts = {ref for ref in index if resolve.control_conflict(index, ref, controlled)}
+    queue = {e.key: e for e in edges if e.key in pending or (e.subject in conflicts and e.relation == "owner")}
+    brands = {b["id"]: b for b in data["brands"]}
+    sources = {s["id"]: s for s in data["sources"]}
+    affected: dict[str, set[str]] = defaultdict(set)
+    by_org: dict[str, set[str]] = defaultdict(set)
+    for brand in brands.values():
+        for chain in brand["chains"]:
+            subject = f"brand:{brand['id']}"
+            for step in chain["steps"]:
+                obj = step["ref"]
+                affected[f"{subject}|{STEP_RELATION[step['kind']]}|{obj}"].add(brand["id"])
+                if obj.startswith("org:"):
+                    by_org[obj].add(brand["id"])
+                subject = obj
+    counts = {}
+    for key in pending | queue.keys():
+        ref = key.split("|", 1)[0]
+        ids = affected[key] | (by_org[ref] if ref in conflicts else set())
+        counts[key] = (sum(sum(brands[b]["shelf"].values()) for b in ids), ids)
+    lines = [f"# Очередь проверки — сборка {build}", ""]
+    for key in sorted(counts, key=lambda k: (-counts[k][0], -len(counts[k][1]), k))[:limit]:
+        items, ids = counts[key]
+        e = queue.get(key)
+        used = [sources[i] for i in e.source_ids if i in sources] if e else []
+        latest = e.checked_at[:10] if e else "—"
+        niches = sorted({c for b in ids for c in brands[b]["shelf"] if c in settings.categories})
+        routes = [f"[{_cell(brands[b]['name'])}](/brand/{b}/#edge-{resolve.edge_id(key)})"
+                  if b in affected[key] else f"[{_cell(brands[b]['name'])}](/brand/{b}/)" for b in sorted(ids)]
+        lines += [f"- {reports.describe(con, key)}. Свежих товаров: {items}. Проверка: {latest}.",
+                  "  Марки: " + (", ".join(routes) or "—"),
+                  "  Ниши: " + (", ".join(settings.categories[c].name for c in niches) or "—"),
+                  "  Источники: " + (", ".join(f"[{s['kind']}]({s['url']})" for s in used) or "—")]
     return "\n".join(lines) + "\n"
 
 

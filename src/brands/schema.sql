@@ -34,8 +34,15 @@ CREATE TABLE IF NOT EXISTS org (
     gaps_checked_at TEXT,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS source_observation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id INTEGER NOT NULL UNIQUE REFERENCES source(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS org_inn ON org(inn);
 CREATE INDEX IF NOT EXISTS org_lei ON org(lei);
+CREATE TABLE IF NOT EXISTS org_card (
+    org_id TEXT PRIMARY KEY REFERENCES org(id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS category (id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT);
 
@@ -135,6 +142,28 @@ CREATE TABLE IF NOT EXISTS claim (
 );
 CREATE INDEX IF NOT EXISTS claim_subject ON claim(subject, relation);
 CREATE INDEX IF NOT EXISTS claim_object ON claim(object, relation);
+CREATE TABLE IF NOT EXISTS page_withdrawal (
+    subject TEXT NOT NULL,
+    object TEXT NOT NULL,
+    source_id INTEGER NOT NULL REFERENCES source(id),
+    valid_from TEXT,
+    PRIMARY KEY (subject, object, source_id)
+);
+CREATE TABLE IF NOT EXISTS owner_page_version (
+    org_id TEXT NOT NULL REFERENCES org(id),
+    url TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (org_id, url)
+);
+CREATE TABLE IF NOT EXISTS declaration_role (
+    brand_id TEXT NOT NULL,
+    name_norm TEXT NOT NULL,
+    number TEXT NOT NULL,
+    source_id INTEGER NOT NULL REFERENCES source(id),
+    role TEXT NOT NULL,
+    PRIMARY KEY (brand_id, name_norm, number, source_id, role)
+);
 
 CREATE TABLE IF NOT EXISTS build (
     id INTEGER PRIMARY KEY,
@@ -202,6 +231,11 @@ CREATE TABLE IF NOT EXISTS recheck (
     requested_at TEXT NOT NULL,
     done_at TEXT,
     result TEXT CHECK (result IS NULL OR result IN ('confirmed', 'refuted', 'unavailable'))
+);
+CREATE TABLE IF NOT EXISTS recheck_notice (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    edge_key TEXT NOT NULL,
+    corrected INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS step_run (
     id INTEGER PRIMARY KEY,

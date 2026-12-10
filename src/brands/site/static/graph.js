@@ -82,7 +82,8 @@ window.KvGraph = (function () {
     graph.edges.forEach(function (e) {
       if (!ids[e.s] || !ids[e.o]) return;
       out.push({ group: "edges", data: { id: e.s + "|" + e.r + "|" + e.o, source: e.s, target: e.o, l: e.l,
-                                          w: e.p ? 1 + 4 * e.p / 100 : 1.5, label: e.p ? share(e.p) : "" } });
+                                          w: e.p != null ? 1 + 4 * e.p / 100 : 1.5,
+                                          label: e.p != null ? share(e.p) : "" } });
     });
     return out;
   }
@@ -129,12 +130,28 @@ window.KvGraph = (function () {
     function retheme() { cy.style(themed()); }
     document.addEventListener("kv-theme", retheme);
     bar.appendChild(button("Вписать", function () { cy.fit(undefined, 16); }));
+    var picker = el("select"), label = el("label", "", "Узел графа ");
+    label.appendChild(picker);
+    bar.appendChild(label);
+    picker.addEventListener("change", function () {
+      if (picker.value) show(picker.value);
+      else panel.hidden = true;
+    });
     cy.on("tap", "node", function (ev) { show(ev.target.id()); });
-    cy.on("tap", function (ev) { if (ev.target === cy) panel.hidden = true; });
+    cy.on("tap", function (ev) { if (ev.target === cy) { panel.hidden = true; picker.value = ""; } });
     render();
 
     function render() {
       var color = colors(current);
+      picker.textContent = "";
+      var hint = el("option", "", "Выберите узел");
+      hint.value = "";
+      picker.appendChild(hint);
+      current.nodes.slice().sort(function (a, b) { return a.n.localeCompare(b.n, "ru"); }).forEach(function (n) {
+        var option = el("option", "", n.n + " · " + KINDS[n.t]);
+        option.value = n.id;
+        picker.appendChild(option);
+      });
       // легенда — до раскладки: она меняет высоту холста, а «вписать» считается по его размеру
       legend.textContent = "";
       Object.keys(color).forEach(function (g) {
@@ -158,6 +175,7 @@ window.KvGraph = (function () {
     function show(id) {
       var n = nodeOf(id);
       if (!n) return;
+      picker.value = id;
       panel.textContent = "";
       var title = el("p", ""), name = el(n.u ? "a" : "strong", "", n.n), actions = el("p", "");
       if (n.u) name.href = n.u;
@@ -179,6 +197,8 @@ window.KvGraph = (function () {
       trigger.setAttribute("aria-busy", "true");
       trigger.classList.remove("is-error");
       exploreIndex().then(function (ix) {
+        if (!nodeOf(id)) return;
+        var selected = picker.value, focused = document.activeElement === trigger || panel.contains(document.activeElement);
         var more = window.ExploreCore.neighbors(ix, id), known = {};
         current.nodes.forEach(function (n) { known[n.id] = true; });
         // дополняется: повторное «Раскрыть» новых соседей не даёт, а прежние «Свернуть» должна убрать
@@ -186,7 +206,8 @@ window.KvGraph = (function () {
           .map(function (n) { return n.id; }));
         current = window.ExploreCore.merge(current, more);
         render();
-        show(id);
+        if (selected) show(selected);
+        if (focused) picker.focus();
       }).catch(function () {
         trigger.disabled = false;
         trigger.removeAttribute("aria-busy");
@@ -199,6 +220,7 @@ window.KvGraph = (function () {
                   edges: current.edges.filter(function (e) { return ids.indexOf(e.s) < 0 && ids.indexOf(e.o) < 0; }) };
       panel.hidden = true;
       render();
+      picker.focus();
     }
     function collapse(id) {
       var ids = added[id].filter(function (x) { return !base[x]; });

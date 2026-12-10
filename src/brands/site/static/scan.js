@@ -17,10 +17,28 @@
   var WAIT = 10000;  // мс: дольше ответа не ждём — запрос отменяется, поиск можно повторить
   var index = null, seen = {}, detector = null, stream = null, timer = null;
   var attempt = 0, asking = null;  // номер поиска и его запрос к Open Food Facts: новый поиск отменяет прежний
+  var cameraAttempt = 0, localConsent = false;
 
-  function agreed() { try { return window.localStorage.getItem("scan-consent") === "1"; } catch (e) { return false; } }
-  function remember() { try { window.localStorage.setItem("scan-consent", "1"); } catch (e) { /* приватный режим */ } }
-  function forget() { try { window.localStorage.removeItem("scan-consent"); } catch (e) { /* приватный режим */ } }
+  function agreed() {
+    if (localConsent) return true;
+    try { return window.localStorage.getItem("scan-consent") === "1"; } catch (e) { return false; }
+  }
+  function remember() {
+    try {
+      window.localStorage.setItem("scan-consent", "1");
+      localConsent = window.localStorage.getItem("scan-consent") !== "1";
+    } catch (e) { localConsent = true; }
+  }
+  function revoke() {
+    localConsent = false;
+    try { window.localStorage.removeItem("scan-consent"); } catch (e) { /* приватный режим */ }
+    close();
+  }
+  function permitted() {
+    if (!tool.hidden && agreed()) return true;
+    close();
+    return false;
+  }
 
   function el(tag, text, cls) {
     var e = document.createElement(tag);
@@ -49,7 +67,8 @@
   /* --- ответ --- */
 
   function ownersOf(entry) {
-    var p = el("p", entry.o.length ? "Владелец: " : "Владелец пока не установлен.");
+    var heading = entry.m ? "Группа производителя по этикетке" : "Группа правообладателя знака";
+    var p = el("p", entry.o.length ? heading + ": " : "Владелец пока не установлен.");
     entry.o.forEach(function (o, i) {
       if (i) p.appendChild(document.createTextNode(", "));
       p.appendChild(o[1] ? link(o[0], o[1]) : document.createTextNode(o[0]));
@@ -76,18 +95,23 @@
       if (r.entries.length === 1) {
         var e = r.entries[0], more = el("p");
         more.appendChild(link("Вся цепочка владения", e.u, "btn"));
+        var other = el("p");
+        other.appendChild(link("Это другой товар", "/explore/"));
         say(el("h2", "«" + e.n + "»"), ownersOf(e), basisOf(e), more,
-            el("p", off + "На нашем сайте «" + e.n + "»" + nichesOf(e) + ". " + same, "muted small"));
+            el("p", off + "На нашем сайте «" + e.n + "»" + nichesOf(e) + ". " + same, "muted small"), other);
       } else {
-        // тёзки: одно название — разные марки в разных разделах полки; какая из них — видно по товару
-        var parts = [el("p", "Под названием «" + r.brand + "» у нас разные марки — выберите по товару:")];
+        var parts = [el("p", off + "Выберите марку с упаковки.")];
         r.entries.forEach(function (entry) {
-          var head = el("h2");
-          head.appendChild(link("«" + entry.n + "»", entry.u));
-          head.appendChild(document.createTextNode(nichesOf(entry)));
-          parts.push(head, ownersOf(entry), basisOf(entry));
+          var choice = el("button", entry.n + nichesOf(entry), "btn");
+          choice.type = "button";
+          choice.addEventListener("click", function () {
+            show(code, { state: "found", brand: r.brand, product: r.product, entries: [entry] });
+          });
+          parts.push(choice);
         });
-        parts.push(el("p", off + same, "muted small"));
+        var search = el("p");
+        search.appendChild(link("Это другой товар", "/explore/"));
+        parts.push(search);
         say.apply(null, parts);
       }
     } else if (r.state === "unknown_brand") {
@@ -190,6 +214,7 @@
      предыдущий. Ответ запоминается по всему набору: он один и тот же, пока страница открыта. Каждый новый поиск
      отменяет незавершённый прежний (номер попытки), так что зависший запрос ничего не держит. */
   function lookup(codes, via) {
+    if (!permitted()) return;
     var id = ++attempt;
     if (asking) { asking.cancel(); asking = null; }
     if (!codes.length) {
@@ -202,12 +227,13 @@
     Promise.all([loadIndex(), ask(codes[0])]).then(function (res) {
       var r = core.match(res[0], res[1]);
       if (id !== attempt || r.state !== "unknown_code" || codes.length < 2) return { code: codes[0], r: r };
+      if (!permitted()) return;
       return ask(codes[1]).then(function (data) {
         var again = core.match(res[0], data);
         return { code: again.state === "unknown_code" ? codes[0] : codes[1], r: again };
       });
     }).then(function (got) {
-      if (id !== attempt) return;  // ответ прежней попытки: посетитель уже ищет другое
+      if (id !== attempt || !permitted()) return;
       seen[key] = got;
       show(got.code, got.r);
       hit("o=" + got.r.state + "&via=" + via);
@@ -225,19 +251,21 @@
   /* --- камера: только там, где браузер сам распознаёт штрихкоды (BarcodeDetector) --- */
 
   function stopCamera() {
+    cameraAttempt++;
     if (timer) { window.clearTimeout(timer); timer = null; }
     if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
     video.srcObject = null;
     camBox.hidden = true;
-    camButton.hidden = false;
+    camButton.hidden = !detector;
     camButton.disabled = false;
   }
   function watch() { timer = window.setTimeout(frame, 250); }
   function frame() {
     timer = null;
-    if (!stream) return;
+    if (!stream || !permitted()) return;
+    var id = cameraAttempt;
     detector.detect(video).then(function (codes) {
-      if (!stream) return;
+      if (id !== cameraAttempt || !stream) return;
       for (var i = 0; i < codes.length; i++) {
         // формат детектора решает, как проверять: восемь цифр UPC-E — не EAN-8
         var found = core.readings(String(codes[i].rawValue || ""), codes[i].format);
@@ -249,24 +277,31 @@
         }
       }
       watch();
-    }).catch(function () { if (stream) watch(); });
+    }).catch(function () { if (id === cameraAttempt && stream) watch(); });
   }
   function startCamera() {
+    if (document.hidden || !permitted()) return;
+    var id = ++cameraAttempt;
     camButton.disabled = true;
     camNote.textContent = "";
     window.navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then(function (s) {
+      if (id !== cameraAttempt || document.hidden || !permitted()) {
+        s.getTracks().forEach(function (t) { t.stop(); });
+        return;
+      }
       stream = s;
-      if (tool.hidden) { stopCamera(); return null; }  // согласие отозвано, пока браузер спрашивал разрешение
       video.srcObject = s;
       camBox.hidden = false;
       camButton.hidden = true;
       return video.play();
-    }).then(function () { if (stream) watch(); }).catch(function () {
+    }).then(function () { if (id === cameraAttempt && stream) watch(); }).catch(function () {
+      if (id !== cameraAttempt) return;
       stopCamera();
       camNote.textContent = "Камера недоступна: разрешите доступ к ней в браузере или введите цифры под штрихкодом.";
     });
   }
   function noCamera() {
+    if (tool.hidden) return;
     camNote.textContent = NO_CAMERA;
     hit("o=open&cam=no");
   }
@@ -274,10 +309,11 @@
     var media = window.navigator && window.navigator.mediaDevices;
     if (!window.BarcodeDetector || !media || !media.getUserMedia) { noCamera(); return; }
     window.BarcodeDetector.getSupportedFormats().then(function (supported) {
+      if (tool.hidden) return;
       var formats = FORMATS.filter(function (f) { return supported.indexOf(f) >= 0; });
       if (!formats.length) { noCamera(); return; }
       detector = new window.BarcodeDetector({ formats: formats });
-      camButton.hidden = false;
+      camButton.hidden = tool.hidden;
       hit("o=open&cam=yes");
     }).catch(noCamera);
   }
@@ -289,12 +325,11 @@
     findCamera();
   }
 
-  /* Отзыв согласия: запись удалена, камера выключена, незавершённый поиск отменён — снова экран согласия. */
-  function revoke() {
-    forget();
+  function close() {
     stopCamera();
     attempt++;
     if (asking) { asking.cancel(); asking = null; }
+    seen = {};
     result.textContent = "";
     input.value = "";
     camNote.textContent = "";
@@ -307,6 +342,12 @@
   camStop.addEventListener("click", stopCamera);
   revokeButton.addEventListener("click", revoke);
   form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.readings(core.cleanCode(input.value)), "manual"); });
-  document.addEventListener("visibilitychange", function () { if (document.hidden && stream) stopCamera(); });
+  document.addEventListener("visibilitychange", function () { if (document.hidden) stopCamera(); });
+  window.addEventListener("storage", function (ev) {
+    if ((ev.key === "scan-consent" || ev.key === null) && (ev.newValue === null || !agreed())) {
+      localConsent = false;
+      close();
+    }
+  });
   if (agreed()) open(); else consent.hidden = false;
 })();

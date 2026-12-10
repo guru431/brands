@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from brands import clock, makers, store
 from brands.db import tx
-from brands.http import FetchError
+from brands.http import FetchError, remove_legacy_downloads, temporary_download
 from brands.norm import ascii_key, ascii_words, inn_ok, org_match
 from brands.sources import fsa
 
@@ -60,6 +60,7 @@ class Candidate:
     number: str
     archive: str
     sections: frozenset[str] | None  # sections_of кодов декларации; None — область неизвестна
+    roles: tuple[str, ...]
 
     def fits(self, sections: set[str]) -> bool:
         """Декларация может относиться к товарам этих разделов полки: область та же или неизвестна."""
@@ -71,38 +72,38 @@ def update(con: sqlite3.Connection, dcon: sqlite3.Connection, http, settings) ->
     Оборванный или нечитаемый выпуск пропускается до следующего запуска и считается в errors; архив удаляется сразу
     после чтения — в нём ФИО предпринимателей. Сменившийся формат (fsa.FormatError) роняет шаг."""
     fsa.require_7z()
-    for left in (settings.cache_dir / "fsa").glob("*"):  # прошлый запуск убит до finally: архивы с ФИО не лежат
-        if left.is_file():
-            left.unlink()
+    remove_legacy_downloads(settings.cache_dir / "fsa", "data-*.7z*")
     passport = http.get(fsa.PASSPORT_URL)
     if passport.status != 200:
         raise FetchError(f"паспорт набора деклараций: HTTP {passport.status}")
     counts = {"archives_new": 0, "archives_superseded": 0, "errors": 0, "periods_loaded": 0, "rows": 0}
     loaded = fsa.loaded_archives(dcon)
     # новые первыми: тогда и в пустом зеркале выпуск с той же датой данных и более старой структурой уже не нужен
-    for name in reversed(fsa.archive_names(passport.text())):
+    archives = fsa.archive_names(passport.text())
+    if not archives:
+        raise fsa.FormatError("в паспорте деклараций нет ссылок на выпуски")
+    for name in reversed(archives):
         if name in loaded:
             continue
         if fsa.superseded(name, loaded):
             counts["archives_superseded"] += 1
             continue
-        path = settings.cache_dir / "fsa" / name
         try:
-            http.download(fsa.PASSPORT_URL + name, path)
-            newest: dict[str, fsa.Member] = {}  # период → самый новый файл (ноябрь 2022 лежит в архиве дважды)
-            for m in fsa.members(path):
-                if m.period not in newest or m.modified > newest[m.period].modified:
-                    newest[m.period] = m
-            for m in sorted(newest.values(), key=lambda m: m.period):
-                with fsa.open_member(path, m.name) as fh:
-                    written = fsa.load_member(dcon, name, m, fsa.parse_rows(fh))
-                counts["periods_loaded"] += bool(written)
-                counts["rows"] += written
+            with temporary_download(http, fsa.PASSPORT_URL + name, name) as path:
+                newest: dict[str, fsa.Member] = {}  # ноябрь 2022 лежит в архиве дважды
+                for m in fsa.members(path):
+                    if m.period not in newest or m.modified > newest[m.period].modified:
+                        newest[m.period] = m
+                if not newest:
+                    raise fsa.FormatError(f"{name}: нет CSV с периодами регистрации")
+                for m in sorted(newest.values(), key=lambda m: m.period):
+                    with fsa.open_member(path, m.name) as fh:
+                        written = fsa.load_member(dcon, name, m, fsa.parse_rows(fh))
+                    counts["periods_loaded"] += bool(written)
+                    counts["rows"] += written
         except (FetchError, subprocess.CalledProcessError, RuntimeError):
             counts["errors"] += 1
             continue
-        finally:
-            path.unlink(missing_ok=True)
         _sources(con, {name})
         fsa.add_archive(dcon, name)
         loaded.add(name)
@@ -130,26 +131,29 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
     prefixes = {k[:i] for k in keys for i in range(1, len(k) + 1)}
     archive_of = dict(dcon.execute("SELECT period, archive FROM decl_file").fetchall())
     # (ключ, decl_org.id, товарная область) → самая свежая декларация
-    best: dict[tuple[str, int, frozenset[str] | None], tuple[str, str, str]] = {}
+    best: dict[tuple[str, int, frozenset[str] | None], tuple[str, str, str, tuple[str, ...]]] = {}
     for text, maker_id, applicant_id, reg_date, number, period, codes in dcon.execute(
             "SELECT text, maker_id, applicant_id, reg_date, number, period, codes FROM decl"):
-        words = ascii_words(text)
         found = set()
-        for i in range(len(words)):
-            joined = ""
-            for word in words[i:i + MAX_WORDS]:
-                joined += word
-                if joined not in prefixes:
-                    break
-                if joined in keys:
-                    found.add(joined)
+        for field in text.split(" ; "):
+            words = ascii_words(field)
+            for i in range(len(words)):
+                joined = ""
+                for word in words[i:i + MAX_WORDS]:
+                    joined += word
+                    if joined not in prefixes:
+                        break
+                    if joined in keys:
+                        found.add(joined)
         if not found:
             continue
         decl, area = (reg_date or "", number, archive_of[period]), sections_of(codes)
         for key in found:
-            for org in (maker_id, applicant_id):
+            for org in {maker_id, applicant_id}:
                 if org is not None and decl[:2] > best.get((key, org, area), ("", ""))[:2]:
-                    best[(key, org, area)] = decl
+                    roles = tuple(role for oid, role in ((maker_id, "изготовитель"), (applicant_id, "заявитель"))
+                                  if org == oid)
+                    best[(key, org, area)] = (*decl, roles)
     ids = sorted({org for _, org, _ in best})
     orgs = {}
     for start in range(0, len(ids), _CHUNK):
@@ -158,13 +162,47 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
         orgs.update((r[0], (r[1] if inn_ok(r[1]) else "", r[2])) for r in dcon.execute(
             f"SELECT id, inn, name FROM decl_org WHERE id IN ({marks})", chunk))
     out: dict[str, list[Candidate]] = defaultdict(list)
-    for (key, org, area), (reg_date, number, archive) in best.items():
-        out[key].append(Candidate(*orgs[org], reg_date, number, archive, area))
+    for (key, org, area), (reg_date, number, archive, roles) in best.items():
+        out[key].append(Candidate(*orgs[org], reg_date, number, archive, area, roles))
     return out
 
 
 def _freshest(cands) -> Candidate | None:
     return max(cands, key=lambda c: (c.reg_date, c.number), default=None)
+
+
+def _pairs(con: sqlite3.Connection, settings) -> dict[tuple[str, str], tuple[str, set[str]]]:
+    from brands.resolve import shelf_cutoff
+
+    return {(brand_id, norm): (ascii_key(brand_name), {settings.section_of(c) for c in categories.split(",")})
+            for brand_id, norm, brand_name, categories in con.execute(
+                "SELECT s.brand_id, s.manufacturer_norm, b.name, "
+                "COALESCE(GROUP_CONCAT(DISTINCT CASE WHEN s.observed_at >= ? THEN s.category_id END), "
+                "GROUP_CONCAT(DISTINCT s.category_id)) FROM shelf_item s "
+                "JOIN brand b ON b.id = s.brand_id WHERE COALESCE(s.manufacturer_norm, '') != '' "
+                "GROUP BY s.brand_id, s.manufacturer_norm", (shelf_cutoff(con),))}
+
+
+def explain(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, brand_id: str, norm: str) -> dict:
+    pair = (brand_id, norm)
+    key, sections = _pairs(con, settings).get(pair, ("", set()))
+    if not sections:
+        return {"reason": "пары нет на полке"}
+    if (norm, brand_id) in store.label_error_brands(con, settings.label_errors):
+        return {"reason": "этикетка исключена настройкой label_errors"}
+    if len(key) < MIN_KEY:
+        return {"reason": "ключ марки слишком короткий"}
+    hits = _candidates(dcon, {key}).get(key, [])
+    area = [c for c in hits if c.fits(sections)]
+    named = [c for c in area if org_match(norm, c.name) in STRICT]
+    inns = {c.inn for c in named if c.inn}
+    stored = con.execute("SELECT outcome, rejected FROM maker_check WHERE brand_id = ? AND name_norm = ?", pair).fetchone()
+    reason = ("несколько подходящих ИНН" if len(inns) > 1 else "совпало юрлицо"
+              if named else "название изготовителя не совпало" if area else "нет декларации марки в нужной области"
+              if hits else "марка не найдена в зеркале")
+    return {"reason": reason, "sections": sorted(sections), "brand_matches": len(hits), "area_matches": len(area),
+            "name_matches": len(named), "inns": sorted(inns), "declarations": sorted({c.number for c in named}),
+            "last_outcome": dict(stored) if stored else None}
 
 
 def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, complete: bool = True) -> dict:
@@ -173,19 +211,14 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
     в manufacturer_name, и утверждение «бренд → производитель → это юрлицо» уже есть: строгое противоречие её
     исправляет, а без него она остаётся. Новая пара получает юрлицо, только если реестр называет его строго и одно.
     complete=False — в этом запуске не загрузился выпуск: прежний ИНН мог остаться в нём, противоречие не выносится."""
-    pairs = {}  # пара → (ключ бренда, разделы её строк полки)
-    for brand_id, norm, brand_name, categories in con.execute(
-            "SELECT s.brand_id, s.manufacturer_norm, b.name, GROUP_CONCAT(DISTINCT s.category_id) FROM shelf_item s "
-            "JOIN brand b ON b.id = s.brand_id WHERE COALESCE(s.manufacturer_norm, '') != '' "
-            "GROUP BY s.brand_id, s.manufacturer_norm"):
-        pairs[(brand_id, norm)] = (ascii_key(brand_name), {settings.section_of(c) for c in categories.split(",")})
+    pairs = _pairs(con, settings)
     resolved = dict(con.execute("SELECT name_norm, org_id FROM manufacturer_name WHERE status = 'resolved'").fetchall())
     claimed = {(s.removeprefix("brand:"), o.removeprefix("org:")) for s, o in con.execute(
         "SELECT subject, object FROM claim WHERE relation = 'manufacturer'")}
     # прошлая сверка: звено, которое поставил сам реестр (юрлицо заведено, утверждение стоит), — тоже прежнее
     previous = {(r[0], r[1]): tuple(r[2:]) for r in con.execute(
         "SELECT brand_id, name_norm, outcome, inn, foreign_name, decl_no, source_id, org_id FROM maker_check")}
-    sources = _sources(con, fsa.loaded_archives(dcon))
+    sources = _sources(con, fsa.loaded_archives(dcon) | {r[0] for r in dcon.execute("SELECT DISTINCT archive FROM decl_file")})
     banned = store.label_error_brands(con, settings.label_errors)
     cands = _candidates(dcon, {key for key, _ in pairs.values() if len(key) >= MIN_KEY})
 
@@ -198,6 +231,10 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
     for (brand_id, norm), (key, sections) in pairs.items():
         if (norm, brand_id) in banned:  # ошибка карточки ([magnit] label_errors): ни звена, ни исхода для соседей пары
             results[(brand_id, norm)] = outcome("none")
+            continue
+        if not complete:
+            old = previous.get((brand_id, norm))
+            results[(brand_id, norm)] = old if old else outcome("none")
             continue
         # только декларации той же товарной области, что товары пары на полке (или без кодов)
         mine = [c for c in cands.get(key, []) if c.fits(sections)] if len(key) >= MIN_KEY else []
@@ -222,8 +259,6 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
                 results[(brand_id, norm)] = kept
             elif inn in by_inn:
                 results[(brand_id, norm)] = outcome("confirmed", inn, by_inn[inn], prior=prior)
-            elif not complete:
-                results[(brand_id, norm)] = kept
             elif len(rivals) == 1:
                 (new,) = rivals
                 results[(brand_id, norm)] = outcome("replaced", new, by_inn[new])
@@ -246,7 +281,17 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
             results[(brand_id, norm)] = outcome("foreign", None, foreign, foreign=foreign.name)
         else:
             results[(brand_id, norm)] = outcome("none")
-    _save(con, results)
+    with tx(con):
+        _save(con, results)
+        if complete:
+            for (brand, norm), (_, inn, foreign, decl, source, _) in results.items():
+                if decl and source:
+                    cands_for_pair = cands.get(pairs[(brand, norm)][0], ())
+                    roles = {role for c in cands_for_pair if c.number == decl and sources.get(c.archive) == source
+                             and ((inn and c.inn == inn) or (foreign and c.name == foreign))
+                             for role in c.roles}
+                    con.executemany("INSERT OR IGNORE INTO declaration_role VALUES (?, ?, ?, ?, ?)",
+                                    [(brand, norm, decl, source, role) for role in sorted(roles)])
     counts = dict.fromkeys(OUTCOMES, 0)
     for r in results.values():
         counts[r[0]] += 1

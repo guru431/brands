@@ -16,14 +16,16 @@ from brands import clock, owner_pages, resolve, store
 from brands.display import org_display
 from brands.fsutil import replace_dir
 from brands.norm import is_generic, norm_name, translit
+from brands.persons import mask_person_inns
 from brands.site.text import END_LABELS, LEVELS
+from brands.sources import fsa, rospatent
 
 INDEX_LEVELS = {"registry", "company_report"}
 # Версия контракта выгрузки: 2 — orgs[].top, edges[].rechecked_at (план 2б); 3 — meta.data_date, meta.stale_days;
 # 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days; 6 — categories[].coverage
 # (охват и свежесть полки по итогам обхода), meta.shelf_date, meta.data_build, dataset/manifest.json. Сайт собирается
 # только на своей версии.
-CONTRACT = 6
+CONTRACT = 7
 # Версия схемы открытого датасета (dataset/*.csv, паспорт — dataset/manifest.json). Своя, а не CONTRACT: контракт
 # растёт с каждым полем JSON для сайта, а читателю CSV новый номер нужен только при ломающей правке колонок — удалении,
 # переименовании, смене порядка или смысла. Новая колонка в конце и новое объявленное значение номер не меняют.
@@ -35,6 +37,7 @@ ATTRIBUTION = [
     "Реестр товарных знаков: Роспатент, открытые данные (CC BY 3.0), https://rospatent.gov.ru/opendata/7730176088-tz",
     "Сведения ЕГРЮЛ: ФНС России, выписки https://egrul.nalog.ru",
     "Материнские компании иностранных юрлиц: GLEIF (CC0), https://www.gleif.org",
+    "Сверка изготовителей: реестр деклараций Росаккредитации, https://fsa.gov.ru/opendata/7736638268-rds/",
     "Наличие на полке: открытый каталог «Магнита», https://magnit.ru",
 ]
 LICENSE_TEXT = (
@@ -47,9 +50,11 @@ LICENSE_TEXT = (
 CHANGES_SQL = ("SELECT c.build_id AS build, substr(b.created_at, 1, 10) AS date, c.entity, c.change, c.before, "
                "c.after FROM change_log c JOIN build b ON b.id = c.build_id AND b.status = 'ok' "
                "WHERE c.build_id <= ? ")
-RECHECKED_SQL = ("SELECT c.subject, c.relation, c.object, MAX(k.checked_at) FROM claim_check k "
-                 "JOIN claim c ON c.id = k.claim_id WHERE k.result = 'confirmed' "
-                 "GROUP BY c.subject, c.relation, c.object")
+RECHECKED_SQL = ("SELECT c.subject, c.relation, c.object, c.source_id, c.share_exact, k.checked_at FROM claim_check k "
+                 "JOIN claim c ON c.id = k.claim_id JOIN source s ON s.id = c.source_id "
+                 "WHERE k.result = 'confirmed' AND k.checked_at >= s.retrieved_at AND "
+                 "k.id = (SELECT MAX(last.id) FROM claim_check last WHERE last.claim_id = c.id "
+                 "AND last.result IN ('confirmed', 'refuted'))")
 # Сборка и дата данных — последняя принятая сборка с изменениями, а без изменений — первая принятая: ночная сборка на тех же
 # данных её не сдвигает, и сайт собирается в те же байты. Наблюдение полки новее этой сборки сдвигает дату к себе
 # (collect): товары читаются из живой shelf_item, и обход меняет доли без записи в журнале изменений.
@@ -112,8 +117,7 @@ def org_slugs(refs: Iterable[str]) -> dict[str, str]:
 def _tm_status(row) -> str | None:
     if row is None:
         return None
-    expired = row["expiry_date"] is not None and row["expiry_date"] < clock.today().isoformat()
-    return "active" if row["actual"] and not expired else "expired"
+    return "active" if rospatent.is_current(row["actual"], row["expiry_date"]) else "expired"
 
 
 def _step(kind: str, e: resolve.Edge, used: set[int], ref: str | None = None) -> dict:
@@ -136,7 +140,7 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     elif start_kind == "manufacturer":
         maker = next(e for e in own if e.relation == "manufacturer" and e.object == start)
         steps.append(_step("manufacturer", maker, used))
-    path = resolve.walk_up(by_subject, start, controlled)
+    path, stop_reason = resolve.ownership_path(by_subject, start, controlled)
     for a, b in zip(path, path[1:]):
         edge = next(x for x in by_subject[a] if x.relation == "owner" and x.object == b)
         steps.append(_step("owner", edge, used))
@@ -145,8 +149,9 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     owners_of_top = [e for e in by_subject.get(top, []) if e.relation == "owner" and e.level != "unconfirmed"]
     as_of = min(s["checked_at"] for s in steps)[:10] if steps else None
     stale = bool(as_of) and (clock.today() - dt.date.fromisoformat(as_of)).days > settings.stale_days
-    return {"start": start_kind, "start_ref": start, "top": top,
-            "joint": (resolve.controlling(by_subject, top, controlled) is None and len(owners_of_top) >= 2
+    return {"start": start_kind, "start_ref": start, "top": top if stop_reason is None else None,
+            "stop_reason": stop_reason,
+            "joint": (stop_reason is None and resolve.controlling(by_subject, top, controlled) is None and len(owners_of_top) >= 2
                       and not resolve.control_conflict(by_subject, top, controlled)),
             "steps": steps, "as_of": as_of, "stale": stale}
 
@@ -204,13 +209,15 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     for e in edges:
         by_object[e.object].append(e)
     tops = resolve.load_build_tops(con, build_id)
-    # контроль по отчёту группы — тот же расчёт, что при сборке: вершины брендов в top_owner посчитаны с ним
-    controlled = resolve.consolidated(con, edges, owner_pages.load(settings.owner_pages_path))
+    build = con.execute("SELECT created_at, stats FROM build WHERE id = ?", (build_id,)).fetchone()
+    snapshot = json.loads(build["stats"])
+    controlled = (frozenset(map(tuple, snapshot["consolidated"])) if "consolidated" in snapshot else
+                  resolve.consolidated(con, edges, owner_pages.load(settings.owner_pages_path)))
     used: set[int] = set()  # источники звеньев цепочек (_chain); итог — по выгружаемым связям после списка брендов
     history: dict[str, list[dict]] = defaultdict(list)
     for r in con.execute(CHANGES_SQL + "AND c.entity LIKE 'top:brand:%' ORDER BY c.id", (build_id,)):
         c = _change(r)
-        history[c["brand"]].append({"date": c["date"], "before": c["before"], "after": c["after"]})
+        history[c["brand"]].append({"date": c["date"], "build": c["build"], "before": c["before"], "after": c["after"]})
     retailer_of = {f"org:ru:{inn}": key for key, inns in settings.retailer_inns.items() for inn in inns}
     shelf: dict[str, dict[str, int]] = defaultdict(dict)  # бренд → категория → товаров на полке
     latest = con.execute("SELECT MAX(observed_at) FROM shelf_item").fetchone()[0]
@@ -268,23 +275,33 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         for r in set(b["tops"]) | {x for c in b["chains"] for s in c["steps"] for x in (c["start_ref"], s["ref"])}:
             brands_of[r].add(b["id"])
     orgs = []
+    checked_orgs = {r[0] for r in con.execute("SELECT org_id FROM org_card")}
     for ref in org_refs:
         row = con.execute("SELECT * FROM org WHERE id = ?", (ref[4:],)).fetchone()
         if row is None:
             continue
         own = by_subject.get(ref, [])
+        path, stop_reason = resolve.ownership_path(by_subject, ref, controlled)
         orgs.append({
             "id": ref, "slug": slugs[ref], "name": row["name"],
             "display": org_display(row["name"], ref[4:], settings.display_names),
             "name_en": row["name_en"], "kind": row["kind"],
             "country": row["country"], "country_raw": row["country_raw"], "inn": row["inn"], "ogrn": row["ogrn"],
-            "lei": row["lei"], "status": row["status"], "top": resolve.walk_up(by_subject, ref, controlled)[-1],
+            "lei": row["lei"],
+            "status": "unknown" if row["kind"] == "ru" and row["status"] == "active" and ref[4:] not in checked_orgs
+            else row["status"],
+            "top": path[-1] if stop_reason is None else None,
             "retailer": retailer_of.get(ref),
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
-                        "since": e.valid_from} for e in own if e.relation == "owner"],
+                        "since": e.valid_from, "control": resolve.controlling(by_subject, ref, controlled) == e.object}
+                       for e in own if e.relation == "owner"],
             "ends": [{"code": e.object[4:], "share": e.share_exact, "level": e.level, "sources": list(e.source_ids)}
                      for e in own if e.relation == "chain_end"],
-            "children": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"}),
+            "children": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"
+                                and resolve.controlling(by_subject, e.subject, controlled) == ref}),
+            "participations": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"
+                                      and e.level != "unconfirmed"
+                                      and resolve.controlling(by_subject, e.subject, controlled) != ref}),
             "trademarks": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "holder"}),
             "brands": sorted(brands_of.get(ref, ())),
         })
@@ -313,7 +330,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                            "reg_date": row["reg_date"] if row else None,
                            "expiry_date": row["expiry_date"] if row else None,
                            "card_url": row["card_url"] if row else None,
-                           "status": _tm_status(row)})
+                           "status": snapshot.get("mark_status", {}).get(ref, _tm_status(row))})
 
     ids = sorted(used)
     sources = [] if not ids else [
@@ -322,8 +339,28 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
          "link_status": r["link_status"]}
         for r in con.execute(f"SELECT * FROM source WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids)]
 
-    rechecked = {f"{s}|{r}|{o}": at[:10] for s, r, o, at in con.execute(RECHECKED_SQL)}
-    build = con.execute("SELECT created_at FROM build WHERE id = ?", (build_id,)).fetchone()
+    published_edges = {e.key: e for e in edges}
+    rechecked = {}
+    for s, r, o, sid, share, at in con.execute(RECHECKED_SQL):
+        key = f"{s}|{r}|{o}"
+        edge = published_edges.get(key)
+        if edge and sid in edge.source_ids and store.same_share(share, edge.share_exact):
+            rechecked[key] = max(rechecked.get(key, ""), at[:10])
+    declarations = defaultdict(list)
+    for subject, obj, sid, number, date, roles in con.execute(
+            "SELECT c.subject, c.object, c.source_id, c.quote, s.published_at, GROUP_CONCAT(DISTINCT r.role) "
+            "FROM claim c JOIN source s ON s.id = c.source_id "
+            "LEFT JOIN declaration_role r ON r.brand_id = substr(c.subject, 7) AND r.source_id = s.id "
+            "AND r.number = c.quote AND EXISTS (SELECT 1 FROM maker_check m WHERE m.brand_id = r.brand_id "
+            "AND m.name_norm = r.name_norm AND 'org:' || m.org_id = c.object) "
+            "WHERE c.relation = 'manufacturer' AND s.publisher = ? "
+            "GROUP BY c.id ORDER BY c.quote, c.source_id", (fsa.PUBLISHER,)):
+        key = f"{subject}|manufacturer|{obj}"
+        edge = published_edges.get(key)
+        if edge and sid in edge.source_ids and number and len(number) <= 64 and mask_person_inns(number) == number:
+            if re.fullmatch(r"[A-ZА-ЯЁ0-9. /\-]+", number):
+                declarations[key].append({"number": number, "date": date, "role": ", ".join(sorted(roles.split(",")))
+                                          if roles else ""})
     data_build, data_date = con.execute(DATA_BUILD_SQL, (build_id,)).fetchone()
     crawls = _crawl_runs(con)
     return {
@@ -345,7 +382,8 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         "trademarks": trademarks,
         "edges": [{"subject": e.subject, "relation": e.relation, "object": e.object, "share": e.share_exact,
                    "level": e.level, "valid_from": e.valid_from, "checked_at": e.checked_at,
-                   "rechecked_at": rechecked.get(e.key), "sources": list(e.source_ids)} for e in edges],
+                   "rechecked_at": rechecked.get(e.key), "sources": list(e.source_ids),
+                   "declarations": declarations[e.key]} for e in edges],
         "sources": sources,
         "changes": [_change(r) for r in con.execute(CHANGES_SQL + "ORDER BY c.id DESC LIMIT 500", (build_id,))],
     }
@@ -381,7 +419,9 @@ DATASET_RULES = [
     "марка. Владение идёт по знаку (uses_trademark → holder) и по участникам юрлиц (owner) до конца цепочки.",
     "top_owner_ids — верхние владельцы бренда через «;». Если их несколько, на сайте товары бренда в доле полки "
     "делятся между ними поровну — это договорённость проекта, а не измерение.",
-    "Доля полки на сайте — доля товаров в каталоге «Магнита», а не доля продаж; в датасете долей нет.",
+    "shelf.csv: каждый свежий SKU учтён один раз в основной нише; общий объём ниши — сумма товаров всех марок.",
+    "Для расчёта доли группы делите товары каждой марки поровну между её top_owner_ids, затем суммируйте по группе. "
+    "Марки без установленной группы входят в общий объём ниши. Это доля каталога «Магнита».",
     "Физические лица не публикуются: конец цепочки persons — доля у частных лиц, без имён и ИНН.",
     "Уровень level — сила подтверждения связи; unconfirmed — один источник, связь в цепочку не входит.",
 ]
@@ -428,7 +468,8 @@ def dataset_columns(settings) -> dict[str, list[dict]]:
             _col("inn", "ИНН российского юрлица (10 цифр)"),
             _col("ogrn", "ОГРН"),
             _col("lei", "код LEI (GLEIF)"),
-            _col("status", "состояние", required=True, values={"active": "действует", "liquidated": "ликвидировано"}),
+             _col("status", "состояние", required=True,
+                  values={"active": "действует", "liquidated": "ликвидировано", "unknown": "не проверен"}),
         ],
         "edges.csv": [
             _col("subject", "кто: brand:<id>, tm:<номер знака> или org:<…>", required=True),
@@ -439,6 +480,7 @@ def dataset_columns(settings) -> dict[str, list[dict]]:
             _col("valid_from", f"с какой даты связь действует по источнику, {dates}"),
             _col("checked_at", "когда связь последний раз подтверждена источником, ISO 8601", required=True),
             _col("source_ids", "источники связи (id из sources.csv)", required=True, many=True),
+            _col("declaration_numbers", "номера документов реестра деклараций", many=True),
         ],
         "sources.csv": [
             _col("id", "id источника", required=True),
@@ -446,6 +488,12 @@ def dataset_columns(settings) -> dict[str, list[dict]]:
             _col("kind", "вид источника", required=True, values={k: SOURCE_KIND_NOTES[k] for k in store.SOURCE_KINDS}),
             _col("publisher", "издатель", required=True),
             _col("retrieved_at", "когда получен, ISO 8601", required=True),
+        ],
+        "shelf.csv": [
+            _col("shelf_date", f"дата последнего наблюдения полки, {dates}", required=True),
+            _col("category_id", "ниша каталога", required=True),
+            _col("brand_id", "марка из brands.csv", required=True),
+            _col("items", "число свежих товаров марки в нише", required=True),
         ],
     }
 
@@ -467,8 +515,11 @@ def _write_dataset(path: Path, data: dict, settings) -> None:
                        for b in data["brands"]],
         "orgs.csv": [[o[c] or "" for c in header("orgs.csv")] for o in data["orgs"]],
         "edges.csv": [[e["subject"], e["relation"], e["object"], "" if e["share"] is None else e["share"], e["level"],
-                       e["valid_from"] or "", e["checked_at"], ";".join(map(str, e["sources"]))] for e in data["edges"]],
+                        e["valid_from"] or "", e["checked_at"], ";".join(map(str, e["sources"])),
+                        ";".join(dict.fromkeys(decl["number"] for decl in e["declarations"]))] for e in data["edges"]],
         "sources.csv": [[s["id"], s["url"], s["kind"], s["publisher"], s["retrieved_at"]] for s in data["sources"]],
+        "shelf.csv": [[data["meta"]["shelf_date"], c, b["id"], n] for b in data["brands"]
+                      for c, n in sorted(b["shelf"].items())],
     }
     for name, table in rows.items():
         _write_csv(path / name, header(name), table)
@@ -515,7 +566,12 @@ def _check_dataset(dataset: Path) -> list[str]:
             if next(reader, None) != [c["name"] for c in f["columns"]]:
                 errors.append(f"{f['name']}: заголовок не совпадает с manifest.json")
                 continue
-            for n, row in enumerate(reader, 2):
+            rows = 0
+            for rows, row in enumerate(reader, 1):
+                n = rows + 1
+                if len(row) != len(f["columns"]):
+                    errors.append(f"{f['name']}, строка {n}: неверное число ячеек")
+                    continue
                 for col, value in zip(f["columns"], row):
                     if col["required"] and not value:
                         errors.append(f"{f['name']}, строка {n}: пустое поле {col['name']}")
@@ -523,6 +579,8 @@ def _check_dataset(dataset: Path) -> list[str]:
                     bad = [v for v in parts if "values" in col and v not in col["values"]]
                     if bad:
                         errors.append(f"{f['name']}, строка {n}: {col['name']} = {bad[0]!r} нет среди values")
+            if rows != f["rows"]:
+                errors.append(f"{f['name']}: {rows} строк вместо {f['rows']} в manifest.json")
     return errors
 
 
@@ -559,6 +617,8 @@ def verify(export_dir: Path) -> None:
         cited(where, e["sources"])
     for b in brands:
         required("бренд", b, ("id", "name", "kind"))
+        if {c["top"] for c in b["chains"] if c["top"]} != set(b["tops"]):
+            errors.append(f"бренд {b['id']}: вершины цепочек не совпадают с tops")
         for c in b["chains"]:
             for s in c["steps"]:
                 cited(f"бренд {b['id']}, звено {s['kind']} {s['ref']}", s["sources"])

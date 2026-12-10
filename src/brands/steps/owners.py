@@ -14,10 +14,13 @@ EGRUL_URL = "https://egrul.nalog.ru/#inn={inn}"
 
 def upsert_card_org(con: sqlite3.Connection, card: CompanyCard) -> str:
     """Юрлицо по выписке ЕГРЮЛ: название, ОГРН, ОПФ, ОКВЭД, сайт и статус — без учредителей."""
-    return store.upsert_org(con, store.Org(id=store.ru_org_id(card.inn), name=card.name or card.inn,
-                                           name_en=card.name_en, kind="ru", country="RU", inn=card.inn, ogrn=card.ogrn,
-                                           opf_code=card.opf_code, okved=card.okved, website=card.website,
-                                           status="liquidated" if card.liquidated else "active"))
+    with tx(con):
+        org_id = store.upsert_org(con, store.Org(id=store.ru_org_id(card.inn), name=card.name or card.inn,
+                                                name_en=card.name_en, kind="ru", country="RU", inn=card.inn, ogrn=card.ogrn,
+                                                opf_code=card.opf_code, okved=card.okved, website=card.website,
+                                                status="liquidated" if card.liquidated else "active"))
+        con.execute("INSERT OR IGNORE INTO org_card(org_id) VALUES (?)", (org_id,))
+    return org_id
 
 
 def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_id: int) -> list[str]:

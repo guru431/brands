@@ -5,12 +5,13 @@ import csv
 import re
 import sqlite3
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from brands import store
+from brands import clock, store
 from brands.db import tx
-from brands.http import FetchError
+from brands.http import FetchError, remove_legacy_downloads, temporary_download
 from brands.persons import foreign_holder_is_org, is_person_inn
 
 PASSPORT_URL = "https://rospatent.gov.ru/opendata/7730176088-tz"
@@ -43,6 +44,10 @@ class TmRow:
 
 def card_url(reg_no: str) -> str:
     return CARD_URL.format(reg_no)
+
+
+def is_current(actual: int, expiry_date: str | None) -> bool:
+    return bool(actual) and (expiry_date is None or expiry_date >= clock.today().isoformat())
 
 
 def latest_csv_url(passport_html: str) -> tuple[str, str]:
@@ -90,19 +95,40 @@ def parse_row(raw: dict) -> TmRow | None:
 
 def iter_rows(path: Path) -> Iterator[TmRow]:
     with path.open(encoding="utf-8-sig", newline="") as fh:
-        for raw in csv.DictReader(fh):
+        reader = csv.DictReader(fh, strict=True)
+        required = {"registration number", "expiration date", "actual", "right holder name",
+                    "right holder inn", "right holder country code"}
+        fields = {_clean(k): k for k in reader.fieldnames or ()}
+        if not required <= fields.keys():
+            raise ValueError("в выпуске Роспатента отсутствуют обязательные столбцы")
+        for raw in reader:
+            if None in raw or None in raw.values():
+                raise ValueError(f"неполная строка выпуска Роспатента: {reader.line_num}")
+            status = _clean(raw[fields["actual"]]).lower()
+            if status not in ("true", "false"):
+                raise ValueError(f"неизвестный статус знака Роспатента в строке {reader.line_num}")
             row = parse_row(raw)
             if row:
                 yield row
 
 
-def load(con: sqlite3.Connection, path: Path, version: str, *, batch: int = 5000) -> dict[str, int]:
+@contextmanager
+def _stage(con: sqlite3.Connection, path: Path, version: str, batch: int):
+    con.execute("CREATE TEMP TABLE tm_staging AS SELECT * FROM tm_registry WHERE 0")
+    con.execute("CREATE UNIQUE INDEX temp.tm_staging_reg ON tm_staging(reg_no)")
+    try:
+        yield _read_stage(con, path, version, batch)
+    finally:
+        con.execute("DROP TABLE temp.tm_staging")
+
+
+def _read_stage(con: sqlite3.Connection, path: Path, version: str, batch: int) -> dict[str, int]:
     counts = {"rows": 0, "persons": 0}
     buf: list[tuple] = []
 
     def flush() -> None:
         with tx(con):
-            con.executemany(_INSERT, buf)
+            con.executemany(_INSERT.replace("INTO tm_registry", "INTO temp.tm_staging"), buf)
         buf.clear()
 
     for r in iter_rows(path):
@@ -114,29 +140,47 @@ def load(con: sqlite3.Connection, path: Path, version: str, *, batch: int = 5000
             flush()
     if buf:
         flush()
-    with tx(con):
-        con.execute("UPDATE tm_registry SET actual = 0 WHERE dataset_version != ?", (version,))
+    return counts
+
+
+def _apply(con: sqlite3.Connection) -> None:
+    existing = con.execute(
+        "SELECT count(*) FROM tm_registry WHERE dataset_version = (SELECT max(dataset_version) FROM tm_registry)"
+    ).fetchone()[0]
+    incoming = con.execute("SELECT count(*) FROM temp.tm_staging").fetchone()[0]
+    if not incoming or incoming * 2 < existing:
+        raise ValueError(f"неполный выпуск Роспатента: {incoming} знаков при {existing} в предыдущем выпуске")
+    values = "SELECT * FROM temp.tm_staging WHERE 1"
+    con.execute(_INSERT.replace("VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values))
+    con.execute("UPDATE tm_registry SET actual = 0 WHERE actual = 1 "
+                "AND NOT EXISTS (SELECT 1 FROM temp.tm_staging WHERE tm_staging.reg_no = tm_registry.reg_no)")
+
+
+def load(con: sqlite3.Connection, path: Path, version: str, *, batch: int = 5000) -> dict[str, int]:
+    with _stage(con, path, version, batch) as counts, tx(con):
+        _apply(con)
     return counts
 
 
 def update(con: sqlite3.Connection, http, cache_dir: Path) -> dict:
+    remove_legacy_downloads(cache_dir / "rospatent", "tz-*.csv*")
     passport = http.get(PASSPORT_URL)
     if passport.status != 200:
         raise FetchError(f"паспорт набора Роспатента: HTTP {passport.status}")
     url, version = latest_csv_url(passport.text())
     if store.meta_get(con, "rospatent_version") == version:
         return {"version": version, "skipped": 1}
-    path = http.download(url, cache_dir / "rospatent" / f"tz-{version}.csv")
-    try:
-        counts = load(con, path, version)
-    finally:
-        path.unlink(missing_ok=True)  # 690 МБ хранить незачем
-    with tx(con):
-        store.add_source(con, url=url, kind="registry", publisher="rospatent",
-                         content=f"rospatent-tz:{version}".encode(),
-                         published_at=f"{version[:4]}-{version[4:6]}-{version[6:]}")
-        store.meta_set(con, "rospatent_version", version)
-        store.meta_set(con, "rospatent_source_url", url)
+    with temporary_download(http, url, f"tz-{version}.csv") as path:
+        with _stage(con, path, version, 5000) as counts, tx(con):
+            current = store.meta_get(con, "rospatent_version")
+            if current and current >= version:
+                return {"version": version, "skipped": 1}
+            _apply(con)
+            store.add_source(con, url=url, kind="registry", publisher="rospatent",
+                             content=f"rospatent-tz:{version}".encode(),
+                             published_at=f"{version[:4]}-{version[4:6]}-{version[6:]}")
+            store.meta_set(con, "rospatent_version", version)
+            store.meta_set(con, "rospatent_source_url", url)
     return {"version": version, **counts}
 
 

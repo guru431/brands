@@ -33,6 +33,8 @@ def replace_dir(new: Path, target: Path) -> None:
     """Каталог new встаёт на место target. Прежний каталог сначала отодвигается и удаляется последним: каталог не
     переименовать поверх непустого, а удалить прежний заранее — значит остаться без него, если new не встанет."""
     old = target.with_name(target.name + ".old")
+    if not target.exists() and old.exists():
+        _rename(old, target)
     shutil.rmtree(old, ignore_errors=True)
     if target.exists():
         _rename(target, old)

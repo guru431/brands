@@ -11,7 +11,8 @@
       {% if registry %}<span class="tag">в реестре: {{ registry }}</span>{% endif %}
     </p>
     <p class="muted">Верхнее юрлицо группы: {{ link(company) }}. В группе {{ total }}.
-      <a href="/explore/#owner={{ org.slug }}">Бренды группы в режиме изучения</a></p>
+      <a href="/explore/#owner={{ org.slug }}">Бренды группы в режиме изучения</a> ·
+      <a href="/map/#g={{ org.slug }}">Показать на карте владельцев</a></p>
     {{ share_box(share, title) }}
   </div>
   {% if niches %}

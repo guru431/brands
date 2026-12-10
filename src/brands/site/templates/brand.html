@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import link, links, report, step, scheme_view, share_note, share_box %}
 {% block main %}
-<article class="card" data-graph="/brand/{{ brand.id }}/graph.json" data-slug="{{ brand.id }}">
+<article class="card brand-print" data-graph="/brand/{{ brand.id }}/graph.json" data-slug="{{ brand.id }}">
   <p class="crumbs">{% if categories %}{{ links(categories) }} / {% endif %}{{ brand.name }}</p>
   <div class="pagehead">
     <h1>{{ title }}</h1>
@@ -10,7 +10,7 @@
   <div class="cols block tight">
     <div class="stack">
       <section class="panel answer-box">
-        <div class="q">Верхний владелец</div>
+        <div class="q">{{ answer.label }}</div>
         <p class="answer">
           {% if answer.owners %}
           {% for o in answer.owners %}{{ link(o) }}{% if o.country and answer.owners|length > 1 %} <span class="share">({{ o.country }})</span>{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
@@ -18,7 +18,7 @@
           Владелец не установлен
           {% endif %}
         </p>
-        {% if owner %}
+        {% if owner and schemes|length == 1 %}
         <p class="meta">{% if owner.sub %}{{ owner.sub }} · {% endif %}{{ owner.brands_label }} у владельца</p>
         {% endif %}
         {% if answer.joint or private_label %}
@@ -49,16 +49,21 @@
 
       <nav class="card-actions" aria-label="Действия с карточкой">
         <a class="btn" href="{{ actions.compare }}">Сравнить</a>
-        {% if actions.group %}<a class="btn" href="{{ actions.group }}">{{ actions.group_label }}</a>{% endif %}
+        {% for s in schemes %}{% if s.owner.url %}<a class="btn" href="{{ s.owner.url }}">{{ s.owner.name }} · {{ s.owner.brands_label }}</a>{% endif %}{% endfor %}
         {% if actions.sources %}<a class="btn" href="{{ actions.sources }}">Источники</a>{% endif %}
-        {{ share_box(share, title) }}
+        {{ share_box(share, title, menu=true) }}
       </nav>
 
       <section class="panel pad" id="evidence">
         <div class="head"><div><h2>Цепочка владения</h2><p>От марки вверх — до последнего известного владельца; у каждого звена источник и дата.</p></div></div>
+        {% set seen = namespace(edges=[]) %}
         {% for chain in chains %}
         <ol class="chain">
-          {% for s in chain.steps %}{{ step(s) }}{% endfor %}
+          {% for s in chain.steps %}
+          {% set anchor = s.edge and s.edge not in seen.edges %}
+          {{ step(s, anchor=anchor) }}
+          {% if anchor %}{% set seen.edges = seen.edges + [s.edge] %}{% endif %}
+          {% endfor %}
         </ol>
         {% if chain.joint %}
         <p class="joint">Совместное владение: {% for o in chain.joint %}{{ link(o) }}{% if o.share %} {{ o.share }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
@@ -67,6 +72,11 @@
         <p class="empty">Цепочка владения пока не построена.</p>
         {% endfor %}
         <p class="chain-actions" hidden></p>
+        {% if print_sources %}
+        <div class="print-sources"><h3>Источники цепочки</h3><ol>
+          {% for s in print_sources %}<li>{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %} · {{ s.url }}</li>{% endfor %}
+        </ol></div>
+        {% endif %}
       </section>
 
       {% if unconfirmed %}
@@ -81,6 +91,7 @@
         </ul>
       </section>
       {% endif %}
+      <p class="small"><a href="{{ path }}rss.xml">RSS изменений марки</a></p>
 
       {% if history %}
       <section class="panel pad">
@@ -173,14 +184,15 @@
     </aside>
   </div>
 
-  {% if scheme %}
+  {% for s in schemes %}
   <section class="block tight">
     <div class="panel pad">
-      <div class="head"><div><h2>Место в группе</h2><p>Путь от владельца до марки «{{ brand.name }}» и соседние марки той же компании.{% if owner.url %} <a href="{{ owner.url }}">Вся группа — {{ owner.brands_label }}</a>{% endif %}</p></div></div>
-      {{ scheme_view(scheme, scheme_tree) }}
+      <div class="head"><div><h2>Место в группе{% if schemes|length > 1 %} «{{ s.owner.name }}»{% endif %}</h2>
+        <p><a href="{{ s.map }}">Показать на карте владельцев</a>{% if s.owner.url %} · <a href="{{ s.owner.url }}">Вся группа — {{ s.owner.brands_label }}</a>{% endif %}</p></div></div>
+      {% if s.svg %}{{ scheme_view(s.svg, s.tree) }}{% endif %}
     </div>
   </section>
-  {% endif %}
+  {% endfor %}
 
   <p class="report"><a href="/about/#errors">Сообщить об ошибке</a></p>
 </article>

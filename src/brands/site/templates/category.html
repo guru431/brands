@@ -68,6 +68,18 @@
         {% endif %}
       </div>
       <p class="share-note">Доли — от {{ market.total }} в каталоге «Магнита» {{ market.scope }}, включая марки без установленного владельца.</p>
+      {% if market.sensitivity %}
+      {% set s = market.sensitivity %}
+      <details class="single">
+        <summary>Может ли измениться первое место?</summary>
+        <p>В выборке{% if s.date %} на {{ s.date }}{% endif %} у «{{ s.leader }}» {{ s["items"] }} товаров в расчёте,
+          отрыв от ближайшей группы — {{ s.gap }}, число товаров без группы — {{ s.unknown }}.
+          Рассмотрим случай, когда все товары без группы относятся к одному ближайшему сопернику.
+          {{ s.result }}</p>
+        <p>Расчёт сохраняет действующее равное распределение {{ s.split }} товаров марок с несколькими группами.
+          Их влияние показано в сравнении без условного деления.</p>
+      </details>
+      {% endif %}
       {% if market.split %}<p class="split-note">{{ market.split }}</p>{% endif %}
       {% if market.single %}
       <details class="single">

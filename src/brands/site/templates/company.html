@@ -38,6 +38,15 @@
       </section>
       {% endif %}
 
+      {% if participations %}
+      <section class="panel pad">
+        <div class="head"><div><h2>Участие в компаниях</h2></div></div>
+        <ul class="plain">{% for c in participations %}
+          <li>{{ link(c) }}{% if c.share %} <span class="share">{{ c.share }}</span>{% endif %} {{ sources(c.sources) }}</li>
+        {% endfor %}</ul>
+      </section>
+      {% endif %}
+
       {% if brands %}
       <section class="panel pad">
         <div class="head"><div><h2>Бренды</h2></div></div>

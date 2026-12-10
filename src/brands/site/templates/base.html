@@ -28,7 +28,10 @@
                    ("/compare/", "Сравнить")] %}
 {% set about_nav = [("/methodology/", "Методология"), ("/data/", "Открытые данные"), ("/changes/", "Изменения"),
                     ("/about/", "О проекте")] %}
-{% macro current(url, here) %}{% if here == url or (url == "/companies/" and here.startswith("/group/")) or (url == "/shelf/" and here.startswith("/category/")) %} aria-current="page"{% endif %}{% endmacro %}
+{% macro current(url, here) %}{% if here == url %} aria-current="page"{% elif
+  (url == "/explore/" and here.startswith("/brand/")) or
+  (url == "/companies/" and (here.startswith("/company/") or here.startswith("/group/"))) or
+  (url == "/shelf/" and here.startswith("/category/")) %} aria-current="location"{% endif %}{% endmacro %}
 {% macro nav_links(items, here) %}{% for url, label in items %}<a href="{{ url }}"{{ current(url, here) }}>{{ label }}</a>{% endfor %}{% endmacro %}
 <header class="top{% if hero|default(false) %} top-hero{% endif %}">
   <div class="wrap">
@@ -51,9 +54,13 @@
     <details class="menu">
       <summary class="btn">Меню</summary>
       <nav class="menu-list" aria-label="Меню">
-        {{ nav_links(main_nav + [("/scan/", "Штрихкод")], here) }}
+        {{ nav_links([("/explore/", "Бренды"), ("/scan/", "Сканировать штрихкод"), ("/compare/", "Сравнить марки")], here) }}
         <span class="sep" aria-hidden="true"></span>
-        {{ nav_links(about_nav, here) }}
+        {{ nav_links([("/companies/", "Компании"), ("/shelf/", "Доли полки"), ("/map/", "Карта владельцев")], here) }}
+        <details class="menu-about"{% if here in about_nav|map('first')|list %} open{% endif %}>
+          <summary>О данных и проекте</summary>
+          {{ nav_links(about_nav, here) }}
+        </details>
       </nav>
     </details>
     <button class="theme" type="button" hidden aria-label="Тёмная тема" title="Светлая или тёмная тема">

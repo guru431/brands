@@ -85,7 +85,7 @@
   function cleanState(ix, s) {
     var known = {
       cat: function (v) { return v in ix.catName; }, owner: function (v) { return v in ix.bySlug; },
-      country: function () { return true; }, ret: function (v) { return v in ix.data.retailers; },
+      country: function (v) { return Object.hasOwn(ix.data.countries, v); }, ret: function (v) { return v in ix.data.retailers; },
       kind: function (v) { return v === "maker" || v === "pl"; }, lvl: function (v) { return LEVELS.indexOf(v) >= 0; },
       chg: function (v) { return v === "1"; }
     };
@@ -281,7 +281,10 @@
 
   function merge(a, b) {
     var nodes = {}, edges = {};
-    a.nodes.concat(b.nodes).forEach(function (n) { nodes[n.id] = n; });
+    a.nodes.concat(b.nodes).forEach(function (n) {
+      var previous = nodes[n.id];
+      nodes[n.id] = previous && previous.u && !n.u ? Object.assign({}, n, { u: previous.u }) : n;
+    });
     a.edges.concat(b.edges).forEach(function (e) { edges[e.s + "|" + e.r + "|" + e.o] = e; });
     return { nodes: Object.keys(nodes).sort().map(function (k) { return nodes[k]; }),
              edges: Object.keys(edges).sort().map(function (k) { return edges[k]; }) };
