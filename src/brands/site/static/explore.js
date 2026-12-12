@@ -210,6 +210,16 @@
     var selection = focusKey === "q" && was.type === "search" ?
       [was.selectionStart, was.selectionEnd, was.selectionDirection] : null;
     function key(e, k) { e.kvKey = k; keyed[k] = e; return e; }
+    function renderOptions(container, f, values) {
+      values.forEach(function (x) {
+        var label = el("label", x.depth ? "sub" : ""), input = key(el("input"), f + "=" + x.v);
+        input.type = "checkbox";
+        input.checked = s[f].indexOf(x.v) >= 0;
+        input.addEventListener("change", function () { toggle(f, x.v, input.checked); });
+        label.append(input, el("span", "", x.label), el("span", "n", String(x.n)));
+        container.appendChild(label);
+      });
+    }
     ui.facets.textContent = "";
     if (pending) {
       var head = el("div", "facets-head");
@@ -225,28 +235,27 @@
       var box = el("fieldset"), legend = el("legend", "", FACET_LABELS[f]);
       box.appendChild(legend);
       if (f === "owner" && ownersAll) {
-        var q = key(el("input", "facet-q"), "q");
+        var q = key(el("input", "facet-q"), "q"), options = el("div");
         q.type = "search";
         q.placeholder = "Найти владельца";
         q.value = ownersQuery;
         q.setAttribute("aria-label", "Найти владельца");
-        q.addEventListener("input", function () { ownersQuery = q.value; renderFacets(); });
-        box.appendChild(q);
-        values = values.filter(function (x) {
-          return s.owner.indexOf(x.v) >= 0 || x.label.toLowerCase().indexOf(ownersQuery.toLowerCase()) >= 0;
-        });
+        var renderMatches = function () {
+          var query = ownersQuery.toLowerCase();
+          options.textContent = "";
+          renderOptions(options, f, values.filter(function (x) {
+            return s.owner.indexOf(x.v) >= 0 || x.label.toLowerCase().indexOf(query) >= 0;
+          }));
+        };
+        q.addEventListener("input", function () { ownersQuery = q.value; renderMatches(); });
+        box.append(q, options);
+        renderMatches();
+      } else {
+        var shown = f === "owner" ? values.filter(function (x, i) {
+          return i < OWNERS_SHOWN || s.owner.indexOf(x.v) >= 0;
+        }) : values;
+        renderOptions(box, f, shown);
       }
-      var shown = f === "owner" && !ownersAll ? values.filter(function (x, i) {
-        return i < OWNERS_SHOWN || s.owner.indexOf(x.v) >= 0;
-      }) : values;
-      shown.forEach(function (x) {
-        var label = el("label", x.depth ? "sub" : ""), input = key(el("input"), f + "=" + x.v);
-        input.type = "checkbox";
-        input.checked = s[f].indexOf(x.v) >= 0;
-        input.addEventListener("change", function () { toggle(f, x.v, input.checked); });
-        label.append(input, el("span", "", x.label), el("span", "n", String(x.n)));
-        box.appendChild(label);
-      });
       if (f === "owner" && values.length > OWNERS_SHOWN && !ownersAll) {
         box.appendChild(key(btn("Все " + values.length, function () { ownersAll = true; renderFacets(); }, "link"), "q"));
       }

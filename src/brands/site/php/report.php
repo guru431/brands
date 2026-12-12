@@ -18,9 +18,27 @@ function kv_build(string $ids, string $edge): ?int
     return preg_match('/^build=([1-9][0-9]*)$/', $list[0], $match) ? (int)$match[1] : 0;
 }
 
-function kv_count(string $file): int
+function kv_count(string $file): ?int
 {
-    return is_file($file) ? (int)file_get_contents($file) : 0;
+    if (!file_exists($file)) {
+        return 0;
+    }
+    $value = is_file($file) ? @file_get_contents($file) : false;
+    if ($value === '') {  // прежний обработчик мог создать пустой суточный файл до записи первой жалобы
+        return 0;
+    }
+    return $value !== false && preg_match('/\A[0-9]+\z/', $value) ? (int)$value : null;
+}
+
+function kv_write_count(string $file, int $count): bool
+{
+    $tmp = dirname($file) . '/.count-' . bin2hex(random_bytes(8));
+    $value = (string)$count;
+    if (@file_put_contents($tmp, $value) === strlen($value) && @rename($tmp, $file)) {
+        return true;
+    }
+    @unlink($tmp);
+    return false;
 }
 
 // Соль создаётся один раз: под временным именем, потом link — он не перезаписывает, и файл появляется уже с
@@ -93,7 +111,8 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         @mkdir($rate, 0770);
     }
     foreach (glob($rate . '/*') ?: [] as $old) {
-        if (filemtime($old) < $now - 2 * 86400) {
+        $modified = @filemtime($old);
+        if ($modified !== false && $modified < $now - 2 * 86400) {
             @unlink($old);
         }
     }
@@ -102,20 +121,22 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         return [503, 'Приём сообщений временно недоступен.'];
     }
     $day = gmdate('Ymd', $now);
+    $totalFile = $rate . '/' . $day . '-all';
     $ipFile = $rate . '/' . $day . '-' . hash('sha256', $salt . ($server['REMOTE_ADDR'] ?? ''));
-    // Проверка лимитов, запись жалобы и увеличение счётчиков — под одной блокировкой суточного счётчика (общей для
-    // всех запросов): одновременные запросы не проходят сверх лимита. Засчитывается после записи — отказ записи
-    // (503) лимит человека не тратит. Счётчик адреса пишется только под этой же блокировкой.
-    $all = fopen($rate . '/' . $day . '-all', 'c+');
-    if ($all === false) {
+    // У дня отдельный файл блокировки: оба счётчика заменяются целиком, не меняя inode блокировки.
+    $lock = @fopen($rate . '/' . $day . '.lock', 'c+');
+    if ($lock === false) {
         return [503, 'Приём сообщений временно недоступен.'];
     }
     try {
-        if (!flock($all, LOCK_EX)) {
+        if (!flock($lock, LOCK_EX)) {
             return [503, 'Приём сообщений временно недоступен.'];
         }
-        $total = (int)stream_get_contents($all);
+        $total = kv_count($totalFile);
         $perIp = kv_count($ipFile);
+        if ($total === null || $perIp === null) {
+            return [503, 'Приём сообщений временно недоступен.'];
+        }
         if ($perIp >= KV_PER_IP || $total >= KV_PER_DAY) {
             return [429, 'Слишком много сообщений за сутки — попробуйте завтра.'];
         }
@@ -126,19 +147,18 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         }
         $body = json_encode($report, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $tmp = $inbox . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
-        if (file_put_contents($tmp, $body) === false || !rename($tmp, $inbox . '/' . $name)) {
+        // Готовая жалоба становится видна rsync после успешной записи обоих счётчиков.
+        if ($body === false || @file_put_contents($tmp, $body) !== strlen($body)
+            || !kv_write_count($ipFile, $perIp + 1) || !kv_write_count($totalFile, $total + 1)
+            || !@rename($tmp, $inbox . '/' . $name)) {
+            @unlink($tmp);
             return [503, 'Приём сообщений временно недоступен.'];
         }
         @chmod($inbox . '/' . $name, 0660);
-        file_put_contents($ipFile, (string)($perIp + 1));
-        ftruncate($all, 0);
-        rewind($all);
-        fwrite($all, (string)($total + 1));
-        fflush($all);
         return [303, '/report/thanks/'];
     } finally {
-        flock($all, LOCK_UN);
-        fclose($all);
+        flock($lock, LOCK_UN);
+        fclose($lock);
     }
 }
 
