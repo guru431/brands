@@ -5,11 +5,15 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
-from brands.persons import is_individual
+from brands.pagetext import html_text
+from brands.persons import is_individual, mask_person_inns
 
 BASE = "https://magnit.ru"
 _PRODUCT_RE = re.compile(r'href="(/product/\d+-[^"?#]+)')
+_PRODUCT_PATH = re.compile(r"^/product/(\d+)-[^/]+/?$")
+_EMPTY_CATEGORY = re.compile(r"в этой категории (?:пока )?нет товаров|в категории пока нет товаров", re.I)
 _LDJSON_RE = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
 _NUXT_RE = re.compile(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', re.S)
 _NUXT_REFS = ("Ref", "ShallowRef", "Reactive", "ShallowReactive")
@@ -84,6 +88,10 @@ def parse_category(html: str) -> list[str]:
     return seen
 
 
+def empty_category(html: str) -> bool:
+    return bool(_EMPTY_CATEGORY.search(html_text(html.encode("utf-8"), "utf-8")))
+
+
 def _ld_products(html: str) -> Iterator[dict]:
     for match in _LDJSON_RE.finditer(html):
         try:
@@ -113,6 +121,15 @@ def product_only(body: bytes) -> bytes:
             if key in ("brand", "manufacturer"):
                 value = _name(value)
             if isinstance(value, str) or (key == "sku" and type(value) is int):
+                if key in ("brand", "name") and isinstance(value, str) and is_individual(value):
+                    continue
+                clean = mask_person_inns(str(value))
+                if clean != str(value):
+                    if key == "manufacturer":
+                        kept[key] = INDIVIDUAL
+                    elif key == "name":
+                        kept[key] = clean
+                    continue
                 kept[key] = value
         if is_individual(_name(kept.get("manufacturer"))):
             kept["manufacturer"] = INDIVIDUAL
@@ -121,12 +138,41 @@ def product_only(body: bytes) -> bytes:
     return b"".join(blocks)
 
 
-def parse_product(html: str) -> ShelfProduct | None:
+def parse_product(html: str, *, path: str | None = None, expected_sku: str | None = None) -> ShelfProduct | None:
+    candidates = []
     for product in _ld_products(html):
-        brand, sku = _name(product.get("brand")), str(product.get("sku") or "").strip()
-        if not brand or not sku:
+        brand, sku = _name(product.get("brand")) or "", str(product.get("sku") or "").strip()
+        if not sku:
             continue
         url = str(product.get("url") or product.get("@id") or "").split("?")[0]
-        return ShelfProduct(sku, str(product.get("name") or "").strip(), brand, _name(product.get("manufacturer")),
-                            url)
-    return None
+        candidates.append(ShelfProduct(sku, str(product.get("name") or "").strip(), brand,
+                                       _name(product.get("manufacturer")), url))
+    candidates = list(dict.fromkeys(candidates))
+    if path is None:
+        return next((candidate for candidate in candidates if candidate.brand), None)
+    match = _PRODUCT_PATH.fullmatch(path)
+    if match is None:
+        return None
+    requested_sku = expected_sku or match[1]
+    canonical = []
+    same_code = []
+    for candidate in candidates:
+        try:
+            address = urlsplit(candidate.url)
+        except ValueError:
+            continue
+        if address.netloc not in ("", "magnit.ru", "www.magnit.ru"):
+            continue
+        if address.path.rstrip("/") == path.rstrip("/"):
+            canonical.append(candidate)
+        elif (renamed := _PRODUCT_PATH.fullmatch(address.path)) and renamed[1] == match[1] and candidate.sku == requested_sku:
+            same_code.append(candidate)
+    exact = [candidate for candidate in canonical if candidate.sku == requested_sku]
+    if len(exact) == 1:
+        return exact[0]
+    if expected_sku is not None and len(canonical) == 1:
+        return canonical[0]
+    if not canonical and len(same_code) == 1:
+        return same_code[0]
+    without_url = [candidate for candidate in candidates if not candidate.url and candidate.sku == requested_sku]
+    return without_url[0] if not canonical and len(without_url) == 1 else None

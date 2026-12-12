@@ -120,8 +120,7 @@ window.KvGraph = (function () {
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", opts.label || "Граф связей");
     box.append(bar, canvas, legend, panel);
-    var highlight = opts.highlight || [], base = {}, added = {}, current = graph;
-    graph.nodes.forEach(function (n) { base[n.id] = true; });
+    var highlight = opts.highlight || [], added = {}, hidden = new Set(), current = graph;
     function themed() {
       return style(cssVar(box, "--fg", "#1b1f24"), cssVar(box, "--muted", "#5b6470"), cssVar(box, "--accent", "#0b5cad"));
     }
@@ -199,12 +198,9 @@ window.KvGraph = (function () {
       exploreIndex().then(function (ix) {
         if (!nodeOf(id)) return;
         var selected = picker.value, focused = document.activeElement === trigger || panel.contains(document.activeElement);
-        var more = window.ExploreCore.neighbors(ix, id), known = {};
-        current.nodes.forEach(function (n) { known[n.id] = true; });
-        // дополняется: повторное «Раскрыть» новых соседей не даёт, а прежние «Свернуть» должна убрать
-        added[id] = (added[id] || []).concat(more.nodes.filter(function (n) { return !known[n.id]; })
-          .map(function (n) { return n.id; }));
-        current = window.ExploreCore.merge(current, more);
+        added[id] = window.ExploreCore.neighbors(ix, id);
+        added[id].nodes.forEach(function (n) { hidden.delete(n.id); });
+        rebuild();
         render();
         if (selected) show(selected);
         if (focused) picker.focus();
@@ -215,19 +211,31 @@ window.KvGraph = (function () {
         panel.appendChild(el("p", "error", "Не удалось загрузить соседей."));
       });
     }
-    function drop(ids) {
-      current = { nodes: current.nodes.filter(function (n) { return ids.indexOf(n.id) < 0; }),
-                  edges: current.edges.filter(function (e) { return ids.indexOf(e.s) < 0 && ids.indexOf(e.o) < 0; }) };
+    function rebuild() {
+      var core = window.ExploreCore, visited = new Set(), queue = graph.nodes.slice();
+      current = graph;
+      while (queue.length) {
+        var id = queue.pop().id;
+        if (hidden.has(id) || visited.has(id)) continue;
+        visited.add(id);
+        if (!added[id]) continue;
+        current = core.merge(current, added[id]);
+        queue.push.apply(queue, added[id].nodes);
+      }
+      current = { nodes: current.nodes.filter(function (n) { return visited.has(n.id); }),
+                  edges: current.edges.filter(function (e) { return visited.has(e.s) && visited.has(e.o); }) };
+    }
+    function resetPanel() {
+      rebuild();
       panel.hidden = true;
       render();
       picker.focus();
     }
     function collapse(id) {
-      var ids = added[id].filter(function (x) { return !base[x]; });
       delete added[id];
-      drop(ids);
+      resetPanel();
     }
-    function hide(id) { drop([id]); }
+    function hide(id) { hidden.add(id); delete added[id]; resetPanel(); }
     return { destroy: function () { document.removeEventListener("kv-theme", retheme); cy.destroy(); } };
   }
 

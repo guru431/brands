@@ -1,6 +1,7 @@
 """Клиент шлюза LiteLLM (роль bulk) и две LLM-задачи. Ответ — строгий JSON; невалидный ответ = отказ."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -129,7 +130,13 @@ def extract_ownership(llm, *, subject: str, text: str) -> list[ExtractedClaim]:
         if relation not in ("owner", "owner_ended", "listed") or kind not in ("company", "person", "state", "fund"):
             continue
         share = item.get("share")
-        date = _str(item.get("date"))
+        raw_date = _str(item.get("date"))
+        date = None
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
+            try:
+                date = dt.date.fromisoformat(raw_date).isoformat()
+            except ValueError:
+                pass
         country = _str(item.get("object_country")).upper()
         out.append(ExtractedClaim(
             relation=relation,
@@ -137,7 +144,7 @@ def extract_ownership(llm, *, subject: str, text: str) -> list[ExtractedClaim]:
             object_type=kind,
             object_country=country if re.fullmatch(r"[A-Z]{2}", country) else None,
             share=float(share) if _is_number(share) and 0 <= share <= 100 else None,
-            date=date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else None,
+            date=date,
             quote=_str(item.get("quote")),
         ))
     return out

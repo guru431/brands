@@ -6,10 +6,13 @@
   if (!app || !window.ExploreCore) return;
   var Core = window.ExploreCore;
   var FACET_LABELS = { cat: "Категория", owner: "Верхний владелец", country: "Страна владельца", ret: "Сеть",
-                       kind: "Тип", lvl: "Достоверность цепочки", chg: "Изменения" };
+                       kind: "Тип", lvl: "Достоверность цепочки", basis: "Основание ответа", shelf: "Свежая полка",
+                       chg: "Изменения" };
   var VALUE_LABELS = {
     kind: { maker: "Бренд производителя", pl: "Собственная марка сети" },
     lvl: { registry: "реестр", company_report: "отчёт компании", press: "пресса", none: "не установлен" },
+    basis: Core.BASIS,
+    shelf: { unknown: "Владелец не установлен" },
     chg: { "1": "Владелец менялся за 12 месяцев" }
   };
   var TYPES = [["brands", "Бренды"], ["companies", "Компании"], ["groups", "Группы"]];
@@ -23,6 +26,7 @@
   };
   var GRAPH_LIMIT = 300, OWNERS_SHOWN = 10;
   var ix, state, pending = null, graph = null, ownersAll = false, ownersQuery = "";
+  var choosingPair = false, compared = new Set();
   var ui = {};
 
   function el(tag, cls, text) {
@@ -71,6 +75,7 @@
       input.type = "radio";
       input.name = "kv-" + name;
       input.value = o[0];
+      input.id = "kv-show-" + o[0];
       input.checked = o[0] === current;
       input.addEventListener("change", function () { onPick(o[0]); });
       label.append(input, el("span", "", o[1]));
@@ -227,9 +232,13 @@
         q.setAttribute("aria-label", "Найти владельца");
         q.addEventListener("input", function () { ownersQuery = q.value; renderFacets(); });
         box.appendChild(q);
-        values = values.filter(function (x) { return x.label.toLowerCase().indexOf(ownersQuery.toLowerCase()) >= 0; });
+        values = values.filter(function (x) {
+          return s.owner.indexOf(x.v) >= 0 || x.label.toLowerCase().indexOf(ownersQuery.toLowerCase()) >= 0;
+        });
       }
-      var shown = f === "owner" && !ownersAll ? values.slice(0, OWNERS_SHOWN) : values;
+      var shown = f === "owner" && !ownersAll ? values.filter(function (x, i) {
+        return i < OWNERS_SHOWN || s.owner.indexOf(x.v) >= 0;
+      }) : values;
       shown.forEach(function (x) {
         var label = el("label", x.depth ? "sub" : ""), input = key(el("input"), f + "=" + x.v);
         input.type = "checkbox";
@@ -302,12 +311,53 @@
         setState(s);
       }, "link"));
     }
+    if (state.type === "brands" && state.view !== "graph" && rows.length >= 2) {
+      ui.count.appendChild(document.createTextNode(" · "));
+      ui.count.appendChild(btn(choosingPair ? "Отменить сравнение" : "Выбрать две марки для сравнения", function () {
+        choosingPair = !choosingPair;
+        compared.clear();
+        render();
+      }, "link"));
+      ui.compare = el("span", "compare-selection");
+      ui.count.appendChild(ui.compare);
+      updatePairLink();
+    }
+  }
+
+  function updatePairLink() {
+    if (!ui.compare) return;
+    ui.compare.textContent = "";
+    if (compared.size !== 2) return;
+    var pair = Array.from(compared);
+    var open = link("Сравнить выбранные марки", "/compare/#a=" + encodeURIComponent(pair[0]) +
+                    "&b=" + encodeURIComponent(pair[1]));
+    open.className = "btn";
+    open.addEventListener("click", function () {
+      try { window.sessionStorage.setItem("explore-return", JSON.stringify([location.hash, window.scrollY])); }
+      catch (err) { /* хранилище недоступно */ }
+    });
+    ui.compare.appendChild(open);
+  }
+
+  function compareCheck(row) {
+    var input = el("input");
+    input.type = "checkbox";
+    input.checked = compared.has(row.id);
+    input.setAttribute("aria-label", "Выбрать для сравнения " + row.name);
+    input.addEventListener("change", function () {
+      if (input.checked && !compared.has(row.id) && compared.size === 2) { input.checked = false; return; }
+      if (input.checked) compared.add(row.id);
+      else compared.delete(row.id);
+      updatePairLink();
+    });
+    return input;
   }
 
   function renderList(rows) {
     var ul = el("ul", "explore-list");
     rows.forEach(function (r) {
       var li = el("li");
+      if (choosingPair && state.type === "brands") li.appendChild(compareCheck(r));
       li.appendChild(link(r.name, r.url));
       if (state.type === "brands") {
         if (r.cat) li.appendChild(el("span", "muted", " · " + r.cat));
@@ -335,11 +385,13 @@
     cols.forEach(function (c) {
       var th = el("th");
       th.setAttribute("aria-sort", c[0] === key ? (desc ? "descending" : "ascending") : "none");
-      th.appendChild(btn(c[1] + (c[0] === key ? (desc ? " ↓" : " ↑") : ""), function () {
+      var sort = btn(c[1] + (c[0] === key ? (desc ? " ↓" : " ↑") : ""), function () {
         var s = copy(state);
         s.sort = c[0] === key && !desc ? "-" + c[0] : c[0];
         setState(s);
-      }, "th-sort"));
+      }, "th-sort");
+      sort.id = "kv-sort-" + c[0];
+      th.appendChild(sort);
       tr.appendChild(th);
     });
     thead.appendChild(tr);
@@ -348,6 +400,7 @@
       var row = el("tr");
       cols.forEach(function (c, i) {
         var td = el("td");
+        if (i === 0 && choosingPair && state.type === "brands") td.appendChild(compareCheck(r));
         var value = r[c[0]] === undefined || r[c[0]] === null ? "" : String(r[c[0]]);
         td.appendChild(i === 0 ? link(r.name, r.url) : document.createTextNode(c[0] === "asof" ? ruDate(value) : value));
         row.appendChild(td);
@@ -360,6 +413,7 @@
   }
 
   function download(cols, rows) {
+    if (state.type === "brands") cols = cols.concat([["basis", "Основание ответа"], ["freshness", "Свежесть данных"]]);
     var text = Core.csv(cols.map(function (c) { return { key: c[0], title: c[1] }; }).concat([{ key: "id", title: "id" }]), rows);
     var url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
     var a = el("a");
@@ -386,15 +440,21 @@
   }
 
   function render() {
+    var focused = document.activeElement;
+    var focusId = focused && /^kv-(show|sort)-/.test(focused.id) ? focused.id : "";
     if (graph) { graph.destroy(); graph = null; }
     renderTop();
     renderFacets();
     var brands = Core.select(ix, state), rows = rowsFor(brands);
+    var available = new Set(brands.map(function (brand) { return brand.id; }));
+    compared.forEach(function (id) { if (!available.has(id)) compared.delete(id); });
     renderCount(brands, rows);
     ui.view.textContent = "";
     if (state.view === "graph") renderGraph(brands);
     else if (state.view === "table") renderTable(rows);
     else renderList(rows);
+    var next = focusId && document.getElementById(focusId);
+    if (next) next.focus();
   }
 
   fetch(app.dataset.src, { credentials: "same-origin" })
@@ -404,6 +464,13 @@
       state = Core.cleanState(ix, Core.parseState(location.hash));
       skeleton();
       render();
+      try {
+        var saved = JSON.parse(window.sessionStorage.getItem("explore-return"));
+        if (saved && saved[0] === location.hash) {
+          window.sessionStorage.removeItem("explore-return");
+          window.scrollTo(0, saved[1]);
+        }
+      } catch (err) { /* хранилище недоступно */ }
       window.addEventListener("hashchange", function () {
         if (pending) closeDrawer(false);
         state = Core.cleanState(ix, Core.parseState(location.hash));

@@ -85,9 +85,12 @@ def link_brands(con: sqlite3.Connection, settings) -> tuple[int, int]:
             subject, obj = store.ref("brand", brand_id), store.ref("org", org)
             prior = names.get(norm)
             method, confidence = prior[1:] if prior and prior[0] == org else ("parser", 1.0)
-            cards += bool(store.add_claim(con, subject=subject, relation="manufacturer", obj=obj, source_id=source_id,
-                                          method=method, confidence=confidence))
             outcome, checked_org, decl_source, decl_no = checks.get((brand_id, norm), (None,) * 4)
+            card = store.add_claim(con, subject=subject, relation="manufacturer", obj=obj, source_id=source_id,
+                                   method=method, confidence=confidence)
+            cards += bool(card)
+            if card and outcome == "new_section":
+                con.execute("INSERT OR IGNORE INTO manufacturer_inferred VALUES (?)", (card,))
             if outcome in makers.REGISTRY and checked_org == org and decl_source:
                 registry += bool(store.add_claim(con, subject=subject, relation="manufacturer", obj=obj,
                                                  source_id=decl_source, method="parser", quote=decl_no))

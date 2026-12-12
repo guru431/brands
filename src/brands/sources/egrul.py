@@ -169,7 +169,10 @@ def _iso(text: str | None) -> str | None:
     if not dates:
         return None
     day, month, year = dates[-1]
-    return dt.date(int(year), int(month), int(day)).isoformat()
+    try:
+        return dt.date(int(year), int(month), int(day)).isoformat()
+    except ValueError as exc:
+        raise EgrulError("в выписке некорректная календарная дата") from exc
 
 
 def _number(value: str | None) -> float | None:
@@ -256,13 +259,15 @@ def parse_extract(text: str, inn: str) -> CompanyCard:
     fields = [e.text for e in events if e.kind == "fld"]
     heads = [e.text for e in events if e.kind == "hdr"]
     header = text[:2000]
-    m = re.search(r"^ИНН ([\d ]+)$", header, re.M)
-    found_inn = _digits(m.group(1)) if m else _digits(_first(fields, "ИНН юридического лица"))
-    if found_inn and found_inn != inn:
-        raise EgrulError(f"выписка о другом юрлице: ИНН {found_inn} вместо {inn}")
     full = _first(fields, "Полное наименование на русском языке")
     if not full:
         raise EgrulError(f"в выписке по ИНН {inn} нет наименования")
+    m = re.search(r"^ИНН ([\d ]+)$", header, re.M)
+    found_inn = _digits(m.group(1)) if m else _digits(_first(fields, "ИНН юридического лица"))
+    if not found_inn:
+        raise EgrulError(f"в выписке по ИНН {inn} нет ИНН юридического лица")
+    if found_inn != inn:
+        raise EgrulError(f"выписка о другом юрлице: ИНН {found_inn} вместо {inn}")
     m = re.search(r"^ОГРН ([\d ]+)$", header, re.M)
     ogrn = _digits(m.group(1)) if m else _digits(_first(fields, "ОГРН"))
 
@@ -383,6 +388,7 @@ class Egrul:
         self.used = 0
         self.failures = 0  # сбоев сервиса подряд
         self.succeeded = False  # хотя бы одна законченная проверка в этом запуске
+        self.captcha = False
         self._session = False
 
     def _down(self, message: str) -> EgrulError:
@@ -403,6 +409,7 @@ class Egrul:
         if not isinstance(data, dict):
             raise self._down(f"{fetched.url}: ответ не объект JSON")
         if data.get("captchaRequired"):
+            self.captcha = True
             raise EgrulLimit("egrul.nalog.ru просит капчу — шаг остановлен до следующего запуска")
         return data
 

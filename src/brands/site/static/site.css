@@ -104,6 +104,13 @@ input::placeholder { color: var(--muted); opacity: 1; }
   .matrix-mobile .short b { grid-column: 2; grid-row: 1; }
 }
 @media print {
+  :root[data-theme="dark"] {
+    --ink: #15171b; --ink-2: #454a53; --muted: #676d77; --accent: #1c5cab;
+    --registry: #1f7a3f; --report: #1c5cab; --press: #8a5a00; --unconfirmed: #6b6f76; --stale: #a33a1a;
+    --page: #ffffff; --surface: #ffffff; --surface-2: #faf9f5; --line: #e4e2da; --line-2: #cfccc2;
+    --accent-soft: #e8f0fb; --bar: #2a78d6;
+    color-scheme: light;
+  }
   body, .card, .panel, .answer-box { color: black !important; background: white !important; box-shadow: none !important; }
   body:has(.brand-print) .top, body:has(.brand-print) .foot,
   .brand-print aside, .brand-print .card-actions, .brand-print .report, .brand-print .report-form,

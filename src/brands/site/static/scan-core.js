@@ -79,8 +79,12 @@
         });
       }
     }
-    if (entries.length) return { state: "found", brand: labels.join(", "), product: title, entries: entries };
-    return { state: "unknown_brand", brand: names[0], product: title };
+    if (entries.length) {
+      var found = { state: "found", brand: labels.join(", "), product: title, entries: entries };
+      if (labels.length !== names.length) found.sourceBrands = names.join(", ");
+      return found;
+    }
+    return { state: "unknown_brand", brand: names.join(", "), product: title };
   }
 
   return { matchKey: matchKey, cleanCode: cleanCode, validCode: validCode, expandUpcE: expandUpcE, readings: readings,

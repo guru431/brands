@@ -78,12 +78,16 @@ class Data:
         тех же данных — те же байты."""
         return self.meta["data_date"]
 
+    @property
+    def report_build(self) -> int:
+        return self.meta.get("report_build", self.meta["data_build"])
+
     def edge(self, subject: str, relation: str, obj: str) -> dict:
         """Звено для формы «Ошибка в этом звене?» и отметки «перепроверено»; неопубликованное — без формы."""
         key = edge_key(subject, relation, obj)
         if key not in self.rechecked:
             return {"edge": None, "rechecked": ""}
-        return {"edge": edge_id(key), "rechecked": ru_date(self.rechecked[key]), "build": self.meta["data_build"]}
+        return {"edge": edge_id(key), "rechecked": ru_date(self.rechecked[key]), "build": self.report_build}
 
     def edge_ids(self) -> list[str]:
         """id всех опубликованных звеньев — список, по которому report.php принимает сообщения."""
@@ -145,6 +149,7 @@ def _namesakes(d: Data) -> dict[str, list[str]]:
             section = _main_section(d, b)
             if section:
                 name = d.categories[section]["name"]
+                b["original_name"] = b["name"]
                 b["name"] = f"{b['name']} ({name[:1].lower()}{name[1:]})"
     return out
 

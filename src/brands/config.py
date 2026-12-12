@@ -114,6 +114,12 @@ def _count(name: str, value) -> int:
     return value
 
 
+def _flag(name: str, value) -> bool:
+    if type(value) is not bool:
+        raise ValueError(f"{name}: ожидается true или false")
+    return value
+
+
 def _girbo(raw: dict) -> GirboSettings:
     return GirboSettings(**{key: _count(f"girbo.{key}", raw.get(key))
                             for key in ("max_orgs", "max_pages", "ocr_workers", "recheck_days")})
@@ -169,7 +175,7 @@ def _brand_namesakes(raw: dict, categories: dict[str, Category],
             raise ValueError(f"brand_namesakes.{name}: не разделы верхнего уровня: {wrong}")
         if key in variants:  # карточка варианта получает название бренда раньше, чем проверяется тёзка
             raise ValueError(f"brand_namesakes.{name}: название записано вариантом в [brand_variants]")
-        out[key] = frozenset(sections)
+        out[key] = out.get(key, frozenset()) | frozenset(sections)
     return MappingProxyType(out)
 
 
@@ -185,6 +191,9 @@ def load(path: Path | None = None) -> Settings:
         raise ValueError(f"magnit.categories ссылается на неизвестные категории: {unknown}")
     _check_tree(categories)
     variants = _brand_variants(data.get("brand_variants", {}))
+    ratio = rules["breaker_ratio"]
+    if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
+        raise ValueError("rules.breaker_ratio: ожидается число от 0 до 1")
     return Settings(
         db_path=_path("BRANDS_DB", paths["db"]),
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
@@ -206,17 +215,17 @@ def load(path: Path | None = None) -> Settings:
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
         host_intervals={k: float(v) for k, v in data["intervals"].items()},
-        breaker_ratio=float(rules["breaker_ratio"]),
-        breaker_min_brands=int(rules["breaker_min_brands"]),
-        egrul_daily_limit=int(rules["egrul_daily_limit"]),
-        recheck_max=int(rules["recheck_max"]),
-        stale_days=int(rules["stale_days"]),
-        gaps_max_orgs=int(rules["gaps_max_orgs"]),
-        trademark_web_confirm=bool(rules["trademark_web_confirm"]),
+        breaker_ratio=float(ratio),
+        breaker_min_brands=_count("rules.breaker_min_brands", rules["breaker_min_brands"]),
+        egrul_daily_limit=_count("rules.egrul_daily_limit", rules["egrul_daily_limit"]),
+        recheck_max=_count("rules.recheck_max", rules["recheck_max"]),
+        stale_days=_count("rules.stale_days", rules["stale_days"]),
+        gaps_max_orgs=_count("rules.gaps_max_orgs", rules["gaps_max_orgs"]),
+        trademark_web_confirm=_flag("rules.trademark_web_confirm", rules["trademark_web_confirm"]),
         girbo=_girbo(data.get("girbo", {})),  # секция обязательна: без неё _count назовёт первый недостающий ключ
         site=SiteSettings(
             base_url=site["base_url"].rstrip("/"),
-            public=bool(site["public"]),
+            public=_flag("site.public", site["public"]),
             contact_email=site.get("contact_email", ""),
             out_dir=_path("BRANDS_SITE", site["out"]),
             publish_target=site.get("publish_target", ""),

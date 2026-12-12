@@ -66,22 +66,27 @@
   var drag = null, moved = false;
   view.addEventListener("pointerdown", function (e) {
     if (e.pointerType !== "mouse" || e.button !== 0) return;  // палец прокручивает панель сам
-    drag = { x: e.clientX, y: e.clientY, left: view.scrollLeft, top: view.scrollTop };
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: view.scrollLeft, top: view.scrollTop };
     moved = false;
   });
   document.addEventListener("pointermove", function (e) {
-    if (!drag) return;
+    if (!drag || drag.id !== e.pointerId) return;
+    if (e.buttons === 0) { endDrag(e); return; }
     var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) { moved = true; view.classList.add("dragging"); }
     view.scrollLeft = drag.left - dx;
     view.scrollTop = drag.top - dy;
   });
-  document.addEventListener("pointerup", function () {
+  function endDrag(e) {
+    if (!drag || drag.id !== e.pointerId) return;
     drag = null;
     view.classList.remove("dragging");
     /* Кнопку отпустили вне панели — щелчка в ней не будет: признак снимается сам, сразу после возможного щелчка. */
     if (moved) setTimeout(function () { moved = false; }, 0);
-  });
+  }
+  document.addEventListener("pointerup", endDrag);
+  document.addEventListener("pointercancel", endDrag);
+  window.addEventListener("blur", function () { if (drag) endDrag({ pointerId: drag.id }); });
   view.addEventListener("dragstart", function (e) { e.preventDefault(); });  // ссылку карты не «вытаскивают»
   /* Щелчок сразу после перетаскивания — не переход по ссылке. */
   view.addEventListener("click", function (e) {
@@ -156,7 +161,10 @@
       li.appendChild(span("type", TYPES[e.t]));
       li.appendChild(span("", e.n));
       li.appendChild(span("sub", e.s));
-      li.addEventListener("mousedown", function (ev) { ev.preventDefault(); choose(i); });
+      li.addEventListener("mousedown", function (ev) {
+        if (ev.button !== undefined && ev.button !== 0) return;
+        ev.preventDefault(); choose(i);
+      });
       list.appendChild(li);
     });
     list.hidden = results.length === 0;
@@ -236,6 +244,18 @@
     pickedName.textContent = TYPES[e.t] + ": " + e.n;
     open.hidden = !e.u;
     if (e.u) open.setAttribute("href", e.u);
+    var groups = picked.querySelector(".map-brand-groups");
+    if (groups) {
+      groups.textContent = "";
+      (e.groups || []).forEach(function (place) {
+        var link = document.createElement("a");
+        link.className = "btn";
+        link.textContent = "Перейти к группе " + place.name;
+        link.setAttribute("href", "#b=" + encodeURIComponent(e.k) + "&g=" + encodeURIComponent(place.g));
+        if (place.g === e.g) link.setAttribute("aria-current", "location");
+        groups.appendChild(link);
+      });
+    }
     picked.hidden = false;
     reveal(e);
   }
@@ -262,21 +282,31 @@
   }
   /* Участок из адреса: #g= — сразу по SVG, #b= — после загрузки индекса. Испорченный адрес карту не трогает. */
   function fromHash() {
-    var hash = location.hash, my = ++seq, m = /^#([gb])=(.+)$/.exec(hash), key;
+    var hash = location.hash, m = /^#([gb])=([^&]+)(?:&g=([^&]+))?$/.exec(hash), key, treeKey;
+    seq++;
     say("");
+    render([]);
+    unlight();
+    picked.hidden = true;
+    input.value = "";
     if (!m) return;
-    try { key = decodeURIComponent(m[2]); } catch (err) { return; }
+    try { key = decodeURIComponent(m[2]); treeKey = m[3] && decodeURIComponent(m[3]); } catch (err) { return; }
     if (m[1] === "g") {
       var e = group(key);
-      if (e) show(e);
+      if (e) { input.value = e.n; show(e); }
       return;
     }
     if (!entries) say("loading");
     load().then(function () {
-      if (my !== seq || location.hash !== hash) return;
+      if (location.hash !== hash) return;
       say("");
-      if (byKey["b=" + key]) show(byKey["b=" + key]);
-    }).catch(function () { if (my === seq) { again = fromHash; say("error"); } });
+      var e = byKey["b=" + key];
+      if (e) {
+        var place = (e.groups || []).find(function (p) { return p.g === treeKey; });
+        input.value = e.n;
+        show(place ? Object.assign({}, e, place) : e);
+      }
+    }).catch(function () { if (location.hash === hash) { again = fromHash; say("error"); } });
   }
 
   input.addEventListener("focus", function () { load().catch(function () {}); });
@@ -291,6 +321,9 @@
     seq++;
     // фокус ушёл из поля поиска (кнопка «Повторить» — внутри) — выдача и состояние закрываются
     setTimeout(function () { if (!box.contains(document.activeElement)) { render([]); say(""); } }, 150);
+  });
+  box.addEventListener("focusout", function (ev) {
+    if (ev.target !== input && !box.contains(ev.relatedTarget)) { seq++; render([]); say(""); }
   });
   picked.querySelector("button.map-overview").addEventListener("click", overview);
   /* Ссылка списка групп (#g=…) меняет адрес; «Назад» к адресу без участка — обзор. */

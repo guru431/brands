@@ -171,7 +171,7 @@ def index(sheet: dict) -> list[dict]:
     u — страница группы, g — дерево марки, x y w h — плашка марки на листе. Прямоугольник группы скрипт берёт из SVG
     (дерево с id «g=<slug>»): #g= работает и без индекса. Марка в нескольких деревьях — одна строка: ведёт к первому
     дереву, подпись называет всех владельцев."""
-    groups, brands, owners = [], {}, {}
+    groups, brands, owners, places = [], {}, {}, {}
     for t in sheet["trees"]:
         root = t["root"]
         groups.append({"t": "g", "k": t["slug"], "n": root["name"], "s": text.plural(len(_brand_urls(root)), BRANDS),
@@ -182,12 +182,17 @@ def index(sheet: dict) -> list[dict]:
                                     "x": t["x"] + n["x"], "y": t["y"] + n["y"], "w": n["w"], "h": tree.HEIGHT})
             if root["name"] not in owners.setdefault(key, []):
                 owners[key].append(root["name"])
+            places.setdefault(key, []).append({"g": t["slug"], "name": root["name"], "u": root["url"],
+                                               "x": t["x"] + n["x"], "y": t["y"] + n["y"],
+                                               "w": n["w"], "h": tree.HEIGHT})
     for p in sheet["lost"]:
         key = _brand_id(p["url"])
         brands[key] = {"t": "b", "k": key, "n": p["name"], "u": None, "g": None,
                        "x": p["x"], "y": p["y"], "w": p["w"], "h": tree.HEIGHT}
     for key, entry in brands.items():
         entry["s"] = ", ".join(owners[key]) if key in owners else "владелец не установлен"
+        if len(places.get(key, ())) > 1:
+            entry["groups"] = places[key]
     return groups + sorted(brands.values(), key=lambda e: (e["n"].casefold(), e["k"]))
 
 

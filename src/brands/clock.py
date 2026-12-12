@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from time import monotonic
 
 _override: dt.datetime | None = None
 

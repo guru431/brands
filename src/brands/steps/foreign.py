@@ -26,7 +26,10 @@ def org_for_record(con: sqlite3.Connection, record: LeiRecord) -> str:
     name = latin_name(record)
     known = store.find_foreign_org(con, record.country, record.registered_as)
     if known:  # название из выписки не трогаем — как в check_org
-        con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) WHERE id = ?", (record.lei, name, known))
+        updated = con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) "
+                              "WHERE id = ? AND (lei IS NULL OR lei = ?)", (record.lei, name, known, record.lei))
+        if not updated.rowcount:
+            raise store.StoreError(f"GLEIF: конфликт LEI для {known}")
         return known
     oid = store.foreign_org_id(country=record.country, reg_no=record.registered_as, lei=record.lei)
     return store.upsert_org(con, store.Org(id=oid, name=name, name_en=name, kind="foreign", country=record.country,
@@ -56,8 +59,11 @@ def check_org(con: sqlite3.Connection, gleif, org: sqlite3.Row, counts: dict) ->
             store.add_claim(con, subject=subject, relation="chain_end", obj="end:foreign_untraced",
                             source_id=source_id, method="parser")
         else:
-            con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) WHERE id = ?",
-                        (lei, latin_name(record) if record else None, org["id"]))
+            updated = con.execute("UPDATE org SET lei = ?, name_en = COALESCE(name_en, ?) "
+                                  "WHERE id = ? AND (lei IS NULL OR lei = ?)",
+                                  (lei, latin_name(record) if record else None, org["id"], lei))
+            if not updated.rowcount:
+                raise store.StoreError(f"GLEIF: конфликт LEI для {org['id']}")
             source_id = store.add_source(con, url=url, kind="registry", publisher="gleif", content=content)
             person = parent.record is not None and is_person(parent.record)  # родитель — предприниматель
             pid = org_for_record(con, parent.record) if parent.record and not person else None

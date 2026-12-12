@@ -17,14 +17,14 @@ from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER, GirboError, Report, usable
 
 # Слова, рядом с которыми в пояснениях пишут о владельцах (спецификация, 4.3).
-KEYWORDS = re.compile(r"акционер|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар"
+KEYWORDS = re.compile(r"\bакционер(?:а|ам|ами|ах|е|ов|ом|у|ы)?\b|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар"
                       r"|связанн\w*\s+сторон|уставн\w*\s+капитал", re.IGNORECASE)
 # Цитата с такими словами — о тех, кто ведёт реестр акционеров или проверяет отчётность, а не о владельцах.
 NOT_OWNERS = re.compile(r"регистратор|реестродержател|держател\w*\s+реестра|ведени\w*\s+реестра"
                         r"|реестр[^.]{0,60}\sвед[еу]т|аудитор", re.IGNORECASE)
 # Шапка таблицы владельцев перед строкой без этих слов («Петров П.П. 254 56,3380»): только слова о владельцах —
 # «связанные стороны» и «уставный капитал» бывают шапкой таблицы дочерних обществ и сумм (решение владельца 2026-10-14).
-HEADER_WORDS = re.compile(r"акционер|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар",
+HEADER_WORDS = re.compile(r"\bакционер(?:а|ам|ами|ах|е|ов|ом|у|ы)?\b|участник|основн\w*\s+обществ|материнск|конечн\w*\s+контрол|бенефициар",
                           re.IGNORECASE)
 OTHER_TABLE = re.compile(r"поставщик\w*|покупател\w*|подрядчик\w*|дебитор\w*|кредитор\w*", re.IGNORECASE)
 HEADER = 500  # символов нормализованного текста перед цитатой, где ищется шапка
@@ -39,6 +39,8 @@ ATTEMPTS = 3  # вопросов LLM по части, пока ни одна и�
 MAX_FAILURES = 3  # сбоев чтения подряд, после которых юрлицо откладывается на recheck_days
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_PERCENT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:%|процент\w*|percent\b)", re.I)
+_SHARES_COUNT = re.compile(r"\d+(?:[.,]\d+)?\s+(?:\w+\s+){0,2}акци(?:я|и|й)\b", re.I)
 _TEN_DIGITS = re.compile(r"(?<!\d)\d{10}(?!\d)")
 _DATE = r"\d{1,2}[.\s]+\d{1,2}[.\s]+\d{4}"
 _AS_OF = re.compile(rf"по\s+состоянию\s+на\s+({_DATE})", re.IGNORECASE)
@@ -109,7 +111,8 @@ def _current_period(quote: str, before: str, as_of: str | None) -> bool:
         return False
     window = before + quote
     snapshots = [date for match in _AS_OF.finditer(window)
-                 if HEADER_WORDS.search(window[:match.start()]) and (date := _date(match[1])) is not None]
+                 if (match.start() >= len(before) or HEADER_WORDS.search(window[:match.start()]))
+                 and (date := _date(match[1])) is not None]
     return not snapshots or snapshots[-1] == cutoff
 
 
@@ -134,7 +137,7 @@ def _about_owners(quote: str, text: str, as_of: str | None) -> bool:
     не дальше HEADER символов перед ней. Регистратор и аудитор запрещены и в цитате, и в этом окне; строка о директоре
     или правлении без слова о владельцах не принимается."""
     said = normalize_text(quote)
-    if NOT_OWNERS.search(said):
+    if NOT_OWNERS.search(said) or OTHER_TABLE.search(said):
         return False
     own_words = KEYWORDS.search(said)
     if not own_words and OFFICERS.search(said):
@@ -165,7 +168,10 @@ def quoted_inn(holder: Holder) -> str | None:
 
 def quoted_share(holder: Holder) -> float | None:
     """Доля из ответа LLM — только если это число есть в цитате, как ИНН; иначе звено пишется без доли."""
-    numbers = {float(n.replace(",", ".")) for n in _NUMBER.findall(holder.quote)}
+    percentages = {float(n.replace(",", ".")) for n in _PERCENT.findall(holder.quote)}
+    if percentages:
+        return holder.share if percentages == {holder.share} else None
+    numbers = {float(n.replace(",", ".")) for n in _NUMBER.findall(_SHARES_COUNT.sub("", holder.quote))}
     return holder.share if holder.share in numbers else None
 
 
@@ -242,6 +248,26 @@ def write(con: sqlite3.Connection, org_id: str, holders: list[Holder], source_id
     return written
 
 
+def resolve_targets(con: sqlite3.Connection, holders: list[Holder], resolve_ru) -> dict[str, str | None]:
+    targets = {}
+    if resolve_ru is None:
+        return targets
+    for holder in holders:
+        if holder.role != "direct" or holder.object_type != "company" or not _russian(holder):
+            continue
+        inn = quoted_inn(holder)
+        known = con.execute("SELECT name FROM org WHERE id = ?", (f"ru:{inn}",)).fetchone() if inn else None
+        if inn and (not known or known["name"] == inn or _same_name(known["name"], holder.object_name)):
+            continue
+        name = searchable_name(holder.object_name, holder.quote)
+        if name not in targets:
+            try:
+                targets[name] = resolve_ru(name)
+            except store.StoreError:
+                targets[name] = None
+    return targets
+
+
 def target_orgs(con: sqlite3.Connection) -> list[sqlite3.Row]:
     """АО с действующим концом ao_not_disclosed из реестра и без действующего владельца из реестра — по
     resolve.live_claims, как в сборке: владелец из старой выписки АО из очереди не убирает. Давно проверенные —
@@ -284,7 +310,11 @@ def _failed(con: sqlite3.Connection, org: sqlite3.Row, exc: Exception, counts: d
     print(f"girbo: {org['id']}: {detail}", file=sys.stderr)
     failures = (org["girbo_failures"] or 0) + 1
     gave_up = failures >= MAX_FAILURES
-    counts["failed" if gave_up else "unreadable" if isinstance(exc, ocr.OcrError) else "errors"] += 1
+    counts["failed"] += gave_up
+    if isinstance(exc, ocr.OcrError):
+        counts["unreadable"] += not gave_up
+    else:
+        counts["errors"] += 1
     with tx(con):
         con.execute(
             "INSERT INTO girbo_check(org_id, checked_at, outcome, failures, error) VALUES (?, ?, ?, ?, ?) "
@@ -378,16 +408,17 @@ def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -
     if accepted:
         # копии нет: в source — адрес PDF и sha256 его байтов; тот же документ прежние опровержения не снимает,
         # если чтение не повторило утверждение с той же долей (store.reread)
+        ru_targets = resolve_targets(con, accepted, resolve_ru)
         with tx(con), store.reread(con, report.notes_url, pdf) as stated:
             source_id = store.add_source(con, url=report.notes_url, kind="company_report", publisher=PUBLISHER,
                                          content=pdf, published_at=report.period_end)
-            written = write(con, org["id"], accepted, source_id, resolve_ru, counts, stated)
+            written = write(con, org["id"], accepted, source_id, ru_targets.get, counts, stated)
         # перечитанный документ (строку girbo_check удалили) находит прежние звенья снова: add_claim их не дублирует,
         # но звенья у документа есть
         linked = bool(written) or con.execute("SELECT 1 FROM claim WHERE subject = ? AND source_id = ?",
                                               (store.ref("org", org["id"]), source_id)).fetchone() is not None
     counts["claims"] += written
-    if accepted and not linked:
+    if accepted and not linked and len(parts(fragments(text))) <= MAX_PARTS:
         _retire(con, org["id"], report)
     _mark(con, org["id"], report, "claims" if linked else "unwritten" if accepted else "rejected")
 

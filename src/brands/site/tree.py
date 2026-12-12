@@ -35,11 +35,12 @@ def group_tree(d: Data, top: str, highlight: str | None = None) -> dict | None:
         return sum(d.brands[brand_id]["shelf"].values())
 
     def parent(ref: str) -> str | None:
-        """Под кем юрлицо стоит в схеме: участник из этой же группы с наибольшей долей (связь из одной статьи не в
-        счёт), при равных долях — первый по названию."""
-        # сам владелец — тоже «из группы»: в цикле A → B → A его собственный top указывает на другое юрлицо
+        """Контролирующий владелец из принятой сборки."""
+        if any("control" in o for o in d.orgs[ref]["owners"]):
+            return next((o["ref"] for o in d.orgs[ref]["owners"] if o.get("control")), None)
+        # В старой выгрузке признак есть только у списка дочерних компаний.
         inside = [o for o in d.orgs[ref]["owners"] if o["level"] != "unconfirmed"
-                  and (o["ref"] == top or d.orgs.get(o["ref"], {}).get("top") == top)]
+                  and ref in d.orgs.get(o["ref"], {}).get("children", ())]
         if not inside:
             return None
         return min(inside, key=lambda o: (-(o["share"] or 0), d.name(o["ref"]).casefold(), o["ref"]))["ref"]

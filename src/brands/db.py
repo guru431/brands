@@ -13,17 +13,33 @@ def connect(path: Path) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA journal_mode = WAL")
-    con.executescript(resources.files("brands").joinpath("schema.sql").read_text(encoding="utf-8"))
+    schema = resources.files("brands").joinpath("schema.sql").read_text(encoding="utf-8")
+    con.executescript(schema)
+    if "card_error" not in con.execute("SELECT sql FROM sqlite_master WHERE name = 'shelf_crawl'").fetchone()[0]:
+        definition = schema[schema.index("CREATE TABLE IF NOT EXISTS shelf_crawl ("):].split(";", 1)[0]
+        with tx(con, immediate=True):
+            if "card_error" not in con.execute("SELECT sql FROM sqlite_master WHERE name = 'shelf_crawl'").fetchone()[0]:
+                con.execute("ALTER TABLE shelf_crawl RENAME TO shelf_crawl_old")
+                con.execute(definition)
+                con.execute("INSERT INTO shelf_crawl SELECT * FROM shelf_crawl_old")
+                con.execute("DROP TABLE shelf_crawl_old")
+                con.execute("CREATE INDEX shelf_crawl_category ON shelf_crawl(category_id, run_at)")
+    return con
+
+
+def read_only(path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
     return con
 
 
 @contextmanager
-def tx(con: sqlite3.Connection):
+def tx(con: sqlite3.Connection, *, immediate: bool = False):
     """Транзакция; вложенный вызов работает внутри уже открытой."""
     if con.in_transaction:
         yield
         return
-    con.execute("BEGIN")
+    con.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield
     except BaseException:

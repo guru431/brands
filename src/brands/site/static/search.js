@@ -13,7 +13,7 @@
   list.after(status);
 
   function norm(term) {
-    term = term.toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’‘\-]/g, "");
+    term = term.toLowerCase().replace(/ё/g, "е").replace(/[®™©«»"“”„'`’‘\-]/g, "");
     return term || null;
   }
   function digits(term) { return /^\d+$/.test(term); }
@@ -35,7 +35,7 @@
       })
     ]).then(function (res) {
       engine = new MiniSearch({
-        fields: ["n", "a", "i"], storeFields: ["t", "n", "u", "s"], processTerm: norm,
+        fields: ["n", "a", "i"], storeFields: ["t", "n", "u", "s", "short"], processTerm: norm,
         searchOptions: {
           processTerm: norm, boost: { n: 2 },
           prefix: function (term) { return !digits(term); },
@@ -77,7 +77,10 @@
         sub.className = "sub"; sub.textContent = r.s;
         li.appendChild(sub);
       }
-      li.addEventListener("mousedown", function (ev) { ev.preventDefault(); go(i); });
+      li.addEventListener("mousedown", function (ev) {
+        if (ev.button !== undefined && ev.button !== 0) return;
+        ev.preventDefault(); go(i);
+      });
       list.appendChild(li);
     });
     list.hidden = results.length === 0;
@@ -114,7 +117,9 @@
     load().then(function () {
       if (my !== seq || input.value.trim() !== q) return;
       var found = engine.search(q);
-      if (q.length === 1) found = found.filter(function (r) { return r.t === "b" && norm(r.n) === norm(q); });
+      if (q.length === 1) found = found.filter(function (r) {
+        return r.t === "b" && [r.n].concat(r.short || []).some(function (n) { return norm(n) === norm(q); });
+      });
       found = found.slice(0, 10);
       found.sort(function (a, b) { return ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
       render(found);
@@ -134,5 +139,8 @@
     seq++;
     // фокус ушёл из формы поиска (кнопка «Повторить» — внутри) — выдача и состояние закрываются
     setTimeout(function () { if (!input.form.contains(document.activeElement)) { render([]); say(""); } }, 150);
+  });
+  input.form.addEventListener("focusout", function (ev) {
+    if (ev.target !== input && !input.form.contains(ev.relatedTarget)) cancel();
   });
 })();

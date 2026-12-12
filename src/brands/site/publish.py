@@ -28,8 +28,14 @@ def _inventory(out: Path) -> dict[str, str]:
     return files
 
 
-def write_manifest(out: Path, public: bool, data_build: int) -> None:
-    (out / MANIFEST).write_text(json.dumps({"public": public, "build": data_build, "files": _inventory(out)},
+def _build_settings(site: SiteSettings) -> dict:
+    return {"public": site.public, "base_url": site.base_url, "contact_email": site.contact_email,
+            "htpasswd_path": site.htpasswd_path}
+
+
+def write_manifest(out: Path, site: SiteSettings, data_build: int) -> None:
+    (out / MANIFEST).write_text(json.dumps({"public": site.public, "settings": _build_settings(site),
+                                           "build": data_build, "files": _inventory(out)},
                                            sort_keys=True), encoding="utf-8")
 
 
@@ -42,7 +48,8 @@ def verify(site: SiteSettings) -> int:
     actual = _inventory(out)
     if not REQUIRED <= actual.keys() or actual != manifest.get("files"):
         raise ValueError("выкладка: содержимое сайта не совпадает с паспортом готовой сборки")
-    if manifest.get("public") is not site.public or type(manifest.get("build")) is not int:
+    if (manifest.get("public") is not site.public or manifest.get("settings") != _build_settings(site)
+            or type(manifest.get("build")) is not int):
         raise ValueError("выкладка: паспорт сайта не соответствует текущим настройкам")
     access = set((out / ".htaccess").read_text(encoding="utf-8").splitlines())
     private = {"AuthType Basic", f"AuthUserFile {site.htpasswd_path}", "Require valid-user",

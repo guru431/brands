@@ -43,6 +43,12 @@ class Ctx:
         return self.get("con", make)
 
     @property
+    def read_con(self):
+        from brands.db import read_only
+
+        return self.get("read_con", lambda: read_only(self.settings.db_path))
+
+    @property
     def http(self):
         from brands.http import Http
 
@@ -123,10 +129,14 @@ def _terminate(signum, frame) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.cmd == "notify-failure":
+        return cmd_notify_failure(None, args)
+    if args.cmd == "restore-check":
+        return cmd_restore_check(None, args)
     if not os.environ.get("BRANDS_NO_DOTENV"):
         load_env_file(config.ROOT / ".env")
     signal.signal(signal.SIGTERM, _terminate)
-    args = build_parser().parse_args(argv)
     fn = _COMMANDS[args.cmd][0]
     ctx = Ctx(config.load())
     try:
@@ -135,7 +145,8 @@ def main(argv: list[str] | None = None) -> int:
         ctx.close()
 
 
-@command("check-config", "проверить конфиг и показать пути")
+@command("check-config", "проверить конфиг и показать пути",
+         configure=lambda p: p.add_argument("--strict", action="store_true", help="проверить зависимости Debian"))
 def cmd_check_config(ctx: Ctx, args) -> int:
     import sys
 
@@ -154,14 +165,15 @@ def cmd_check_config(ctx: Ctx, args) -> int:
 
     missing = ocr.tools_missing()
     print("ocr=ok" if not missing else "ocr=нет: " + ", ".join(missing))  # на example.invalid Tesseract не нужен
-    print("7z=ok" if shutil.which("7z") else "7z=нет")  # шаг declarations; на example.invalid не нужен
+    seven_zip = bool(shutil.which("7z"))
+    print("7z=ok" if seven_zip else "7z=нет")  # шаг declarations; на example.invalid не нужен
     try:
         pages = owner_pages.load(s.owner_pages_path)
     except owner_pages.OwnerPagesError as exc:
         print(f"{s.owner_pages_path}: {exc}", file=sys.stderr)
         return 1
     print(f"owner_pages={len(pages)}")
-    return 0
+    return int(getattr(args, "strict", False) and (bool(missing) or not seven_zip))
 
 
 def _egrul_card_args(p: argparse.ArgumentParser) -> None:
@@ -258,6 +270,10 @@ def run_step(ctx: Ctx, name: str, fn: Callable[[], dict]) -> int:
     run_id = store.start_step(ctx.con, name)
     try:
         counts = fn() or {}
+    except SystemExit as exc:
+        store.finish_step(ctx.con, run_id, "partial", json.dumps({"interrupted": True,
+                                                                 "exit_code": exc.code if type(exc.code) is int else 1}))
+        raise
     except Exception as exc:  # шаг упал — фиксируем и сообщаем, остальное решает вызывающий
         # в тексте ошибки шлюза LLM бывает ответ модели, а в нём — имена людей: в журнал идёт только тип
         detail = type(exc).__name__ if isinstance(exc, LlmError) else f"{type(exc).__name__}: {exc}"
@@ -352,7 +368,7 @@ def cmd_girbo_notes(ctx: Ctx, args) -> int:
 
     name = None
     if ctx.settings.db_path.is_file():  # базы нет (example.invalid) — команда её не создаёт
-        row = ctx.con.execute("SELECT name FROM org WHERE inn = ?", (args.inn,)).fetchone()
+        row = ctx.read_con.execute("SELECT name FROM org WHERE inn = ?", (args.inn,)).fetchone()
         name = row["name"] if row else None
     try:
         lines = girbo.describe(ctx.girbo, ctx.llm, ctx.settings, args.inn, name)
@@ -390,7 +406,7 @@ def cmd_owner_pages_queue(ctx: Ctx, args) -> int:
     if not ctx.settings.db_path.is_file():  # команда базу не создаёт
         print(f"{ctx.settings.db_path}: базы нет", file=sys.stderr)
         return 1
-    text = owner_queue.render(ctx.con, ctx.settings, owner_queue.queue(ctx.con, ctx.settings), limit=args.limit)
+    text = owner_queue.render(ctx.read_con, ctx.settings, owner_queue.queue(ctx.read_con, ctx.settings), limit=args.limit)
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     print(text, end="")
@@ -427,7 +443,7 @@ def cmd_owner_page_try(ctx: Ctx, args) -> int:
         record["own_site"] = True
     if args.subsidiary_name is not None or args.subsidiary_country is not None:
         record["subsidiary_of"] = {"name": args.subsidiary_name or "", "country": args.subsidiary_country or ""}
-    code, lines = owner_queue.try_page(ctx.con, ctx.http, ctx.llm, record)
+    code, lines = owner_queue.try_page(ctx.read_con, ctx.http, ctx.llm, record)
     print("\n".join(lines), file=sys.stderr if code else sys.stdout)
     return code
 
@@ -493,12 +509,19 @@ def step_site(ctx: Ctx) -> dict:
 
 @step("publish", "выложить собранный сайт на example.invalid (rsync)")
 def step_publish(ctx: Ctx) -> dict:
-    from brands import store
+    from brands import clock, store
     from brands.site import publish
 
     result = publish.run(ctx.settings.site)
     if result.get("published") and "build" in result:
-        store.meta_set(ctx.con, "published_site_build", str(result["build"]))
+        from brands.db import tx
+        from brands.steps.recheck import record_publication
+
+        with tx(ctx.con):
+            previous = store.meta_get(ctx.con, "published_site_build")
+            result["rechecks_published"] = record_publication(ctx.con, result["build"], int(previous) if previous else None)
+            store.meta_set(ctx.con, "published_site_build", str(result["build"]))
+            store.meta_set(ctx.con, "published_site_at", clock.now_iso())
     return result
 
 
@@ -516,16 +539,32 @@ def step_reports(ctx: Ctx) -> dict:
     return reports.run(ctx.con, ctx.settings)
 
 
+@command("reports-status", "показать состояние очередей жалоб и перепроверок")
+def cmd_reports_status(ctx: Ctx, args) -> int:
+    import json
+
+    from brands.steps.reports import status
+
+    print(json.dumps(status(ctx.read_con, ctx.settings.reports_dir), ensure_ascii=False, indent=2))
+    return 0
+
+
 def _declaration_explain_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("brand", help="идентификатор с адреса карточки /brand/<id>/")
     parser.add_argument("manufacturer", help="название с этикетки")
 
 
-@command("review-priorities", "ранжировать спорные звенья по охвату полки", configure=_queue_args)
-def cmd_review_priorities(ctx: Ctx, args) -> int:
-    from brands.owner_queue import review_priorities
+def _review_args(parser: argparse.ArgumentParser) -> None:
+    _queue_args(parser)
+    parser.add_argument("--build", type=int, help="номер остановленной сборки")
 
-    text = review_priorities(ctx.con, ctx.settings, limit=args.limit)
+
+@command("review-priorities", "ранжировать спорные звенья по охвату полки", configure=_review_args)
+def cmd_review_priorities(ctx: Ctx, args) -> int:
+    from brands.owner_queue import review_build, review_priorities
+
+    text = (review_build(ctx.read_con, ctx.settings, args.build, args.limit) if args.build is not None
+            else review_priorities(ctx.read_con, ctx.settings, limit=args.limit))
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     else:
@@ -541,6 +580,16 @@ def cmd_restore_check(ctx: Ctx, args) -> int:
     from brands.recovery import check
 
     print(json.dumps(check(args.snapshot), ensure_ascii=False))
+    return 0
+
+
+@command("backup", "создать согласованную локальную резервную копию",
+         configure=lambda p: p.add_argument("snapshot", type=Path))
+def cmd_backup(ctx: Ctx, args) -> int:
+    from brands.recovery import capture
+
+    snapshot = capture(args.snapshot, ctx.settings, Path(os.environ.get("BRANDS_CONFIG", config.DEFAULT_CONFIG)))
+    print(f"Сборка {snapshot['build_id']}. Проверка: python -m brands restore-check \"{args.snapshot}\"")
     return 0
 
 
@@ -584,8 +633,19 @@ def cmd_declaration_explain(ctx: Ctx, args) -> int:
     uri = ctx.settings.declarations_path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as mirror:
         mirror.row_factory = sqlite3.Row
-        result = declarations.explain(ctx.con, mirror, ctx.settings, args.brand, org_query(args.manufacturer))
+        result = declarations.explain(ctx.read_con, mirror, ctx.settings, args.brand, org_query(args.manufacturer))
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+@command("declaration-review", "показать косвенные совпадения деклараций по охвату полки",
+         configure=lambda p: p.add_argument("--limit", type=int, default=20))
+def cmd_declaration_review(ctx: Ctx, args) -> int:
+    import json
+
+    from brands.steps.declarations import review
+
+    print(json.dumps(review(ctx.read_con, args.limit), ensure_ascii=False, indent=2))
     return 0
 
 
@@ -615,15 +675,21 @@ def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
     rows = ctx.con.execute("SELECT started_at, message FROM step_run WHERE step = ? AND status IN ('ok', 'partial') "
                            "ORDER BY id DESC LIMIT 60", (step_name,)).fetchall()
 
-    def errors(message: str | None) -> int:
+    def errors(message: str | None) -> int | None:
         try:
-            return int(json.loads(message or "{}").get("errors", 0))
+            counts = json.loads(message or "{}")
+            if step_name == "girbo" and counts.get("orgs") == 0:
+                return None
+            return int(counts.get("errors", 0)) + int(counts.get("temporary", 0) if step_name == "linkcheck" else 0)
         except (ValueError, TypeError, AttributeError):
             return 0
 
     streak = []
     for started_at, message in rows:
-        if errors(message) <= 0:
+        result = errors(message)
+        if result is None:
+            continue
+        if result <= 0:
             break
         streak.append(dt.datetime.fromisoformat(started_at))
     return len(streak) >= 2 and streak[0] - streak[-1] >= dt.timedelta(days=days - 1)
@@ -644,12 +710,23 @@ def _egrul_recovery_check(ctx: Ctx) -> dict[str, int]:
 
 
 def _record_egrul_health(ctx: Ctx) -> None:
-    from brands import problems
+    from brands import clock, problems, store
     from brands.sources.egrul import SERVICE_FAILURES_TO_STOP
 
     egrul = ctx._cache.get("egrul")
     if egrul is None:
         return
+    if getattr(egrul, "captcha", False):
+        since = store.meta_get(ctx.con, "egrul_captcha_since")
+        if not since:
+            store.meta_set(ctx.con, "egrul_captcha_since", clock.now_iso())
+        elif since <= clock.days_ago_iso(6):
+            problems.report(ctx.settings, "source:egrul-captcha", "ЕГРЮЛ: капча останавливает проверки",
+                            f"Запросы останавливаются на капче с {since[:10]}.",
+                            "Проверить форму на egrul.nalog.ru и возобновление очереди после восстановления.")
+    elif egrul.succeeded and not egrul.failures:
+        store.meta_set(ctx.con, "egrul_captcha_since", "")
+        problems.clear(ctx.settings, "source:egrul-captcha")
     if egrul.failures >= SERVICE_FAILURES_TO_STOP:
         problems.report(ctx.settings, "source:egrul", "ЕГРЮЛ: сервис недоступен",
                         "Три сбоя сервиса подряд; дальнейшие запросы этого запуска остановлены. "
@@ -660,8 +737,53 @@ def _record_egrul_health(ctx: Ctx) -> None:
         problems.clear(ctx.settings, "source:egrul")
 
 
+@command("check-schedule", "проверить завершение циклов, принятие сборки и публикацию")
+def cmd_check_schedule(ctx: Ctx, args) -> int:
+    import datetime as dt
+
+    from brands import clock, problems, store
+
+    now = clock.now().astimezone(dt.timezone(dt.timedelta(hours=3)))
+    day = now.date()
+    sunday = day - dt.timedelta(days=(day.weekday() + 1) % 7)
+    third = day.replace(day=3)
+    if third > day:
+        third = (third - dt.timedelta(days=3)).replace(day=3)
+    checks = [
+        ("nightly", day, 3, 40, 4, dt.timedelta(days=1), store.meta_get(ctx.read_con, "cycle_completed:nightly")),
+        ("weekly", sunday, 5, 10, 4, dt.timedelta(days=7), store.meta_get(ctx.read_con, "cycle_completed:weekly")),
+        ("monthly", third, 4, 20, 12, None, store.meta_get(ctx.read_con, "cycle_completed:monthly")),
+    ]
+    latest = ctx.read_con.execute("SELECT MAX(created_at) FROM build WHERE status = 'ok'").fetchone()[0]
+    checks.append(("build", day, 3, 40, 4, dt.timedelta(days=1), latest))
+    if ctx.settings.site.publish_target:
+        checks.append(("publish", day, 3, 40, 4, dt.timedelta(days=1),
+                       store.meta_get(ctx.read_con, "published_site_at")))
+    for name, date, hour, minute, hours, interval, observed in checks:
+        start = dt.datetime.combine(date, dt.time(hour, minute), now.tzinfo)
+        if now < start + dt.timedelta(hours=hours, minutes=5):
+            older = date - interval if interval else (date.replace(day=1) - dt.timedelta(days=1)).replace(day=3)
+            start = dt.datetime.combine(older, start.timetz())
+        key = f"schedule:{name}"
+        if observed and dt.datetime.fromisoformat(observed) >= start:
+            problems.clear(ctx.settings, key)
+        else:
+            problems.report(ctx.settings, key, f"brands: просрочено завершение {name}",
+                            f"Ожидался запуск {start:%d.%m.%Y %H:%M} МСК. Последнее завершение: {observed or 'нет записи'}.",
+                            "Проверить таймеры, журнал systemd и последний принятый выпуск.")
+    unfinished = ctx.read_con.execute("SELECT COUNT(*) FROM step_run WHERE status IS NULL AND started_at < ?",
+                                      (clock.days_ago_iso(0.5),)).fetchone()[0]
+    if unfinished:
+        problems.report(ctx.settings, "schedule:unfinished", "brands: остались незакрытые запуски шагов",
+                        f"Шагов без итога старше 12 часов: {unfinished}.",
+                        "Сверить step_run с журналом systemd и временем остановки процесса.")
+    else:
+        problems.clear(ctx.settings, "schedule:unfinished")
+    return 0
+
+
 def run_cycle(ctx: Ctx, name: str) -> int:
-    from brands import problems
+    from brands import clock, problems, store
 
     failed: list[str] = []
     skipped: list[str] = []  # не запускались и в step_run не пишутся: зависимость упала или сама пропущена
@@ -690,6 +812,8 @@ def run_cycle(ctx: Ctx, name: str) -> int:
     if name == "nightly" and egrul is not None and not egrul.used and "source:egrul" in problems.load(ctx.settings):
         run_step(ctx, "egrul-health", lambda: _egrul_recovery_check(ctx))
     _record_egrul_health(ctx)
+    if not failed:
+        store.meta_set(ctx.con, f"cycle_completed:{name}", clock.now_iso())
     return 1 if failed else 0
 
 
@@ -699,9 +823,12 @@ for _cycle in CYCLES:
 
 @command("notify-failure", "записать в проблемы падение юнита systemd", configure=lambda p: p.add_argument("unit"))
 def cmd_notify_failure(ctx: Ctx, args) -> int:
+    from types import SimpleNamespace
+
     from brands import problems
 
-    problems.report(ctx.settings, f"unit:{args.unit}", f"brands: юнит {args.unit} завершился с ошибкой",
+    settings = ctx.settings if ctx else SimpleNamespace(db_path=Path(os.environ.get("BRANDS_DB", "data/brands.sqlite")))
+    problems.report(settings, f"unit:{args.unit}", f"brands: юнит {args.unit} завершился с ошибкой",
                     f"Юнит {args.unit} завершился с ошибкой: упал шаг цикла, сам процесс или вышло время.",
                     f"Смотреть на debian: `journalctl -u {args.unit} -n 100`.")
     return 0

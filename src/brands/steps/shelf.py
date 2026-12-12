@@ -8,7 +8,7 @@ from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
 from brands.norm import is_generic, match_key, org_query
-from brands.persons import is_individual
+from brands.persons import is_individual, mask_person_inns
 from brands.sources import magnit
 
 _UPSERT_ITEM = (
@@ -30,11 +30,11 @@ def _forget_individuals(con: sqlite3.Connection) -> None:
     """ФИО предпринимателей, записанные до появления фильтра, заменяются обезличенной подписью."""
     with tx(con):
         for (raw,) in con.execute("SELECT DISTINCT manufacturer_raw FROM shelf_item").fetchall():
-            if raw != INDIVIDUAL and is_individual(raw):
+            if raw and raw != INDIVIDUAL and (is_individual(raw) or mask_person_inns(raw) != raw):
                 con.execute("UPDATE shelf_item SET manufacturer_raw = ?, manufacturer_norm = NULL "
                             "WHERE manufacturer_raw = ?", (INDIVIDUAL, raw))
         for (raw,) in con.execute("SELECT raw_name FROM manufacturer_name").fetchall():
-            if is_individual(raw):
+            if is_individual(raw) or mask_person_inns(raw) != raw:
                 con.execute("DELETE FROM manufacturer_name WHERE raw_name = ?", (raw,))
 
 
@@ -52,10 +52,13 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
             reason = "max_pages"  # цикл дошёл до max_pages, а новые товары ещё шли
             for page in range(1, settings.magnit_max_pages + 1):
                 url = magnit.category_url(cat_path, shop=shop, shop_type=settings.magnit_shop_type, page=page)
-                fetched = http.get(url, max_age_days=1, headers=magnit.shop_cookie(shop))
                 counts["pages"] += 1
-                if fetched.status != 200:
-                    counts["errors"] += page == 1  # первая страница категории недоступна — ошибка источника
+                try:
+                    fetched = http.get(url, max_age_days=1, headers=magnit.shop_cookie(shop))
+                except FetchError:
+                    fetched = None
+                if fetched is None or fetched.status != 200:
+                    counts["errors"] += 1
                     reason = "first_page_error" if page == 1 else "page_error"
                     break
                 html = fetched.text()
@@ -67,7 +70,8 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                     break
                 fresh = [p for p in magnit.parse_category(html) if p not in seen]
                 if not fresh:
-                    reason = None
+                    reason = "category_format" if page == 1 and not magnit.empty_category(html) else None
+                    counts["errors"] += reason is not None
                     break
                 seen.update(fresh)
                 for path in fresh:
@@ -105,11 +109,14 @@ def read_product(con, http, settings, shop: str, path: str, category_id: str, co
     if fetched.status != 200 or not fetched.content.strip():
         counts["skipped"] += 1
         return "error"
-    item = magnit.parse_product(fetched.text())
+    item = magnit.parse_product(fetched.text(), path=path, expected_sku=expected_sku)
+    if item is None:
+        counts["skipped"] += 1
+        return "error"
     if item is not None and expected_sku is not None and item.sku != expected_sku:
         counts["replaced"] = counts.get("replaced", 0) + 1
         return "replaced"
-    if item is None or is_generic(item.brand, settings.generic_brand_names) or not match_key(item.brand):
+    if is_generic(item.brand, settings.generic_brand_names) or not match_key(item.brand):
         counts["skipped"] += 1
         return "skipped"
     maker = INDIVIDUAL if is_individual(item.manufacturer) else item.manufacturer

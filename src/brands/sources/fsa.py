@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS decl_org (id INTEGER PRIMARY KEY, inn TEXT NOT NULL D
 CREATE TABLE IF NOT EXISTS decl (period TEXT NOT NULL, number TEXT NOT NULL, reg_date TEXT, text TEXT NOT NULL,
                                  maker_id INTEGER REFERENCES decl_org(id), applicant_id INTEGER REFERENCES decl_org(id),
                                  codes TEXT);
+CREATE TABLE IF NOT EXISTS decl_revoked (period TEXT NOT NULL, number TEXT NOT NULL,
+                                         PRIMARY KEY (period, number));
 """
 # Зеркало до 2026-10-22: имя выпуска в каждой строке decl (≈ 0,2 ГБ), номер источника в decl_archive, индекс по периоду.
 _LEGACY = (("decl", "archive"), ("decl_archive", "source_id"))
@@ -87,6 +89,7 @@ class Decl:
     applicant_inn: str | None
     applicant_name: str | None
     codes: str | None = None  # коды ТН ВЭД / ОКПД2 через «;» (до пяти); в старом формате их нет
+    revoked: bool = False
 
 
 def archive_names(passport_html: str) -> list[str]:
@@ -199,6 +202,20 @@ def _require(needed, fieldnames) -> None:
         raise FormatError(f"в CSV выпуска нет полей: {', '.join(missing)}")
 
 
+class CsvRecordError(FormatError):
+    """Запись выпуска не соответствует его шапке."""
+
+
+def _checked_rows(reader: csv.DictReader) -> Iterator[dict]:
+    try:
+        for raw in reader:
+            if None in raw or None in raw.values():
+                raise CsvRecordError(f"некорректное число полей CSV в строке {reader.line_num}")
+            yield raw
+    except csv.Error as exc:
+        raise CsvRecordError(f"некорректная запись CSV в строке {reader.line_num}") from exc
+
+
 def _records(fh: TextIO) -> Iterator[dict]:
     """Строки CSV полями текущего формата (FIELDS) из любого из трёх форматов выпусков: текущего (шапка по-русски,
     «;») и старого (OLD_FIELDS) — с шапкой через «|» или без шапки через запятую. Иное — FormatError."""
@@ -207,29 +224,32 @@ def _records(fh: TextIO) -> Iterator[dict]:
         return
     lines = itertools.chain([first], fh)
     if "Номер ДС" in first:
-        reader = csv.DictReader(lines, delimiter=";")
+        reader = csv.DictReader(lines, delimiter=";", strict=True)
         _require(FIELDS, reader.fieldnames)
-        yield from reader
+        yield from _checked_rows(reader)
         return
     if "reg_number" in first:
-        reader = csv.DictReader(lines, delimiter="|" if first.count("|") > first.count(",") else ",")
+        reader = csv.DictReader(lines, delimiter="|" if first.count("|") > first.count(",") else ",", strict=True)
         _require((*_FROM_OLD.values(), *_OLD_PRODUCT), reader.fieldnames)
     elif len(next(csv.reader([first]))) == len(OLD_FIELDS):
-        reader = csv.DictReader(lines, fieldnames=OLD_FIELDS)
+        reader = csv.DictReader(lines, fieldnames=OLD_FIELDS, strict=True)
     else:
         raise FormatError(f"шапки нет, а полей в строке не {len(OLD_FIELDS)}, как в structure-20190917.csv")
-    for raw in reader:
+    for raw in _checked_rows(reader):
         row = {new: raw.get(old) for new, old in _FROM_OLD.items()}
         product = " ".join(v for v in (_clean(raw.get(f)) for f in _OLD_PRODUCT) if v)
         yield row | {"Торговая марка": "", "Полное наименование": product}
 
 
-def parse_rows(fh: TextIO) -> Iterator[Decl]:
+def parse_rows(fh: TextIO, *, include_revoked: bool = False) -> Iterator[Decl]:
     """Декларации CSV выпуска без недействительных и без физлиц. Текст — торговая марка и начало полного наименования,
     12-значные числа в нём замаскированы; текст, где упомянут ИП, не берётся вместе с декларацией (в нём ФИО)."""
     csv.field_size_limit(max(csv.field_size_limit(), 1 << 24))  # бывает наименование в сотни тысяч знаков
     for raw in _records(fh):
         if "недействител" in _clean(raw.get("Статус")).lower():
+            number = mask_person_inns(_clean(raw.get("Номер ДС")))
+            if include_revoked and number and "<ИНН>" not in number:
+                yield Decl(number, None, "", None, None, None, None, revoked=True)
             continue
         maker = _side(raw.get("Тип изготовителя"), raw.get("Изготовитель"), raw.get("ИНН производителя"))
         applicant = _side(raw.get("Тип заявителя"), raw.get("Заявитель"), raw.get("ИНН Заявителя"))
@@ -294,13 +314,17 @@ def load_member(dcon: sqlite3.Connection, archive: str, member: Member, rows: It
             orgs[key] = dcon.execute("SELECT id FROM decl_org WHERE inn = ? AND name = ?", key).fetchone()[0]
         return orgs[key]
 
-    count, batch = 0, []
+    count, batch, revoked = 0, [], set()
     insert = ("INSERT INTO decl(period, number, reg_date, text, maker_id, applicant_id, codes) "
               "VALUES (?, ?, ?, ?, ?, ?, ?)")
     with tx(dcon):
         if have is not None:  # строки периода и его decl_file пишутся одной транзакцией: нет файла — нет и строк
             dcon.execute("DELETE FROM decl WHERE period = ?", (member.period,))
+            dcon.execute("DELETE FROM decl_revoked WHERE period = ?", (member.period,))
         for d in rows:
+            if d.revoked:
+                revoked.add(d.number)
+                continue
             batch.append((member.period, d.number, d.reg_date, d.text, org_id(d.maker_inn, d.maker_name),
                           org_id(d.applicant_inn, d.applicant_name), d.codes))
             if len(batch) >= _BATCH:
@@ -308,8 +332,9 @@ def load_member(dcon: sqlite3.Connection, archive: str, member: Member, rows: It
                 count, batch = count + len(batch), []
         dcon.executemany(insert, batch)
         count += len(batch)
-        if not count:  # месяц без единой декларации с юрлицом — сменился формат, прежние строки периода остаются
+        if not count and not revoked:  # месяц без единой декларации с юрлицом — сменился формат
             raise FormatError(f"{archive}/{member.name}: ни одной декларации с юрлицом")
+        dcon.executemany("INSERT INTO decl_revoked VALUES (?, ?)", [(member.period, n) for n in sorted(revoked)])
         dcon.execute("INSERT OR REPLACE INTO decl_file(period, archive, member, modified, rows) VALUES (?, ?, ?, ?, ?)",
                      (member.period, archive, member.name, member.modified, count))
     return count

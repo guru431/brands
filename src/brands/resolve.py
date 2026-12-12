@@ -73,7 +73,12 @@ def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[
         "(SELECT k.result FROM claim_check k WHERE k.claim_id = c.id AND k.checked_at >= s.retrieved_at "
         "ORDER BY k.id DESC LIMIT 1) AS check_result "
         "FROM claim c JOIN source s ON s.id = c.source_id LEFT JOIN source_observation o ON o.source_id = s.id "
-        "WHERE NOT (c.relation = 'owner' AND s.kind IN ('company_report', 'press') AND EXISTS ("
+        "WHERE NOT (c.relation IN ('owner', 'chain_end') AND s.kind IN ('company_report', 'press') AND EXISTS ("
+        "SELECT 1 FROM owner_page_version v JOIN owner_page_check p ON p.org_id = v.org_id AND p.url = v.url "
+        "WHERE 'org:' || v.org_id = c.subject AND v.url = s.url AND v.sha != s.content_sha256 "
+        "AND v.checked_at >= s.retrieved_at AND v.checked_at = p.checked_at AND p.outcome = 'no_claims' "
+        "AND p.detail = 'принято 0, записано 0, отвергнуто 0' AND p.truncated = 0)) "
+        "AND NOT (c.relation = 'owner' AND s.kind IN ('company_report', 'press') AND EXISTS ("
         "SELECT 1 FROM page_withdrawal w JOIN source ws ON ws.id = w.source_id "
         "LEFT JOIN source_observation wo ON wo.source_id = ws.id "
         "WHERE w.subject = c.subject AND w.object = c.object AND ws.url = s.url "
@@ -97,13 +102,15 @@ def current_claims(claims: list[dict]) -> list[dict]:
     expired = f"{clock.today().year - 2}-12-31"
     claims = [c for c in claims
               if not (c["publisher"] in SNAPSHOT_PUBLISHERS and (c.get("published_at") or "") < expired)]
+    today = clock.today().isoformat()
     latest = {}
     for c in claims:
+        if c.get("valid_from") and c["valid_from"] > today:
+            continue
         if key := snapshot(c):
             latest[key] = max(latest.get(key, ("", False, 0)), _source_version(c))
-    today = clock.today().isoformat()
-    return [c for c in claims if (not (key := snapshot(c)) or _source_version(c) == latest[key])
-            and not (c.get("valid_from") and c["valid_from"] > today)
+    return [c for c in claims if not (c.get("valid_from") and c["valid_from"] > today)
+            and (not (key := snapshot(c)) or _source_version(c) == latest[key])
             and not (c.get("valid_to") and c["valid_to"] < today)]
 
 
@@ -232,6 +239,20 @@ def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset
         groups[(c["subject"], c["relation"], c["object"])].append(c)
     edges = []
     for (subject, relation, obj), evidence in groups.items():
+        versions = defaultdict(list)
+        for item in evidence:
+            versions[(item["share_exact"], item["share_min"], item["share_max"])].append(item)
+        by_strength = defaultdict(list)
+        for agreeing in versions.values():
+            by_strength[LEVEL_RANK[_level(agreeing)]].append(agreeing)
+        strongest = by_strength[max(by_strength)]
+        if relation in OWNERSHIP and len(strongest) > 1:
+            best = max((item for agreeing in strongest for item in agreeing), key=_source_version)
+            edges.append(Edge(subject, relation, obj, None, None, None, best["valid_from"], "unconfirmed",
+                              tuple(sorted({item["source_id"] for agreeing in strongest for item in agreeing})),
+                              max(item["retrieved_at"] for agreeing in strongest for item in agreeing)))
+            continue
+        evidence = strongest[0]
         best = max(evidence, key=lambda e: (LEVEL_RANK[KIND_LEVEL[e["source_kind"]]], _source_version(e)))
         edges.append(Edge(subject, relation, obj, best["share_exact"], best["share_min"], best["share_max"],
                           best["valid_from"], _level(evidence), tuple(sorted({e["source_id"] for e in evidence})),
@@ -394,9 +415,9 @@ def _run(con: sqlite3.Connection, settings, accept_held: bool, reviewed_build: i
         latest = con.execute("SELECT id, status FROM build ORDER BY id DESC LIMIT 1").fetchone()
         if latest is None or tuple(latest) != (reviewed_build, "held"):
             raise ValueError(f"сборка {reviewed_build} больше не является последней остановленной сборкой")
-    with tx(con):  # до сборки: дубли из вариантов написания сливаются, тёзки делятся
-        merged = {f"brand:{b}" for b in store.merge_brand_variants(con, settings.brand_variants)}
-        split = store.split_namesakes(con, settings.brand_namesakes, settings.section_of)
+    con.execute("SAVEPOINT brand_changes")
+    merged = {f"brand:{b}" for b in store.merge_brand_variants(con, settings.brand_variants)}
+    split = store.split_namesakes(con, settings.brand_namesakes, settings.section_of)
     # слитый дубль не «потерял владельца», а у разделённых тёзок владелец не сменился — данные исправлены: такие бренды
     # не идут ни в журнал изменений, ни в расчёт предохранителя
     fixed = merged | {f"brand:{b}" for pair in split for b in pair}
@@ -409,8 +430,11 @@ def _run(con: sqlite3.Connection, settings, accept_held: bool, reviewed_build: i
         "SELECT substr(subject, 4) FROM claim WHERE relation = 'holder')")}
     inactive = frozenset(ref for ref, status in mark_status.items() if status == "expired")
     pages = owner_pages.load(settings.owner_pages_path)
+    labels = shelf_makers(con, settings.label_errors, retailer_inns)
+    for old, _ in store.namesake_pairs(con):
+        labels.setdefault(f"brand:{old}", frozenset())
     edges = build_edges(load_claims(con), retailer_refs=retailer_refs, confirm_tm=settings.trademark_web_confirm,
-                         inactive_marks=inactive, makers=shelf_makers(con, settings.label_errors, retailer_inns),
+                         inactive_marks=inactive, makers=labels,
                          consolidation=lambda candidates: consolidated(con, candidates, pages))
     controlled = consolidated(con, edges, pages)
     tops = top_owners(edges, controlled)
@@ -446,9 +470,13 @@ def _run(con: sqlite3.Connection, settings, accept_held: bool, reviewed_build: i
                 or saved.get("mark_status") != mark_status)
     status = "held" if held else "ok"
     stats = {"brands": len(tops), "with_owner": sum(1 for _, t in tops.values() if t), "edges": len(edges),
+             "edge_keys_sha256": hashlib.sha256("\n".join(sorted(new_edges)).encode("utf-8")).hexdigest(),
              "ratio_top": round(ratio_top, 4), "ratio_removed": round(ratio_removed, 4), "changes": len(changes),
              "brands_merged": len(merged), "brands_split": len(split), "control_conflicts": conflicts,
              "consolidated": sorted(controlled), "mark_status": mark_status}
+    if held:
+        con.execute("ROLLBACK TO brand_changes")
+    con.execute("RELEASE brand_changes")
     with tx(con):
         build_id = con.execute("INSERT INTO build(created_at, status, stats) VALUES (?, ?, ?)",
                                (clock.now_iso(), status, json.dumps(stats))).lastrowid

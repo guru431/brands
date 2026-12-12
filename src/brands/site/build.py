@@ -102,6 +102,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     shutil.rmtree(tmp, ignore_errors=True)
     shutil.copytree(HERE / "static", tmp / "static")
     shutil.copytree(export_dir / "dataset", tmp / "data")
+    d.memo["dataset_id"] = json.loads((tmp / "data" / export.MANIFEST).read_text(encoding="utf-8"))["dataset_id"]
     w = _Writer(d, site, tmp)
 
     w.page("home.html", pages.home_page(d, site.base_url))
@@ -117,9 +118,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
         page = pages.brand_page(d, brand, site.base_url)
         w.page("brand.html", page)
         items = []
-        for change in reversed(brand["history"]):
-            if not change["before"]:
-                continue
+        for change in reversed(pages.owner_history(brand)):
             names = ", ".join(d.name(ref) for ref in change["after"]) or "группа не установлена"
             items.append({"text": f"{brand['name']} — {names}", "url": page["path"], "pub_date": _rfc822(change["date"]),
                           "guid": f"brand:{brand['id']}:{change['build']}"})
@@ -148,7 +147,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
            canonical=site.base_url + "/404.html")
     w.page("report-thanks.html", {"path": "/report/thanks/", "title": "Спасибо за сообщение", "jsonld": [],
                                   "indexable": False, "lastmod": d.built})
-    w.file("/report/ids.txt", f"build={d.meta['data_build']}\n" + "".join(f"{i}\n" for i in d.edge_ids()))
+    w.file("/report/ids.txt", f"build={d.report_build}\n" + "".join(f"{i}\n" for i in d.edge_ids()))
     shutil.copy(HERE / "php" / "report.php", tmp / "report.php")
 
     w.text("robots.txt", "/robots.txt")
@@ -158,7 +157,7 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
 
     from brands.site.publish import write_manifest
 
-    write_manifest(tmp, site.public, d.meta["data_build"])
+    write_manifest(tmp, site, d.report_build)
     replace_dir(tmp, out)
     return {"pages": w.pages, "brands": len(d.brands), "indexable": len(w.sitemap), "public": int(site.public),
             "explore_kb": round(len(explore_json.encode("utf-8")) / 1024),

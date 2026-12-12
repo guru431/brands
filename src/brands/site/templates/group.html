@@ -36,15 +36,16 @@
         {{ share_note() }}
       </section>
       <section class="panel pad">
-        <div class="head"><div><h2>Все марки группы</h2><p>{{ total }} на полке; число у марки — сколько её товаров в каталоге.</p></div></div>
+        <div class="head"><div><h2>Все марки группы</h2><p>{{ fresh_total }} на полке. У каждой марки указано число её товаров в каталоге.</p></div></div>
         <div class="byniche">
           {% for n in niches %}
           <div>
             <h3>{{ link(n.niche) }}<span>{{ n.share }} полки ниши</span></h3>
-            <p class="chips">{% for b in n.brands %}<a class="chip" href="{{ b.url }}">{{ b.name }} <span class="n">{{ b["items"] }}</span></a>{% endfor %}</p>
+            <p class="chips">{% for b in n.brands %}<a class="chip" href="{{ b.url }}">{{ b.name }} <span class="n">{{ b["items"] }}{% if b.allocated %} ({{ b.allocated }} в доле группы){% endif %}</span></a>{% endfor %}</p>
           </div>
           {% endfor %}
         </div>
+        {% if off_shelf %}<h3>Марки без свежих наблюдений</h3><p class="chips">{{ links(off_shelf) }}</p>{% endif %}
         {{ share_note() }}
       </section>
       {% else %}

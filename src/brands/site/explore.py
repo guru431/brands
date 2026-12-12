@@ -21,7 +21,7 @@ def chain_level(brand: dict) -> str:
 
 def last_change(brand: dict) -> str | None:
     """Дата последней смены верхнего владельца; первое появление владельца в данных — не смена."""
-    return max((h["date"] for h in brand["history"] if h["before"]), default=None)
+    return max((h["date"] for h in pages.owner_history(brand)), default=None)
 
 
 def end_node_id(code_ref: str, org_ref: str) -> str:
@@ -41,7 +41,12 @@ def _org(d: Data, ref: str) -> dict:
 def explore_data(d: Data) -> dict:
     brands = [{"id": b["id"], "n": b["name"], "u": d.brand_url(b["id"]), "cat": b["categories"],
                "ret": b["retailers"], "pl": b["private_label_of"], "tops": b["tops"], "makers": b["manufacturers"],
-               "lvl": chain_level(b), "asof": b["as_of"], "stale": b["stale"], "chg": last_change(b)}
+               "lvl": chain_level(b), "asof": b["as_of"], "stale": b["stale"], "chg": last_change(b),
+               "shelf": [c for c, count in b["shelf"].items() if count > 0],
+               "basis": sorted({c["start"] for c in b["chains"]}),
+               "companies": sorted(set(b["manufacturers"]) |
+                                   {s["ref"] for c in b["chains"] for s in c["steps"]
+                                    if s["ref"].startswith("org:") and s["level"] != "unconfirmed"})}
               for b in sorted(d.brands.values(), key=lambda b: b["id"])]
     edges = sorted([e["subject"], e["relation"], _object(e), e["share"], e["level"]]
                    for e in d.edges if e["relation"] != "sold_in")
@@ -97,7 +102,8 @@ def brand_graph(d: Data, brand: dict) -> dict:
             "shelf": {c: {"name": d.categories[c]["name"], "url": d.category_url(c), "items": count,
                           "total": market.whole(d, c), "share": text.share(market.pct(count, market.whole(d, c)))}
                       for c, count in brand["shelf"].items() if c in d.categories and market.whole(d, c)},
-            "chain_meta": [{"start": c["start"], "open": _open(c)} for c in brand["chains"]],
+            "chain_meta": [{"start": c["start"], "open": _open(c), "top": c.get("top"),
+                            "stop_reason": c.get("stop_reason")} for c in brand["chains"]],
             "category": {"name": d.categories[category]["name"], "url": d.category_url(category)} if category else None}
 
 

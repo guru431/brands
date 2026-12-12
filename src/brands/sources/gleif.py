@@ -122,7 +122,11 @@ class Gleif:
             raise ValueError("нужен рег. номер или название")
         fetched = self.http.get(f"{API}/lei-records", params=params, robots=False)
         records = self._records(fetched, f"поиск записи «{reg_no or name}»")
-        if name and not reg_no:
+        if reg_no:
+            number = "".join(latin_lookalikes(reg_no).casefold().split())
+            records = [r for r in records if r.registered_as and (not country or r.country == country)
+                       and "".join(latin_lookalikes(r.registered_as).casefold().split()) == number]
+        elif name:
             key = name_key(name)
             records = [r for r in records if r.entity_status == "ACTIVE" and not is_person(r)
                        and r.lei_status in VALID_LEI and (not country or r.country == country)

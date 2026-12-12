@@ -108,7 +108,10 @@ def skeleton(s: str) -> str:
 def org_match(label: str, org_name: str) -> str | None:
     """Одно ли юрлицо называют этикетка и реестр: "exact" — равны ключи без ОПФ, "skeleton" — равны скелеты (не короче
     4), "prefix" — одно начинается с другого (ключ не короче 5 или скелет не короче 4), иначе None."""
-    lk, ok = ascii_key(_org_core(label)), ascii_key(_org_core(org_name))
+    label_core, name_core = _org_core(label), _org_core(org_name)
+    if re.findall(r"\d+", label_core) != re.findall(r"\d+", name_core):
+        return None
+    lk, ok = ascii_key(label_core), ascii_key(name_core)
     if lk and lk == ok:
         return "exact"
     ls, os_ = skeleton(label), skeleton(org_name)

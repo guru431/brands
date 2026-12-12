@@ -2,6 +2,7 @@
 цитат). Поисковиками конвейер не пользуется — адреса подобраны вручную (спецификация 2026-10-09, без поисковиков)."""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import re
 import sqlite3
@@ -39,6 +40,22 @@ OUTCOMES = {"claims": "записаны утверждения", "no_claims": "�
             "llm_error": "ошибка LLM", "text_from": "нет строки text_from"}
 _WITHDRAWAL = re.compile(r"перестал\w*\s+владеть|больше\s+не\s+(?:владеет|является\s+владельцем)"
                          r"|no longer owns|ceased to own", re.IGNORECASE)
+_CLAUSES = re.compile(r"[;\n]+|(?<=[.!?])\s+(?=[А-ЯЁA-Z])|,?\s+(?i:но|зато|but|however)\s+")
+_DATED_OWNERSHIP = re.compile(r"\b(?:с|до|после|from|since|until|effective)\s+(?:\w+\s+){0,2}$", re.I)
+
+
+def effective_date(claim: ExtractedClaim) -> str | None:
+    if not claim.date:
+        return None
+    try:
+        day = dt.date.fromisoformat(claim.date)
+    except ValueError:
+        return None
+    for form in (day.isoformat(), f"{day.day:02}.{day.month:02}.{day.year}", f"{day.day}.{day.month}.{day.year}"):
+        for match in re.finditer(r"(?<!\d)" + re.escape(form) + r"(?!\d)", claim.quote):
+            if _DATED_OWNERSHIP.search(claim.quote[:match.start()]):
+                return day.isoformat()
+    return None
 
 
 def _challenge(body: bytes) -> str:
@@ -107,7 +124,7 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
         return False
     percentage = r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:%|процент\w*|percent\b)"
     if claim.share is not None:
-        clauses = re.split(r"[;\n]+|(?<=[.!?])\s+(?=[А-ЯЁA-Z])", claim.quote)
+        clauses = _CLAUSES.split(claim.quote)
         if claim.object_type == "company" and claim.object_name != group:
             clauses = [part for part in clauses if names_every_word(part, claim.object_name)]
         shares = {float(n.replace(",", ".")) for part in clauses
@@ -127,6 +144,9 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
         return (claim.object_type == "company" and bool(_WITHDRAWAL.search(claim.quote))
                 and names_in_full(claim.quote, subject_names) and names_in_full(claim.quote, [claim.object_name]))
     if claim.relation == "owner" and claim.object_type == "company":
+        if any(_WITHDRAWAL.search(part) and names_every_word(part, claim.object_name)
+               for part in _CLAUSES.split(claim.quote)):
+            return False
         if group and claim.object_name == group:
             return True
         if claim.object_country != "RU" and not foreign_holder_is_org(claim.object_name):
@@ -144,7 +164,8 @@ def extract(llm, org: sqlite3.Row, page: OwnerPage, text: str, names: list[str])
     for _ in range(ATTEMPTS):
         extracted = [by_group(c, page) for c in
                      extract_ownership(llm, subject=org["name_en"] or org["name"], text=text)]
-        accepted = [c for c in extracted if accept(c, text, names, own_site=page.own_site, group=group)]
+        accepted = [replace(c, date=effective_date(c)) for c in extracted
+                    if accept(c, text, names, own_site=page.own_site, group=group)]
         if accepted or not extracted:
             break
     return accepted, len(extracted) - len(accepted)
@@ -180,12 +201,12 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
         return False
     if claim.relation == "owner_ended":
         con.execute("INSERT OR REPLACE INTO page_withdrawal(subject, object, source_id, valid_from) VALUES (?, ?, ?, ?)",
-                    (subject, store.ref("org", target), source_id, claim.date))
+                    (subject, store.ref("org", target), source_id, effective_date(claim)))
         return True
     stated[(subject, "owner", store.ref("org", target))] = claim.share
     return bool(store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", target),
                                 source_id=source_id, method="llm", quote=ref, share_exact=claim.share,
-                                valid_from=claim.date))
+                                valid_from=effective_date(claim)))
 
 
 def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, accepted: list[ExtractedClaim],
@@ -194,6 +215,11 @@ def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, 
     сохраняется: в source — адрес и sha256 текста. Возвращает число записанных. Та же версия страницы прежние
     опровержения не снимает, если чтение не повторило утверждение с той же долей (store.reread)."""
     content = text.encode("utf-8")
+    # При смене типа документа оставляем старый источник для уже принятых сборок.
+    digest = hashlib.sha256(content).hexdigest()
+    former = con.execute("SELECT kind FROM source WHERE url = ? AND content_sha256 = ?", (page.url, digest)).fetchone()
+    if former and former["kind"] != page.kind:
+        content = page.kind.encode("ascii") + b"\0" + content
     targets = {}
     if resolve_ru:
         for claim in accepted:
@@ -302,12 +328,26 @@ def run(con: sqlite3.Connection, http, llm, settings, pages: list[OwnerPage], *,
     gap_ids = {org["id"] for org in orgs}
     counts["not_gap"] = sum(len(org_pages) for org_id, org_pages in listed.items() if org_id not in gap_ids)
     cutoff = clock.days_ago_iso(RECHECK_DAYS)
-    due = [org for org in orgs if org["id"] in listed
-           and (org["gaps_checked_at"] is None or org["gaps_checked_at"] < cutoff)]
-    for org in due[:settings.gaps_max_orgs]:
+    checked = {(row["org_id"], row["url"]): row for row in con.execute("SELECT * FROM owner_page_check")}
+    due = []
+    for org in orgs:
+        pending = []
+        for page in listed.get(org["id"], ()):
+            previous = checked.get((org["id"], page.url))
+            signature = hashlib.sha256(repr(page).encode("utf-8")).hexdigest()
+            key = f"gaps-config:{org['id']}:{page.url}"
+            if (not previous or previous["checked_at"] < cutoff or org["gaps_checked_at"] is None
+                    or previous["outcome"] in ("error", "llm_error") or store.meta_get(con, key) != signature):
+                pending.append(page)
+        if pending:
+            due.append((org, pending))
+    for org, pending in due[:settings.gaps_max_orgs]:
         names = [n for n in (org["name"], org["name_en"]) if n]
         try:
-            read = [_read_safely(con, org, page, http, llm, names, counts, resolve_ru) for page in listed[org["id"]]]
+            read = []
+            for page in pending:
+                read.append(_read_safely(con, org, page, http, llm, names, counts, resolve_ru))
+                store.meta_set(con, f"gaps-config:{org['id']}:{page.url}", hashlib.sha256(repr(page).encode("utf-8")).hexdigest())
         except EgrulLimit:
             counts["stopped"] = 1  # юрлицо не отмечается проверенным — следующий запуск начнёт с него
             break

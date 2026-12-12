@@ -16,9 +16,9 @@ SAMPLE_SHIFT = 0.2
 @dataclass(frozen=True)
 class Market:
     niches: tuple[str, ...]                          # категории с товарами, в порядке выгрузки
-    items: dict[str, float]                          # ниша → товаров
+    items: dict[str, int]                            # ниша → товаров
     cells: dict[str, dict[str, dict[str, float]]]    # владелец → ниша → бренд → товаров
-    total: float
+    total: int
 
 
 def market(d: Data) -> Market:
@@ -29,16 +29,14 @@ def market(d: Data) -> Market:
 
 def _market(d: Data) -> Market:
     cells: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+    items: dict[str, int] = defaultdict(int)
     for brand in d.brands.values():
         tops = [t for t in brand["tops"] if t in d.orgs] or [UNKNOWN]
         for niche, n in brand["shelf"].items():
             if niche in d.categories and n > 0:
+                items[niche] += n
                 for top in tops:  # несколько верхних владельцев делят товары бренда поровну
                     cells[top][niche][brand["id"]] = n / len(tops)
-    items: dict[str, float] = defaultdict(float)
-    for by_niche in cells.values():
-        for niche, by_brand in by_niche.items():
-            items[niche] += sum(by_brand.values())
     return Market(tuple(c for c in d.categories if items.get(c)), dict(items),
                   {owner: {niche: dict(b) for niche, b in by.items()} for owner, by in cells.items()},
                   sum(items.values()))
@@ -69,7 +67,7 @@ def niches_of(d: Data, category_id: str) -> list[str]:
     return [n for n in market(d).niches if n in ids]
 
 
-def whole(d: Data, category_id: str) -> float:
+def whole(d: Data, category_id: str) -> int:
     m = market(d)
     return sum(m.items[n] for n in niches_of(d, category_id))
 

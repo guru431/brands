@@ -247,9 +247,19 @@ def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
     con.execute("DELETE FROM claim_check WHERE claim_id IN (SELECT id FROM claim WHERE subject = ?)",
                 (ref("brand", old),))
     con.execute("DELETE FROM claim WHERE subject = ?", (ref("brand", old),))
-    # сверка пар с реестром деклараций: у new уже есть та же пара — её строка свежее не хуже
+    # Прямое подтверждение сохраняется, даже если его вариант проверяли раньше косвенного.
+    con.execute("DELETE FROM maker_check AS n WHERE n.brand_id = ? AND EXISTS ("
+                "SELECT 1 FROM maker_check o WHERE o.brand_id = ? AND o.name_norm = n.name_norm "
+                "AND o.outcome IN ('confirmed', 'replaced', 'new') "
+                "AND n.outcome NOT IN ('confirmed', 'replaced', 'new'))", (new, old))
     con.execute("UPDATE OR IGNORE maker_check SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("DELETE FROM maker_check WHERE brand_id = ?", (old,))
+    con.execute("INSERT OR IGNORE INTO declaration_role SELECT ?, name_norm, number, source_id, role "
+                "FROM declaration_role WHERE brand_id = ?", (new, old))
+    con.execute("DELETE FROM declaration_role WHERE brand_id = ?", (old,))
+    con.execute("UPDATE OR IGNORE declaration_transfer SET brand_id = ? WHERE brand_id = ?", (new, old))
+    con.execute("UPDATE declaration_transfer SET origin = ? WHERE origin = ?", (new, old))
+    con.execute("UPDATE OR IGNORE declaration_match SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("UPDATE brand_alias SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("DELETE FROM brand WHERE id = ?", (old,))
 
@@ -323,8 +333,24 @@ def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[s
                             "foreign_name, decl_no, source_id, org_id, rejected, rejected_at, checked_at FROM maker_check "
                             "WHERE brand_id = ? AND name_norm = ?",
                             [(new, old, norm) for norm in {r["manufacturer_norm"] for r in moved} if norm])
+            con.execute("INSERT OR IGNORE INTO declaration_role SELECT ?, r.name_norm, r.number, r.source_id, r.role "
+                        "FROM declaration_role r JOIN maker_check k ON k.brand_id = ? AND k.name_norm = r.name_norm "
+                        "AND k.decl_no = r.number AND k.source_id = r.source_id WHERE r.brand_id = ?", (new, new, old))
+            con.execute("INSERT OR IGNORE INTO declaration_match SELECT ?, d.name_norm, d.kind "
+                        "FROM declaration_match d JOIN maker_check k ON k.brand_id = ? AND k.name_norm = d.name_norm "
+                        "WHERE d.brand_id = ?", (new, new, old))
+            con.execute("INSERT OR IGNORE INTO claim(subject, relation, object, share_exact, share_min, share_max, "
+                        "valid_from, valid_to, source_id, method, quote, confidence, observed_at) "
+                        "SELECT ?, c.relation, c.object, c.share_exact, c.share_min, c.share_max, c.valid_from, c.valid_to, "
+                        "c.source_id, c.method, c.quote, c.confidence, c.observed_at FROM claim c "
+                        "JOIN maker_check k ON k.brand_id = ? AND 'org:' || k.org_id = c.object "
+                        "AND k.source_id = c.source_id WHERE c.subject = ? AND c.relation = 'manufacturer'",
+                        (ref("brand", new), new, ref("brand", old)))
             con.execute("DELETE FROM maker_check WHERE brand_id = ? AND NOT EXISTS (SELECT 1 FROM shelf_item s "
                         "WHERE s.brand_id = maker_check.brand_id AND s.manufacturer_norm = maker_check.name_norm)", (old,))
+            con.execute("DELETE FROM declaration_role WHERE brand_id = ? AND NOT EXISTS (SELECT 1 FROM maker_check k "
+                        "WHERE k.brand_id = declaration_role.brand_id AND k.name_norm = declaration_role.name_norm)",
+                        (old,))
             # утверждения прежнего бренда с карточек товаров тёзки — и только что перенесённых, и тех, что полка уже
             # отдала тёзке, прочитав карточку после записи в конфиг; любой версии страницы (источник того же адреса)
             cards = ("SELECT source_id FROM shelf_item WHERE brand_id = :new "

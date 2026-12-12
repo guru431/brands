@@ -106,8 +106,9 @@ def _declarations(con, claim, ctx):
     marks = ", ".join("?" * len(makers.REGISTRY))
     row = con.execute(f"SELECT k.decl_no FROM maker_check k JOIN shelf_item s ON s.brand_id = k.brand_id "
                       f"AND s.manufacturer_norm = k.name_norm WHERE k.brand_id = ? AND 'org:' || k.org_id = ? "
-                      f"AND k.outcome IN ({marks}) LIMIT 1",
-                      (claim["subject"].removeprefix("brand:"), claim["object"], *makers.REGISTRY)).fetchone()
+                      f"AND k.source_id = ? AND k.outcome IN ({marks}) LIMIT 1",
+                      (claim["subject"].removeprefix("brand:"), claim["object"], claim["source_id"],
+                       *makers.REGISTRY)).fetchone()
     if row:
         return CONFIRMED, f"сверка с реестром деклараций подтверждает пару ({row[0]})"
     return REFUTED, "сверка с реестром деклараций пару больше не подтверждает"
@@ -161,7 +162,7 @@ def _record_page(con, org, page: owner_pages.OwnerPage, text: str, accepted, ctx
     return f"по новой версии страницы записано утверждений: {written}"
 
 
-def _page_shares(claim: dict, keys: set[str], accepted) -> list[float | None]:
+def _page_shares(claim: dict, keys: set[str], accepted, country: str | None = None) -> list[float | None]:
     """Доли записей страницы, которые дали бы то же отношение при сборе (gaps._write); у биржи доли нет."""
     shares = []
     for x in accepted:
@@ -169,7 +170,9 @@ def _page_shares(claim: dict, keys: set[str], accepted) -> list[float | None]:
             shares.append(None)
         if claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}":
             shares.append(x.share)
-        if claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys:
+        if (claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys
+                and (not x.object_country or not country or x.object_country == country)
+                and (not x.date or x.date <= clock.today().isoformat())):
             shares.append(x.share)
     return shares
 
@@ -188,18 +191,18 @@ def _press(con, claim, ctx):
     named = mentions_any(text, names)
     if not page.own_site and not named:
         return UNAVAILABLE, "на странице нет названия юрлица"
-    target = con.execute("SELECT name, name_en FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
+    target = con.execute("SELECT name, name_en, country FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
     if claim["relation"] == "owner" and target is None:  # сравнить не с чем — это не опровержение
         return UNAVAILABLE, "юрлица-владельца нет в базе"
     # при сборе российский владелец ищется по названию без ОПФ (manufacturers.exact_org) — так и сравниваем
-    keys = {match_key(org_query(n)) for n in (target or ()) if n}
+    keys = {match_key(org_query(n)) for n in (target["name"], target["name_en"]) if n} if target else set()
     mismatch = None  # последнее чтение, где отношение есть, а доля другая: (доля, принятые записи)
     for _ in range(gaps.ATTEMPTS):  # долю LLM то называет, то пропускает — расхождение перечитывается
         try:  # те же вопросы LLM и правила приёма, что при сборе: владелец из записи файла, повтор при пересказе
             accepted, rejected = gaps.extract(ctx.llm, org, page, text, names)
         except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей со страницы
             return UNAVAILABLE, f"LLM: {type(exc).__name__}"
-        shares = _page_shares(claim, keys, accepted)
+        shares = _page_shares(claim, keys, accepted, target["country"] if target else None)
         if any(store.same_share(s, claim["share_exact"]) for s in shares):
             return CONFIRMED, "страница по-прежнему это подтверждает"
         if shares:
@@ -208,6 +211,8 @@ def _press(con, claim, ctx):
             if rejected and not accepted:
                 return UNAVAILABLE, "извлечённые сведения требуют повторной проверки цитаты"
             break  # отношения на странице нет — перечитывать нечего
+    if len(text) > gaps.MAX_TEXT:
+        return UNAVAILABLE, "страница прочитана частично"
     if mismatch:  # отношение страница подтверждает, долю — нет: это её слово, а не заглушка без названия
         return REFUTED, (_share_detail("на странице", mismatch[0], claim["share_exact"]) + "; "
                          + _record_page(con, org, page, text, mismatch[1], ctx))
@@ -224,8 +229,9 @@ def _girbo_shares(claim: dict, target, holders) -> list[float | None]:
         return [share for code, _, share in girbo.chain_ends(holders) if code == claim["object"][4:]]
     keys = {match_key(org_query(n)) for n in (target["name"], target["name_en"]) if n}
     return [girbo.quoted_share(h) for h in holders if h.role == "direct" and h.object_type == "company"
-            and ((target["inn"] and girbo.quoted_inn(h) == target["inn"])
-                 or match_key(org_query(h.object_name)) in keys)]
+            and (not h.object_country or not target["country"] or h.object_country == target["country"])
+            and (girbo.quoted_inn(h) == target["inn"] if girbo.quoted_inn(h) and target["inn"]
+                 else match_key(org_query(h.object_name)) in keys)]
 
 
 def _record_girbo(con, org, source: sqlite3.Row, pdf: bytes, accepted, ctx) -> str:
@@ -234,10 +240,11 @@ def _record_girbo(con, org, source: sqlite3.Row, pdf: bytes, accepted, ctx) -> s
     if _known(con, source["url"], pdf):
         return "документ прежний — новое утверждение не записано"
     try:
+        ru_targets = girbo.resolve_targets(con, accepted, _resolve_ru(con, ctx))
         with tx(con):  # копии нет: в source — адрес PDF и sha256 его байтов
             source_id = store.add_source(con, url=source["url"], kind="company_report", publisher=GIRBO, content=pdf,
                                          published_at=source["published_at"])
-            written = girbo.write(con, org["id"], accepted, source_id, _resolve_ru(con, ctx),
+            written = girbo.write(con, org["id"], accepted, source_id, ru_targets.get,
                                   dict.fromkeys(girbo.COUNTS, 0))
     except EgrulLimit:
         raise
@@ -250,7 +257,7 @@ def _girbo(con, claim, ctx):
     """Пояснения ГИР БО по жалобе (спецификация 2Б, 6.2): тот же документ заново — текст, распознавание, извлечение,
     приём. Документ не получен или LLM не ответила — звено остаётся."""
     org = con.execute("SELECT * FROM org WHERE id = ?", (claim["subject"][4:],)).fetchone()
-    target = (con.execute("SELECT name, name_en, inn FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
+    target = (con.execute("SELECT name, name_en, inn, country FROM org WHERE 'org:' || id = ?", (claim["object"],)).fetchone()
               if claim["relation"] == "owner" else None)
     if org is None or (claim["relation"] == "owner" and target is None):
         return UNAVAILABLE, "юрлица нет в базе"
@@ -268,6 +275,8 @@ def _girbo(con, claim, ctx):
         if found is None:  # при сборе слова о владельцах в этом документе были: не прочитался текст, а не изменился
             return UNAVAILABLE, "в тексте пояснений ГИР БО нет слов о владельцах — документ не прочитан"
         accepted = [h for h in found if girbo.accept(h, text, as_of=source["published_at"])]
+        if found and not any(girbo.verify_quote(h.quote, text) for h in found):
+            return UNAVAILABLE, "не удалось сверить цитаты пояснений с документом"
         shares = _girbo_shares(claim, target, accepted)
         if any(store.same_share(s, claim["share_exact"]) for s in shares):
             return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"
@@ -275,6 +284,8 @@ def _girbo(con, claim, ctx):
             mismatch = shares[0], accepted
         elif mismatch is None:
             break  # отношения в пояснениях нет — перечитывать нечего
+    if len(girbo.parts(girbo.fragments(text))) > girbo.MAX_PARTS:
+        return UNAVAILABLE, "пояснения прочитаны частично"
     if mismatch:  # отношение есть, доля другая
         return REFUTED, (_share_detail("в пояснениях ГИР БО", mismatch[0], claim["share_exact"]) + "; "
                          + _record_girbo(con, org, source, pdf, mismatch[1], ctx))
@@ -328,8 +339,10 @@ def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
                         [(c["id"], now, result, detail) for c, result, detail in results])
         con.execute("UPDATE recheck SET done_at = ?, result = ? WHERE edge_key = ?", (now, edge, key))
         if edge == REFUTED:
-            con.execute("INSERT INTO recheck_notice(edge_key, corrected) VALUES (?, ?)",
-                        (key, bool(_edge_claims(con, key))))
+            corrected = bool(_edge_claims(con, key))
+            con.execute("INSERT INTO recheck_notice(edge_key, corrected) VALUES (?, ?)", (key, corrected))
+            con.execute("INSERT INTO recheck_publication(edge_key, corrected, received_at) VALUES (?, ?, ?)",
+                        (key, corrected, now))
     return edge
 
 
@@ -345,14 +358,51 @@ def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
             break
         counts["edges"] += 1
         counts[result] += 1
-    pending = con.execute("SELECT id, edge_key, corrected FROM recheck_notice ORDER BY id LIMIT 20").fetchall()
-    removed = [r["edge_key"] for r in pending if not r["corrected"]]
-    corrected = [r["edge_key"] for r in pending if r["corrected"]]
-    parts = [f"{title} — {len(keys)} ({when}):\n" + "\n".join("• " + reports.describe(con, k) for k in keys)
-             for title, keys, when in (("источник больше не подтверждает", removed, "снимутся этой ночью"),
-                                       ("доля исправлена по новой версии источника", corrected,
-                                        "выйдут с новой долей этой ночью")) if keys]
-    if parts and notify.send(f"brands: результаты перепроверки по сообщениям — {len(pending)}, " + ";\n".join(parts)):
-        with tx(con):
-            con.executemany("DELETE FROM recheck_notice WHERE id = ?", [(r["id"],) for r in pending])
+    _send_notices(con)
     return counts
+
+
+def _send_notices(con: sqlite3.Connection) -> None:
+    matrix = notify.matrix_enabled()
+    channels = ("matrix", "telegram") if matrix else ("telegram",)
+    for channel in channels:
+        pending = con.execute("SELECT id, edge_key, corrected FROM recheck_notice n WHERE NOT EXISTS "
+                              "(SELECT 1 FROM recheck_notice_sent d WHERE d.notice_id = n.id AND d.channel = ?) "
+                              "ORDER BY id LIMIT 20", (channel,)).fetchall()
+        for corrected, title in ((False, "источник больше не подтверждает"),
+                                 (True, "доля исправлена по новой версии источника")):
+            batch = [r for r in pending if bool(r["corrected"]) == corrected]
+            head = f"brands: результаты перепроверки — {title} — {len(batch)}"
+            lines = ["• " + reports.describe(con, r["edge_key"]) for r in batch]
+            for text, n in reports.messages(head, lines):
+                if not n:
+                    continue
+                ids = [row["id"] for row in batch[:n]]
+                if channel == "matrix":
+                    sent = notify.send_matrix(text, delivery_id="recheck-" + "-".join(map(str, ids)))
+                else:
+                    sent = notify.send_telegram(text) if matrix else notify.send(text)
+                if not sent:
+                    break
+                with tx(con):
+                    con.executemany("INSERT OR IGNORE INTO recheck_notice_sent VALUES (?, ?)",
+                                    [(notice_id, channel) for notice_id in ids])
+                batch = batch[n:]
+    with tx(con):
+        con.execute("DELETE FROM recheck_notice WHERE id IN (SELECT notice_id FROM recheck_notice_sent "
+                    "WHERE channel = 'telegram') AND (? = 0 OR id IN "
+                    "(SELECT notice_id FROM recheck_notice_sent WHERE channel = 'matrix'))", (matrix,))
+
+
+def record_publication(con: sqlite3.Connection, build: int, previous: int | None) -> int:
+    if previous is None or build == previous:
+        return 0
+    before, after = ({e.key: (e.level, e.share_exact) for e in resolve.load_build_edges(con, i)}
+                     for i in (previous, build))
+    changed = []
+    for notice_id, key, corrected in con.execute("SELECT id, edge_key, corrected FROM recheck_publication "
+                                                 "WHERE published_build IS NULL"):
+        if key in before and (key not in after or corrected and before[key] != after[key]):
+            changed.append((build, clock.now_iso(), notice_id))
+    con.executemany("UPDATE recheck_publication SET published_build = ?, published_at = ? WHERE id = ?", changed)
+    return len(changed)

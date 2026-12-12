@@ -200,7 +200,12 @@ class Http:
         if max_age_days is not None:
             cached = self._cache_read(full, max_age_days)
             if cached:
-                return replace(cached, content=keep(cached.content)) if keep else cached
+                if keep:
+                    clean = keep(cached.content)
+                    if clean != cached.content:
+                        cached = replace(cached, content=clean)
+                        self._cache_write(cached)
+                return cached
         resp = self._follow(full, headers) if robots else self._request("GET", full, headers=headers)
         fetched = Fetched(full, resp.status_code, keep(resp.content) if keep else resp.content,
                           resp.headers.get("content-type", ""), clock.now_iso(), False)

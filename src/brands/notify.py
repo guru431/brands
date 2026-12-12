@@ -60,7 +60,10 @@ def send_matrix(text: str, *, delivery_id: str | None = None) -> bool:
         data=json.dumps({"msgtype": "m.text", "body": text}).encode("utf-8"), method="PUT",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     try:
-        urllib.request.urlopen(request, timeout=20).read()
+        with urllib.request.urlopen(request, timeout=20) as response:
+            result = json.load(response)
+        if not isinstance(result, dict) or not isinstance(result.get("event_id"), str) or not result["event_id"].strip():
+            raise ValueError("Matrix не подтвердил доставку")
     except (OSError, http.client.HTTPException, ValueError) as exc:
         code = getattr(exc, "code", None)
         print(f"[notify] дубль в Matrix не отправлен ({type(exc).__name__}{f' {code}' if code else ''})",

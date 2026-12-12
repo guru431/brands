@@ -178,7 +178,7 @@ def chain_view(d: Data, chain: dict, brand_ref: str) -> dict:
                       "declarations": declaration_edges.get((subject, relation, s["ref"]), [])})
         if s["kind"] != "end":
             subject = s["ref"]
-    if not steps or steps[-1]["kind"] != "end":
+    if not steps or steps[-1]["kind"] != "end" or chain.get("stop_reason"):
         end = dict(JOINT_END if chain["joint"] else NOT_RESEARCHED)
         if chain.get("stop_reason") == "cycle":
             end["name"] = "Цикл владения — верхняя группа не установлена"
@@ -256,12 +256,15 @@ def _competitors(d: Data, brand: dict, limit: int = 5) -> list[dict]:
     return out
 
 
-def _niche_rivals(d: Data, niche: str, limit: int = 6) -> dict:
+def _niche_rivals(d: Data, niche: str, tops: list[str], limit: int = 6) -> dict:
     """Владельцы ниши для блока на карточке бренда: до трёх брендов названиями и доля."""
+    ranked = market.rows(d, niche)
+    own = [r for r in ranked if r["ref"] in tops][:limit]
+    others = [r for r in ranked if r["ref"] not in tops][:limit - len(own)]
     return {"niche": d.categories[niche]["name"], "url": d.category_url(niche),
             "rows": [{"name": d.name(r["ref"]), "url": d.group_url(r["ref"]),
                       "brands": ", ".join(d.brands[b]["name"] for b, _ in r["brands"][:3]),
-                      "share": text.share(r["share"])} for r in market.rows(d, niche)[:limit]]}
+                      "share": text.share(r["share"])} for r in sorted(own + others, key=lambda row: row["pos"])]}
 
 
 START_LABELS = {"trademark": "по товарному знаку", "manufacturer": "по производителю с этикетки"}
@@ -276,7 +279,12 @@ def _basis(chains: list[dict], views: list[dict]) -> dict | None:
     return {"start": list(dict.fromkeys(START_LABELS.get(c["start"], "по цепочке владения") for c in chains)),
             "levels": [label for level, label in text.LEVELS.items() if level in levels and level != "unconfirmed"],
             "by_maker": any(c["start"] == "manufacturer" for c in chains),
-            "bound": list(dict.fromkeys(v["steps"][-1]["name"] for v in views))}
+            "bound": list(dict.fromkeys(step["name"] for v in views for step in v["steps"]
+                                        if step["kind"] == "end"))}
+
+
+def owner_history(brand: dict) -> list[dict]:
+    return [h for i, h in enumerate(brand["history"]) if i or h["before"]]
 
 
 SHELF_CAVEAT = "по каталогу «Магнита», не продажи"
@@ -338,7 +346,7 @@ def _other_groups(d: Data, brand: dict, tops: list[str], niche: str) -> dict | N
                       "compare": f"/compare/#a={quote(brand['id'])}&b={quote(b['id'])}"} for b in rows[:OTHER_GROUPS]],
             "more": len(rows) - OTHER_GROUPS if len(rows) > OTHER_GROUPS else 0,
             "unknown": {"count": text.plural(unknown, ("марки", "марок", "марок")),
-                        "url": f"/explore/#cat={niche}&lvl=none"} if unknown else None}
+                        "url": f"/explore/#cat={niche}&shelf=unknown"} if unknown else None}
 
 
 def _brand_split(d: Data, brand: dict, tops: list[str], items: float) -> dict | None:
@@ -411,19 +419,21 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
         "chains": chains,
         "print_sources": [source_view(d, sid) for sid in dict.fromkeys(
             sid for c in brand["chains"] for s in c["steps"] for sid in s["sources"]) if sid in d.sources],
+        "print_edition": {"shelf_date": text.ru_date(d.meta.get("shelf_date")),
+                          "dataset": d.memo.get("dataset_id", "")},
         "unconfirmed": unconfirmed_view(d, brand),
         "makers": [org_link(d, m) for m in brand["manufacturers"]],
         "namesakes": [{"name": d.brands[i]["name"], "url": d.brand_url(i)} for i in d.namesakes.get(brand["id"], [])],
         "owner": owner,
         "shelf": shelf, "split": split,
-        "rivals": _niche_rivals(d, on_shelf[0][0]) if on_shelf else None,
+        "rivals": _niche_rivals(d, on_shelf[0][0], tops) if on_shelf else None,
         "other_groups": _other_groups(d, brand, tops, on_shelf[0][0]) if on_shelf else None,
         "scheme": first_scheme.get("svg", ""), "scheme_tree": first_scheme.get("tree"), "schemes": schemes,
         "same_owner": _same_owner(d, brand),
         "competitors": _competitors(d, brand),
         # только смены: первое появление владельца в данных (before пуст) — не смена и не дата сделки
         "history": [{"date": text.ru_date(h["date"]), "before": [org_link(d, r) for r in h["before"]],
-                     "after": [org_link(d, r) for r in h["after"]]} for h in brand["history"] if h["before"]],
+                     "after": [org_link(d, r) for r in h["after"]]} for h in owner_history(brand)],
         # lastmod — самая свежая проверка звеньев (as_of — самая старая, она для «по данным на»)
         "jsonld": jsonld, "indexable": brand["indexable"],
         "lastmod": max((s["checked_at"][:10] for c in brand["chains"] for s in c["steps"]), default=d.built),
@@ -499,6 +509,8 @@ def group_page(d: Data, ref: str, base: str) -> dict:
     categories = sorted((c for c in group["by_category"] if c in d.categories),
                         key=lambda c: (d.categories[c]["name"], c))
     card, niches = owner_card(d, ref), market.owner_niches(d, ref)
+    fresh = {b for n in niches for b, _ in n["brands"]}
+    off_shelf = _by_name(d, set(group["brands"]) - fresh)
     lead = niches[0]["share"] if niches else 0.0
     seen, rivals = {ref}, []  # соседи: первые владельцы трёх главных ниш группы
     for n in niches[:3]:
@@ -526,12 +538,15 @@ def group_page(d: Data, ref: str, base: str) -> dict:
                    "label": f"{card['niches_label'].split(' ', 1)[1]} из {len(market.market(d).niches)}"},
                   _stat(market.owner_items(d, ref), ITEMS_IN_CATALOG)],
         "niches": [{"niche": {"name": d.categories[n["niche"]]["name"], "url": d.category_url(n["niche"])},
-                    "brands": [{**brand_link(d, b), "items": text.number(k)} for b, k in n["brands"]],
+                    "brands": [{**brand_link(d, b), "items": text.number(d.brands[b]["shelf"][n["niche"]]),
+                                "allocated": text.number(k) if k != d.brands[b]["shelf"][n["niche"]] else ""}
+                               for b, k in n["brands"]],
                     "share": text.share(n["share"]), "bar": round(market.pct(n["share"], lead), 1),
                     "pos": f"№ {n['pos']} из {n['of']}"} for n in niches],
         "rivals": [owner_card(d, r) for r in sorted(rivals, key=lambda r: market.rank(d, r))[:6]],
         "scheme": tree.svg(scheme) if scheme else "", "scheme_tree": scheme,
         "company": org_link(d, ref), "total": text.plural(len(group["brands"]), ("бренд", "бренда", "брендов")),
+        "fresh_total": text.plural(len(fresh), BRANDS), "off_shelf": [brand_link(d, b) for b in off_shelf],
         "by_category": [{"category": {"name": d.categories[c]["name"], "url": d.category_url(c)},
                          "brands": [brand_link(d, b) for b in _by_name(d, group["by_category"][c])]}
                         for c in categories],
@@ -590,12 +605,14 @@ def _single_view(d: Data, category_id: str) -> dict | None:
 
 
 def _rank_sensitivity(d: Data, table: list[dict], lost: dict, category_id: str) -> dict | None:
-    if not table:
+    if len(table) < 2 or not lost["items"]:
         return None
     leader = table[0]
-    runner_up = table[1] if len(table) > 1 else {"items": 0}
+    runner_up = table[1]
     gap = leader["items"] - runner_up["items"]
-    if abs(gap - lost["items"]) < 1e-8:
+    if abs(gap) < 1e-8:
+        result = "Сейчас группы делят первое место. Дополнительные товары могут изменить их порядок."
+    elif abs(gap - lost["items"]) < 1e-8:
         result = "При таком распределении первое место может стать общим."
     elif lost["items"] > gap:
         result = "При таком распределении другая группа может выйти на первое место."
@@ -653,7 +670,7 @@ def category_page(d: Data, category_id: str, base: str) -> dict:
                       "share": text.share(r["share"]), "bar": round(market.pct(r["share"], lead), 1),
                       "items": text.amount(r["items"], ITEMS), "split": _row_split(d, r)} for r in table],
             # бренд без владельца — бренд без цепочки: в режиме изучения это уровень «нет»
-            "unknown": {**_row_brands(d, category_id, lost["brands"], "lvl=none"), "share": text.share(lost["share"]),
+            "unknown": {**_row_brands(d, category_id, lost["brands"], "shelf=unknown"), "share": text.share(lost["share"]),
                         "bar": round(market.pct(lost["share"], lead), 1)} if lost["items"] else None,
             # знаменатель долей: все товары категории, включая марки без владельца
             "total": text.plural(round(market.whole(d, category_id)), ITEMS),
@@ -716,6 +733,7 @@ def data_view(manifest: dict) -> dict:
     span = manifest["chains_checked"]
     first, last = text.ru_date(span["from"]), text.ru_date(span["to"])
     return {"schema": manifest["schema"], "build": manifest["build_id"], "date": text.ru_date(manifest["data_date"]),
+            "id": manifest.get("dataset_id"),
             "shelf": text.ru_date(manifest["shelf_date"]),
             "chains": "" if not first else first if first == last else f"с {first} по {last}",
             "files": [{"name": f["name"], "size": _size(f["bytes"]), "sha256": f["sha256"],

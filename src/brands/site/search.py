@@ -14,7 +14,12 @@ def search_index(d: Data) -> list[dict]:
     u — адрес, s — подпись (категории бренда, страна юрлица, число брендов группы)."""
     docs = []
     for b in sorted(d.brands.values(), key=lambda b: b["id"]):
-        docs.append({"id": f"b:{b['id']}", "t": "b", "n": b["name"], "a": _variants(b["name"], *b["aliases"]),
+        original = b.get("original_name", b["name"])
+        labels = (n.strip("™®© ").strip() for n in (original, *b["aliases"]))
+        short = sorted({n for n in labels if len(n) == 1})
+        docs.append({"id": f"b:{b['id']}", "t": "b", "n": b["name"],
+                     "a": _variants(b["name"], original, *short, *b["aliases"]),
+                     "short": short,
                      "i": "", "u": d.brand_url(b["id"]),
                      "s": ", ".join(d.categories[c]["name"] for c in b["categories"] if c in d.categories)})
     for ref in sorted(d.orgs):

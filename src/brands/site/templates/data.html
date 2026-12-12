@@ -12,6 +12,8 @@
      полку последний раз видели {{ dataset.shelf }}{% endif %}{% if dataset.chains %}; цепочки владельцев проверены
      {{ dataset.chains }}{% endif %}. Машиночитаемый паспорт — <a href="/data/manifest.json">manifest.json</a>:
      даты, лицензия, колонки каждого файла с описаниями и допустимыми значениями, SHA-256 файлов.</p>
+  {% if dataset.id %}<p>Идентификатор набора — <code>{{ dataset.id }}</code>. Он меняется при изменении файлов.
+     Номер сборки и дата отражают изменения связей и свежесть наблюдений полки.</p>{% endif %}
   <div class="dataset-files">
   <table>
     <thead><tr><th>Файл</th><th>Строк</th><th>Размер</th><th>SHA-256</th></tr></thead>

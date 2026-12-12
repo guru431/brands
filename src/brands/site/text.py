@@ -1,6 +1,7 @@
 """Подписи и форматирование для страниц: уровни, коды конца цепочки, доли, даты, страны, транслитерация."""
 from __future__ import annotations
 
+from datetime import date
 from urllib.parse import urlsplit
 
 from brands import countries
@@ -74,8 +75,11 @@ def heat_legend() -> list[tuple[str, str]]:
 def ru_date(iso: str | None) -> str:
     if not iso:
         return ""
-    year, month, day = iso[:10].split("-")
-    return f"{day}.{month}.{year}"
+    try:
+        day = date.fromisoformat(iso[:10])
+    except ValueError:
+        return ""
+    return f"{day.day:02}.{day.month:02}.{day.year:04}"
 
 
 def plural(n: int, forms: tuple[str, str, str]) -> str:
@@ -126,7 +130,8 @@ def end_label(code: str, share: float | None = None, country: str | None = None)
         return f"Дальше — физические лица, {pct(share)} (не показываем)"
     if code == "foreign_untraced" and country:
         return f"Иностранная компания ({country_name(country)}); дальше данных нет"
-    return END_LABELS.get(code, code)
+    label = END_LABELS.get(code, code)
+    return f"{label}, {pct(share)}" if share is not None else label
 
 
 def to_cyrillic(s: str) -> str:

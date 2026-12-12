@@ -73,12 +73,13 @@ def parse_row(raw: dict) -> TmRow | None:
     if not reg_no:
         return None
     inn = d.get("right holder inn") or None
+    company_inn = inn if inn and len(inn) == 10 and inn.isascii() and inn.isdigit() else None
     country = d.get("right holder country code") or None
     name = d.get("right holder name") or d.get("foreign right holder name") or None
     if is_person_inn(inn):
         person = True
     elif country in (None, "RU"):
-        person = not (inn and len(inn) == 10 and inn.isdigit())
+        person = company_inn is None
     else:
         person = not foreign_holder_is_org(name)
     url = (d.get("publication URL") or card_url(reg_no)).replace("http://", "https://", 1)
@@ -88,7 +89,8 @@ def parse_row(raw: dict) -> TmRow | None:
         reg_no=reg_no, reg_date=_date(d.get("registration date")), expiry_date=_date(d.get("expiration date")),
         holder_name=None if person else name, holder_country=country,
         holder_ogrn=None if person else ogrn,
-        holder_inn=None if person else inn, holder_is_person=person,
+        holder_inn=None if person else company_inn,
+        holder_is_person=person,
         actual=d.get("actual", "").lower() == "true", card_url=url,
     )
 

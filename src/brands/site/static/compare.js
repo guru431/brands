@@ -25,7 +25,7 @@
     return a;
   }
   function norm(term) {
-    term = term.toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’‘\-]/g, "");
+    term = term.toLowerCase().replace(/ё/g, "е").replace(/[®™©«»"“”„'`’‘\-]/g, "");
     return term || null;
   }
   function script(src) {
@@ -43,7 +43,7 @@
                                return r.json();
                              })])
         .then(function (res) {
-          engine = new window.MiniSearch({ fields: ["n", "a"], storeFields: ["t", "n", "u", "s"], processTerm: norm,
+          engine = new window.MiniSearch({ fields: ["n", "a"], storeFields: ["t", "n", "u", "s", "short"], processTerm: norm,
                                            searchOptions: { processTerm: norm, boost: { n: 2 }, prefix: true, fuzzy: 0.2 } });
           engine.addAll(res[1].filter(function (d) { return d.t === "b"; }));
           return engine;
@@ -118,7 +118,10 @@
         var li = el("li", "", doc.n);
         li.id = list.id + "-" + i;
         li.setAttribute("role", "option");
-        li.addEventListener("mousedown", function (ev) { ev.preventDefault(); pick(i); });
+        li.addEventListener("mousedown", function (ev) {
+          if (ev.button !== undefined && ev.button !== 0) return;
+          ev.preventDefault(); pick(i);
+        });
         list.appendChild(li);
       });
       list.hidden = !results.length;
@@ -139,8 +142,11 @@
       if (!engine) say("loading");
       searchEngine().then(function (e) {
         if (my !== seq || input.value.trim() !== q) return;
-        var found = e.search(q);
-        if (q.length === 1) found = found.filter(function (r) { return norm(r.n) === norm(q); });
+        var other = picks[side === "a" ? "b" : "a"];
+        var found = e.search(q).filter(function (r) { return slugOf(r.u) !== other; });
+        if (q.length === 1) found = found.filter(function (r) {
+          return [r.n].concat(r.short || []).some(function (n) { return norm(n) === norm(q); });
+        });
         found = found.slice(0, 8);
         show(found);
         say(found.length ? "found" : "none", found.length);
@@ -162,6 +168,9 @@
       seq++;
       // фокус ушёл из поля и его подсказок (кнопка «Повторить» — внутри) — выдача и состояние закрываются
       setTimeout(function () { if (!box.contains(document.activeElement)) { show([]); say(""); } }, 150);
+    });
+    box.addEventListener("focusout", function (ev) {
+      if (ev.target !== input && !box.contains(ev.relatedTarget)) cancel();
     });
     box.append(label, input, list, status, clear);
     box.input = input;
@@ -347,7 +356,7 @@
       ui.summary.textContent = lost.length ? "Не удалось загрузить " + names(lost) + "." :
         missing.length ? "Бренд не найден: " + names(missing) + "." :
         waiting.length ? "Загружаем " + names(waiting) + "…" :
-        picked.length ? "Выберите второй бренд." : "Выберите два бренда.";
+        picked.length ? (picks.a ? "Выберите второй бренд." : "Выберите первый бренд.") : "Выберите два бренда.";
       return;
     }
     var a = graphs.a, b = graphs.b, inB = orgs(b.chains);

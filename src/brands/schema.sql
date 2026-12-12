@@ -92,7 +92,9 @@ CREATE TABLE IF NOT EXISTS shelf_crawl (
     pages INTEGER NOT NULL,
     products INTEGER NOT NULL,
     complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
-    reason TEXT CHECK (reason IS NULL OR reason IN ('first_page_error', 'page_error', 'shop_mismatch', 'max_pages')),
+    reason TEXT CHECK (reason IS NULL OR reason IN (
+        'first_page_error', 'page_error', 'shop_mismatch', 'max_pages', 'card_error', 'category_format'
+    )),
     CHECK ((complete = 1) = (reason IS NULL))
 );
 CREATE INDEX IF NOT EXISTS shelf_crawl_category ON shelf_crawl(category_id, run_at);
@@ -105,6 +107,27 @@ CREATE TABLE IF NOT EXISTS manufacturer_name (
     method TEXT CHECK (method IS NULL OR method IN ('parser', 'llm')),
     confidence REAL,
     resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS manufacturer_inferred (
+    claim_id INTEGER PRIMARY KEY REFERENCES claim(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS declaration_transfer (
+    brand_id TEXT NOT NULL REFERENCES brand(id) ON DELETE CASCADE,
+    name_norm TEXT NOT NULL,
+    origin TEXT NOT NULL REFERENCES brand(id) ON DELETE CASCADE,
+    section TEXT NOT NULL,
+    decl_no TEXT NOT NULL,
+    source_id INTEGER NOT NULL REFERENCES source(id),
+    roles TEXT NOT NULL,
+    PRIMARY KEY (brand_id, name_norm)
+);
+CREATE TABLE IF NOT EXISTS declaration_match (
+    brand_id TEXT NOT NULL REFERENCES brand(id) ON DELETE CASCADE,
+    name_norm TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('exact', 'skeleton')),
+    PRIMARY KEY (brand_id, name_norm)
 );
 
 CREATE TABLE IF NOT EXISTS tm_registry (
@@ -236,6 +259,19 @@ CREATE TABLE IF NOT EXISTS recheck_notice (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     edge_key TEXT NOT NULL,
     corrected INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recheck_notice_sent (
+    notice_id INTEGER NOT NULL REFERENCES recheck_notice(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL CHECK (channel IN ('matrix', 'telegram')),
+    PRIMARY KEY (notice_id, channel)
+);
+CREATE TABLE IF NOT EXISTS recheck_publication (
+    id INTEGER PRIMARY KEY,
+    edge_key TEXT NOT NULL,
+    corrected INTEGER NOT NULL,
+    received_at TEXT NOT NULL,
+    published_build INTEGER REFERENCES build(id),
+    published_at TEXT
 );
 CREATE TABLE IF NOT EXISTS step_run (
     id INTEGER PRIMARY KEY,

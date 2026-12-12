@@ -6,12 +6,14 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  var FACETS = ["cat", "owner", "country", "ret", "kind", "lvl", "chg"];
+  var FACETS = ["cat", "owner", "country", "ret", "kind", "lvl", "basis", "shelf", "chg"];
   var TYPES = ["brands", "companies", "groups"];
   var VIEWS = ["list", "table", "graph"];
   var LEVELS = ["registry", "company_report", "press", "none"];
   var UP = { holder: true, owner: true, chain_end: true };
   var DAY = 86400000;
+  var BASIS = { trademark: "По товарному знаку", manufacturer: "По производителю с этикетки",
+                incomplete: "Цепочка не доведена до группы", none: "Цепочки нет" };
 
   function uniq(list) {
     var seen = {}, out = [];
@@ -87,6 +89,8 @@
       cat: function (v) { return v in ix.catName; }, owner: function (v) { return v in ix.bySlug; },
       country: function (v) { return Object.hasOwn(ix.data.countries, v); }, ret: function (v) { return v in ix.data.retailers; },
       kind: function (v) { return v === "maker" || v === "pl"; }, lvl: function (v) { return LEVELS.indexOf(v) >= 0; },
+      basis: function (v) { return Object.hasOwn(BASIS, v); },
+      shelf: function (v) { return v === "unknown"; },
       chg: function (v) { return v === "1"; }
     };
     var out = Object.assign({}, s);
@@ -103,6 +107,9 @@
   }
 
   function values(ix, b) {
+    var basis = (b.basis || []).slice();
+    if (!basis.length) basis.push("none");
+    else if (!b.tops.length) basis.push("incomplete");
     return {
       cat: withAncestors(ix, b.cat),
       owner: b.tops.map(function (t) { return ix.orgs[t] ? ix.orgs[t].s : t; }),
@@ -110,14 +117,17 @@
       ret: b.ret,
       kind: [b.pl.length ? "pl" : "maker"],
       lvl: [b.lvl],
+      basis: basis,
+      shelf: !b.tops.some(function (t) { return Object.hasOwn(ix.orgs, t); }) && (b.shelf || []).length ? ["unknown"] : [],
       chg: b.chg && b.chg >= ix.cutoff ? ["1"] : []
     };
   }
 
   function matches(ix, b, state, skip) {
     var v = values(ix, b);
+    if (skip !== "shelf" && (state.shelf || []).length) v.cat = withAncestors(ix, b.shelf || []);
     return FACETS.every(function (f) {
-      return f === skip || !state[f].length || v[f].some(function (x) { return state[f].indexOf(x) >= 0; });
+      return f === skip || !(state[f] || []).length || v[f].some(function (x) { return state[f].indexOf(x) >= 0; });
     });
   }
 
@@ -163,13 +173,16 @@
         maker: names(ix, b.makers).join(", "), owner: names(ix, b.tops).join(", "),
         country: values(ix, b).country.map(function (c) { return countryName(ix, c); }).join(", "),
         asof: b.asof || "", lvl: b.lvl, stale: b.stale,
-        pl: b.pl.length > 0, bymaker: byMaker(ix, b)
+        pl: b.pl.length > 0, bymaker: byMaker(ix, b),
+        basis: values(ix, b).basis.map(function (key) { return BASIS[key]; }).join(", "),
+        freshness: b.stale ? "Устарело" : ""
       };
     });
   }
 
   /* Юрлица цепочки бренда: вверх от производителей и правообладателей по подтверждённым связям. */
   function chainOrgs(ix, b) {
+    if (b.companies) return b.companies;
     var found = {}, queue = [];
     (ix.bySubject["brand:" + b.id] || []).forEach(function (e) {
       if ((e[1] === "manufacturer" || e[1] === "uses_trademark") && e[4] !== "unconfirmed") queue.push(e[2]);
@@ -299,10 +312,16 @@
 
   /* {kind: "top", ref} — совпали верхние владельцы; {kind: "nearest", ref} — общее звено, ближайшее к брендам;
      null — общих владельцев нет. Неподтверждённые звенья не участвуют. */
-  function commonOwner(chainsA, chainsB) {
+  function commonOwner(chainsA, chainsB, meta) {
     var orgsA = chainsA.map(orgsOf), orgsB = chainsB.map(orgsOf);
-    var topsB = orgsB.map(function (c) { return c[c.length - 1]; });
-    var topsA = orgsA.map(function (c) { return c[c.length - 1]; }).filter(Boolean).sort();
+    function tops(chains, orgs) {
+      return orgs.map(function (org, i) {
+        var m = meta && meta.get(chains[i]);
+        if (m && m.stop_reason) return null;
+        return m && Object.hasOwn(m, "top") ? m.top : org[org.length - 1];
+      }).filter(Boolean);
+    }
+    var topsB = tops(chainsB, orgsB), topsA = tops(chainsA, orgsA).sort();
     for (var i = 0; i < topsA.length; i++) if (topsB.indexOf(topsA[i]) >= 0) return { kind: "top", ref: topsA[i] };
     var allB = [].concat.apply([], orgsB), best = null, rank = Infinity;
     orgsA.forEach(function (chain) {
@@ -334,16 +353,20 @@
       return chains.filter(function (c) { return c[0] && c[0].kind === "manufacturer" && !c[0].dashed; })
                    .map(function (c) { return c[0].ref; });
     }
-    var ca = marks(a), cb = marks(b), res = commonOwner(ca, cb), byMaker = !res, top = null;
+    var meta = new Map();
+    [a, b].forEach(function (g) {
+      g.chains.forEach(function (c, i) { meta.set(c, (g.chain_meta || [])[i]); });
+    });
+    var ca = marks(a), cb = marks(b), res = commonOwner(ca, cb, meta), byMaker = !res, top = null;
     if (byMaker) {
       ca = a.chains; cb = b.chains;
-      res = commonOwner(ca, cb);
+      res = commonOwner(ca, cb, meta);
       if (!res) return null;
       var makersB = makerOf(cb), maker = makerOf(ca).filter(function (r) { return makersB.indexOf(r) >= 0; }).sort()[0];
       if (maker) {
         ca = ca.filter(function (c) { return c[0] && c[0].ref === maker; });
         cb = cb.filter(function (c) { return c[0] && c[0].ref === maker; });
-        var up = commonOwner(ca, cb);
+        var up = commonOwner(ca, cb, meta);
         top = up && up.kind === "top" && up.ref !== maker ? up.ref : null;
         res = { kind: "maker", ref: maker };
       }
@@ -353,7 +376,7 @@
   }
 
   return {
-    FACETS: FACETS, LEVELS: LEVELS, index: index, emptyState: emptyState, parseHash: parseHash, parseState: parseState,
+    FACETS: FACETS, LEVELS: LEVELS, BASIS: BASIS, index: index, emptyState: emptyState, parseHash: parseHash, parseState: parseState,
     formatState: formatState, cleanState: cleanState, values: values, select: select, counts: counts,
     byMaker: byMaker, brandRows: brandRows, companyRows: companyRows, groupRows: groupRows, sortRows: sortRows, csv: csv,
     nodeFor: nodeFor, selectionGraph: selectionGraph, neighbors: neighbors, merge: merge, orgsOf: orgsOf,

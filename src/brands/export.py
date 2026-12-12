@@ -25,7 +25,7 @@ INDEX_LEVELS = {"registry", "company_report"}
 # 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days; 6 — categories[].coverage
 # (охват и свежесть полки по итогам обхода), meta.shelf_date, meta.data_build, dataset/manifest.json. Сайт собирается
 # только на своей версии.
-CONTRACT = 7
+CONTRACT = 8
 # Версия схемы открытого датасета (dataset/*.csv, паспорт — dataset/manifest.json). Своя, а не CONTRACT: контракт
 # растёт с каждым полем JSON для сайта, а читателю CSV новый номер нужен только при ломающей правке колонок — удалении,
 # переименовании, смене порядка или смысла. Новая колонка в конце и новое объявленное значение номер не меняют.
@@ -348,13 +348,16 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             rechecked[key] = max(rechecked.get(key, ""), at[:10])
     declarations = defaultdict(list)
     for subject, obj, sid, number, date, roles in con.execute(
-            "SELECT c.subject, c.object, c.source_id, c.quote, s.published_at, GROUP_CONCAT(DISTINCT r.role) "
-            "FROM claim c JOIN source s ON s.id = c.source_id "
-            "LEFT JOIN declaration_role r ON r.brand_id = substr(c.subject, 7) AND r.source_id = s.id "
-            "AND r.number = c.quote AND EXISTS (SELECT 1 FROM maker_check m WHERE m.brand_id = r.brand_id "
-            "AND m.name_norm = r.name_norm AND 'org:' || m.org_id = c.object) "
-            "WHERE c.relation = 'manufacturer' AND s.publisher = ? "
-            "GROUP BY c.id ORDER BY c.quote, c.source_id", (fsa.PUBLISHER,)):
+            "WITH docs AS (SELECT 'brand:' || m.brand_id subject, 'org:' || m.org_id object, m.source_id, "
+            "m.decl_no number, r.role FROM maker_check m LEFT JOIN declaration_role r ON r.brand_id = m.brand_id "
+            "AND r.name_norm = m.name_norm AND r.source_id = m.source_id AND r.number = m.decl_no "
+            "WHERE m.outcome IN ('confirmed', 'replaced', 'new') AND m.org_id IS NOT NULL AND m.decl_no IS NOT NULL "
+            "UNION ALL SELECT c.subject, c.object, c.source_id, c.quote, NULL FROM claim c "
+            "WHERE c.relation = 'manufacturer' AND NOT EXISTS (SELECT 1 FROM maker_check m "
+            "WHERE 'brand:' || m.brand_id = c.subject AND 'org:' || m.org_id = c.object AND m.source_id = c.source_id)) "
+            "SELECT d.subject, d.object, d.source_id, d.number, s.published_at, GROUP_CONCAT(DISTINCT d.role) "
+            "FROM docs d JOIN source s ON s.id = d.source_id WHERE s.publisher = ? "
+            "GROUP BY d.subject, d.object, d.source_id, d.number ORDER BY d.number, d.source_id", (fsa.PUBLISHER,)):
         key = f"{subject}|manufacturer|{obj}"
         edge = published_edges.get(key)
         if edge and sid in edge.source_ids and number and len(number) <= 64 and mask_person_inns(number) == number:
@@ -362,12 +365,22 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                 declarations[key].append({"number": number, "date": date, "role": ", ".join(sorted(roles.split(",")))
                                           if roles else ""})
     data_build, data_date = con.execute(DATA_BUILD_SQL, (build_id,)).fetchone()
+    report_build = data_build
+    if build_id != data_build:
+        earlier = {(e.subject, e.relation, e.object) for e in resolve.load_build_edges(con, data_build)}
+        current = {(e.subject, e.relation, e.object) for e in resolve.load_build_edges(con, build_id)}
+        if earlier != current:
+            report_build = build_id
+            if snapshot.get("edge_keys_sha256"):
+                report_build = con.execute("SELECT MIN(id) FROM build WHERE status = 'ok' AND id BETWEEN ? AND ? "
+                                           "AND json_extract(stats, '$.edge_keys_sha256') = ?",
+                                           (data_build, build_id, snapshot["edge_keys_sha256"])).fetchone()[0] or build_id
     crawls = _crawl_runs(con)
     return {
         # data_build — сборка, на которой данные последний раз менялись (от неё data_date): ночная сборка без изменений
         # её не сдвигает, поэтому паспорт датасета с ней — те же байты
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
-                 "data_build": data_build,
+                 "data_build": data_build, "report_build": report_build,
                  "contract": CONTRACT, "data_date": max(data_date, latest[:10]) if latest else data_date,
                  "shelf_date": latest[:10] if latest else None,  # самое свежее наблюдение полки
                  "stale_days": settings.stale_days, "shelf_fresh_days": SHELF_FRESH_DAYS,
@@ -415,6 +428,8 @@ RELATION_NOTES = {
 SOURCE_KIND_NOTES = {"registry": "государственный или международный реестр", "company_report": "отчёт компании",
                      "press": "статья или страница о владельцах", "retailer": "карточка товара в каталоге сети"}
 DATASET_RULES = [
+    "Поле chain_start показывает, начинается ли цепочка с товарного знака или с изготовителя по этикетке. "
+    "Группа изготовителя указывается при отсутствии подтверждённого товарного знака и не устанавливает права на марку.",
     "Производитель — не владелец: связь manufacturer говорит, кто сделал товар по этикетке, а не кому принадлежит "
     "марка. Владение идёт по знаку (uses_trademark → holder) и по участникам юрлиц (owner) до конца цепочки.",
     "top_owner_ids — верхние владельцы бренда через «;». Если их несколько, на сайте товары бренда в доле полки "
@@ -442,7 +457,7 @@ def _col(name: str, description: str, *, required: bool = False, values: dict | 
     return out
 
 
-def dataset_columns(settings) -> dict[str, list[dict]]:
+def dataset_columns(settings=None) -> dict[str, list[dict]]:
     """Колонки файлов датасета с описаниями; values — все допустимые значения (перечисление), list — значения
     через «;». Заголовки CSV берутся отсюда же."""
     dates = "дата ГГГГ-ММ-ДД"
@@ -453,11 +468,13 @@ def dataset_columns(settings) -> dict[str, list[dict]]:
             _col("kind", "вид марки", required=True,
                  values={"maker": "марка производителя", "private_label": "собственная марка сети"}),
             _col("categories", "ниши бренда на полке (id категорий сайта)", many=True),
-            _col("retailers", "сети, где бренд продаётся", values=dict(sorted(settings.retailer_names.items())),
+            _col("retailers", "сети, где бренд продаётся", values=dict(sorted(settings.retailer_names.items())) if settings else {},
                  many=True),
             _col("top_owner_ids", "верхние владельцы (id из orgs.csv); пусто — владелец не установлен", many=True),
             _col("top_owner_names", "названия верхних владельцев в том же порядке", many=True),
             _col("as_of", f"самая старая проверка звеньев цепочки, {dates}; пусто — цепочки нет"),
+            _col("chain_start", "начало цепочки принятой сборки",
+                 values={"trademark": "товарный знак", "manufacturer": "изготовитель по этикетке", "none": "цепочки нет"}),
         ],
         "orgs.csv": [
             _col("id", "org:ru:<ИНН> — российское юрлицо; иначе иностранное (org:lei:<LEI> или "
@@ -511,7 +528,8 @@ def _write_dataset(path: Path, data: dict, settings) -> None:
 
     rows = {
         "brands.csv": [[b["id"], b["name"], b["kind"], ";".join(b["categories"]), ";".join(b["retailers"]),
-                        ";".join(b["tops"]), ";".join(names.get(t, "") for t in b["tops"]), b["as_of"] or ""]
+                        ";".join(b["tops"]), ";".join(names.get(t, "") for t in b["tops"]), b["as_of"] or "",
+                        next((c["start"] for c in b["chains"]), "none")]
                        for b in data["brands"]],
         "orgs.csv": [[o[c] or "" for c in header("orgs.csv")] for o in data["orgs"]],
         "edges.csv": [[e["subject"], e["relation"], e["object"], "" if e["share"] is None else e["share"], e["level"],
@@ -533,6 +551,7 @@ def _write_dataset(path: Path, data: dict, settings) -> None:
     # без времени выгрузки (generated_at, built_at): паспорт копируется на сайт, а сайт на тех же данных — те же байты
     _write_json(path / MANIFEST, {
         "schema": DATASET_SCHEMA, "build_id": meta["data_build"], "data_date": meta["data_date"],
+        "dataset_id": _dataset_id(files),
         "shelf_date": meta["shelf_date"],
         "chains_checked": {"from": checked[0] if checked else None, "to": checked[-1] if checked else None},
         "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/",
@@ -545,13 +564,40 @@ class ExportError(ValueError):
     """Выгрузка не прошла проверку: ссылка в никуда, пустое обязательное поле, файл датасета не по паспорту."""
 
 
+def _dataset_id(files: list[dict]) -> str:
+    encoded = json.dumps(sorted((f["name"], f["sha256"]) for f in files), separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:20]
+
+
 def _check_dataset(dataset: Path) -> list[str]:
     """Файлы датасета против manifest.json: SHA-256 и размер, заголовки, обязательные поля и перечисления."""
     manifest = json.loads((dataset / MANIFEST).read_text(encoding="utf-8"))
     errors, listed = [], {f["name"] for f in manifest["files"]}
+    required = dataset_columns()
+    if manifest.get("schema") != DATASET_SCHEMA:
+        errors.append("manifest.json: неизвестная версия схемы датасета")
+    if manifest.get("dataset_id") != _dataset_id(manifest["files"]):
+        errors.append("manifest.json: неверный идентификатор датасета")
+    if len(listed) != len(manifest["files"]):
+        errors.append("manifest.json: повторяющиеся файлы")
+    for missing in sorted((required.keys() | {"LICENSE.txt"}) - listed):
+        errors.append(f"{missing}: обязательного файла нет в manifest.json")
     errors += [f"{p.name}: файла нет в manifest.json" for p in sorted(dataset.iterdir())
                if p.name != MANIFEST and p.name not in listed]
     for f in manifest["files"]:
+        if Path(f["name"]).name != f["name"] or f["name"] in ("", ".", "..", MANIFEST):
+            errors.append("manifest.json: недопустимое имя файла")
+            continue
+        columns = f["columns"]
+        if f["name"] in required:
+            baseline = required[f["name"]]
+            if [(c["name"], c["required"], c["list"]) for c in columns[:len(baseline)]] != [
+                    (c["name"], c["required"], c["list"]) for c in baseline]:
+                errors.append(f"{f['name']}: описание колонок не соответствует схеме")
+                continue
+        if f["name"].endswith(".csv") and not columns:
+            errors.append(f"{f['name']}: не описаны колонки")
+            continue
         file = dataset / f["name"]
         if not file.is_file():
             errors.append(f"{f['name']}: файла нет")
@@ -582,6 +628,36 @@ def _check_dataset(dataset: Path) -> list[str]:
             if rows != f["rows"]:
                 errors.append(f"{f['name']}: {rows} строк вместо {f['rows']} в manifest.json")
     return errors
+
+
+def _check_shelf(dataset: Path, brands: list[dict], categories: list[dict], shelf_date: str | None) -> list[str]:
+    expected = {(b["id"], c): n for b in brands for c, n in b["shelf"].items()}
+    if any(type(n) is not int or n <= 0 for n in expected.values()):
+        return ["brands.json: число товаров в нише должно быть положительным целым"]
+    actual = {}
+    with (dataset / "shelf.csv").open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            key = row["brand_id"], row["category_id"]
+            if key in actual or row["shelf_date"] != shelf_date or not row["items"].isascii() or not row["items"].isdigit():
+                return ["shelf.csv: повтор пары, неверная дата или число товаров"]
+            actual[key] = int(row["items"])
+    if actual != expected:
+        return ["shelf.csv: количества товаров не совпадают с brands.json"]
+    owned = {b["id"] for b in brands if b["tops"]}
+    counts = defaultdict(lambda: [0, 0])
+    for (brand, category), n in expected.items():
+        counts[category][0] += n
+        counts[category][1] += n if brand in owned else 0
+    children = defaultdict(list)
+    for category in categories:
+        children[category["parent"]].append(category["id"])
+    for category in categories:
+        c = category["id"]
+        ids = [c, *children[c]]
+        coverage = category["coverage"]
+        if (coverage["fresh_items"], coverage["owned_items"]) != tuple(sum(counts[x][i] for x in ids) for i in (0, 1)):
+            return [f"categories.json: охват полки {c} не совпадает с shelf.csv"]
+    return []
 
 
 def verify(export_dir: Path) -> None:
@@ -629,6 +705,8 @@ def verify(export_dir: Path) -> None:
     for s in sources:
         required("источник", s, ("id", "url", "kind", "publisher", "retrieved_at"))
     errors += _check_dataset(export_dir / "dataset")
+    if not errors:
+        errors += _check_shelf(export_dir / "dataset", brands, load("categories"), meta["shelf_date"])
     if errors:
         more = f" (и ещё {len(errors) - 20})" if len(errors) > 20 else ""
         raise ExportError(f"выгрузка не прошла проверку: {'; '.join(errors[:20])}{more}")

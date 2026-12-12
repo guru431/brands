@@ -90,7 +90,9 @@
 
   function show(code, r) {
     if (r.state === "found") {
-      var off = "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "». ";
+      var off = "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") +
+        "марка «" + (r.sourceBrands || r.brand) + "». ";
+      if (r.sourceBrands) off += "Сопоставлено по названию «" + r.brand + "». ";
       var same = "Марки с одинаковым названием бывают у разных компаний: если товар другого рода, владелец может быть другим.";
       if (r.entries.length === 1) {
         var e = r.entries[0], more = el("p");
@@ -105,7 +107,7 @@
           var choice = el("button", entry.n + nichesOf(entry), "btn");
           choice.type = "button";
           choice.addEventListener("click", function () {
-            show(code, { state: "found", brand: r.brand, product: r.product, entries: [entry] });
+            show(code, Object.assign({}, r, { entries: [entry] }));
           });
           parts.push(choice);
         });
@@ -203,8 +205,17 @@
     asking = timed(function (signal) {
       return fetch(core.productUrl(code), withSignal({ credentials: "omit", referrerPolicy: "no-referrer" }, signal))
         .then(function (r) {
-          if (r.status !== 200 && r.status !== 404) throw new Error("Open Food Facts: HTTP " + r.status);  // 404 — код неизвестен
-          return r.json();
+          if (r.status !== 200 && r.status !== 404) throw new Error("Open Food Facts: HTTP " + r.status);
+          return r.json().then(function (data) {
+            if (data && data.status === 0) return data;
+            if (r.status === 200 && data && data.status === 1 && data.product &&
+                typeof data.product === "object" && !Array.isArray(data.product) &&
+                (data.product.brands == null || typeof data.product.brands === "string") &&
+                (data.product.product_name == null || typeof data.product.product_name === "string") &&
+                (typeof data.product.code === "string" || typeof data.product.product_name === "string" ||
+                 typeof data.product.brands === "string")) return data;
+            throw new Error("Open Food Facts: incomplete response");
+          });
         });
     });
     return asking;
@@ -239,6 +250,7 @@
       hit("o=" + got.r.state + "&via=" + via);
     }, function () {
       if (id !== attempt) return;
+      if (asking) { asking.cancel(); asking = null; }
       var again = el("button", "Попробовать ещё раз", "btn"), row = el("p");
       again.setAttribute("type", "button");
       again.addEventListener("click", function () { lookup(codes, via); });
@@ -341,7 +353,11 @@
   camButton.addEventListener("click", startCamera);
   camStop.addEventListener("click", stopCamera);
   revokeButton.addEventListener("click", revoke);
-  form.addEventListener("submit", function (ev) { ev.preventDefault(); lookup(core.readings(core.cleanCode(input.value)), "manual"); });
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    stopCamera();
+    lookup(core.readings(core.cleanCode(input.value)), "manual");
+  });
   document.addEventListener("visibilitychange", function () { if (document.hidden) stopCamera(); });
   window.addEventListener("storage", function (ev) {
     if ((ev.key === "scan-consent" || ev.key === null) && (ev.newValue === null || !agreed())) {

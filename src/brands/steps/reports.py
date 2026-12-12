@@ -12,10 +12,11 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from brands import clock, notify, problems, resolve, store
-from brands.config import SiteSettings, secret
+from brands.config import MissingSecret, SiteSettings, secret
 from brands.db import tx
 from brands.site.text import END_LABELS
 
@@ -24,6 +25,7 @@ WHAT = {"owner": "владелец указан неверно", "share": "не�
 RELATIONS = {"owner": "владелец", "holder": "правообладатель", "manufacturer": "производитель",
              "uses_trademark": "товарный знак", "chain_end": "дальше"}
 CHUNK = 3500  # notify.send обрезает на 4000 — длинный список уходит несколькими сообщениями
+DELIVERY_SECONDS = 120
 EDGE_ID = re.compile(r"[0-9a-f]{16}")
 
 
@@ -93,12 +95,18 @@ def _send_outbox(outbox: Path, send: Callable[[str], bool]) -> int:
     pending = sorted(outbox.glob("*.txt"))
     if not pending:
         return 0
-    done = 0
+    ready = []
+    for path in pending:
+        try:
+            ready.append((path, path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeError):
+            continue
+    done, deadline = 0, clock.monotonic() + DELIVERY_SECONDS
     for text, n in messages(f"brands: сообщения об ошибках на сайте — {len(pending)}",
-                            [p.read_text(encoding="utf-8") for p in pending]):
-        if not send(text):
+                            [line for _, line in ready]):
+        if not n or clock.monotonic() >= deadline or not send(text):
             break
-        for path in pending[done:done + n]:
+        for path, _ in ready[done:done + n]:
             path.unlink()
         done += n
     return len(pending) - done
@@ -107,14 +115,24 @@ def _send_outbox(outbox: Path, send: Callable[[str], bool]) -> int:
 def _deliver_private(outbox: Path) -> int:
     unsent = 0
     matrix_enabled = notify.matrix_enabled()
+    telegram_available, matrix_available = True, matrix_enabled
+    deadline = clock.monotonic() + DELIVERY_SECONDS
     for path in sorted(outbox.glob("*.txt")):
-        text = f"brands: сообщение об ошибке\n{path.read_text(encoding='utf-8')}"
+        try:
+            text = f"brands: сообщение об ошибке\n{path.read_text(encoding='utf-8')}"
+        except (OSError, UnicodeError):
+            unsent += 1
+            continue
         telegram = path.with_suffix(".telegram")
         matrix = path.with_suffix(".matrix")
-        if not telegram.exists() and notify.send_telegram(text, echo=False):
-            telegram.touch()
-        if matrix_enabled and not matrix.exists() and notify.send_matrix(text, delivery_id=f"report-{path.stem}"):
-            matrix.touch()
+        if telegram_available and not telegram.exists() and clock.monotonic() < deadline:
+            telegram_available = notify.send_telegram(text, echo=False)
+            if telegram_available:
+                telegram.touch()
+        if matrix_available and not matrix.exists() and clock.monotonic() < deadline:
+            matrix_available = notify.send_matrix(text, delivery_id=f"report-{path.stem}")
+            if matrix_available:
+                matrix.touch()
         if telegram.exists() and (matrix.exists() or not matrix_enabled):
             path.unlink()
             telegram.unlink(missing_ok=True)
@@ -124,22 +142,34 @@ def _deliver_private(outbox: Path) -> int:
     return unsent
 
 
+@contextmanager
+def queue_lock(directory: Path):
+    directory.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(directory / ".queue-lock.sqlite", timeout=30)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        yield
+
+
 def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
         send: Callable[[str], bool] | None = None) -> dict[str, int]:
+    with queue_lock(settings.reports_dir):
+        return _run(con, settings, runner, send)
+
+
+def _run(con, settings, runner, send) -> dict[str, int]:
     counts = {"reports": 0, "stale": 0, "errors": 0, "unsent": 0}
-    if not settings.site.reports_source:
+    source = settings.site.reports_source
+    if not source:
         print("reports: [site] reports_source пуст — забор жалоб пропущен", file=sys.stderr)
-        return counts
-    if not settings.site.reports_source.partition(":")[2].strip("/.~ "):
-        raise ValueError(f"[site] reports_source должен указывать подкаталог (deploy:new/), а не корень: "
-                         f"{settings.site.reports_source!r} — иначе --remove-source-files при ключе без rrsync "
-                         "заберёт и удалит домашний каталог")
     inbox, bad, outbox = (settings.reports_dir / name for name in ("inbox", "bad", "outbox"))
     inbox.mkdir(parents=True, exist_ok=True)
     outbox.mkdir(parents=True, exist_ok=True)
     try:
-        runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)
-    except (subprocess.SubprocessError, OSError) as exc:
+        if source:
+            if not source.partition(":")[2].strip("/.~ "):
+                raise ValueError("reports_source должен указывать подкаталог (deploy:new/)")
+            runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)
+    except (subprocess.SubprocessError, OSError, MissingSecret, ValueError) as exc:
         # example.invalid недоступен: забранное раньше и строки в outbox всё равно разбираются и уходят владельцу
         print(f"reports: rsync не забрал жалобы: {type(exc).__name__}: {exc}", file=sys.stderr)
         counts["errors"] += 1
@@ -187,7 +217,6 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
             tmp.replace(outbox / f"{path.stem}.txt")
         path.unlink()
         counts["reports" if key else "stale"] += 1
-    counts["unsent"] = _send_outbox(outbox, send) if send is not None else _deliver_private(outbox)
     remaining = list(outbox.glob("*.txt"))
     if remaining:
         oldest = dt.datetime.fromtimestamp(min(p.stat().st_mtime for p in remaining), dt.timezone.utc)
@@ -196,6 +225,45 @@ def run(con: sqlite3.Connection, settings, *, runner: Callable = subprocess.run,
             problems.report(settings, "reports:delivery", "Жалобы ожидают доставки",
                             f"В очереди {len(remaining)} сообщений, старейшее ждёт {age} суток.",
                             "Проверить отправку в Telegram и Matrix.")
-    else:
+    counts["unsent"] = _send_outbox(outbox, send) if send is not None else _deliver_private(outbox)
+    if not counts["unsent"]:
         problems.clear(settings, "reports:delivery")
     return counts
+
+
+def status(con: sqlite3.Connection, directory: Path) -> dict:
+    now = clock.now()
+
+    def age(when: dt.datetime | None) -> int | None:
+        return max(0, int((now - when).total_seconds())) if when else None
+
+    incoming = sorted((directory / "inbox").glob("*.json"))
+    outgoing = sorted((directory / "outbox").glob("*.txt"))
+
+    def oldest(files: list[Path]) -> int | None:
+        times = []
+        for path in files:
+            try:
+                times.append(path.stat().st_mtime)
+            except FileNotFoundError:
+                continue
+        return age(dt.datetime.fromtimestamp(min(times), dt.timezone.utc)) if times else None
+
+    pending, first = con.execute("SELECT COUNT(*), MIN(requested_at) FROM recheck WHERE done_at IS NULL").fetchone()
+    processed = con.execute("SELECT COUNT(*) FROM report WHERE pulled_at >= ?", (clock.days_ago_iso(7),)).fetchone()[0]
+    verified = con.execute("SELECT COUNT(*) FROM recheck WHERE done_at >= ?", (clock.days_ago_iso(7),)).fetchone()[0]
+    latest = []
+    for step, finished, message in con.execute(
+            "SELECT step, finished_at, message FROM step_run WHERE step IN ('reports', 'recheck') "
+            "AND status IN ('ok', 'partial') AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 10"):
+        counts = json.loads(message or "{}")
+        latest.append({"step": step, "finished_at": finished, "counts": {
+            key: counts[key] for key in ("reports", "stale", "unsent", "errors", "edges", "confirmed", "refuted")
+            if type(counts.get(key)) is int}})
+    return {"inbox": len(incoming), "inbox_oldest_seconds": oldest(incoming),
+            "outbox": len(outgoing), "outbox_oldest_seconds": oldest(outgoing),
+            "telegram_pending": sum(not p.with_suffix(".telegram").is_file() for p in outgoing),
+            "matrix_pending": sum(not p.with_suffix(".matrix").is_file() for p in outgoing) if notify.matrix_enabled() else 0,
+            "rechecks_pending": pending, "recheck_oldest_seconds": age(dt.datetime.fromisoformat(first)) if first else None,
+            "recheck_notices": con.execute("SELECT COUNT(*) FROM recheck_notice").fetchone()[0],
+            "processed_last_7_days": processed, "verified_last_7_days": verified, "recent_runs": latest}
