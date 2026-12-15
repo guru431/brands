@@ -638,14 +638,22 @@ def cmd_declaration_explain(ctx: Ctx, args) -> int:
     return 0
 
 
-@command("declaration-review", "показать косвенные совпадения деклараций по охвату полки",
-         configure=lambda p: p.add_argument("--limit", type=int, default=20))
+def _review_arguments(parser):
+    parser.add_argument("--limit", type=int, default=20)
+    filters = parser.add_mutually_exclusive_group()
+    filters.add_argument("--number", help="все зависимости от номера декларации")
+    filters.add_argument("--origin", nargs=2, metavar=("BRAND", "LABEL"), help="исходная марка и этикетка")
+
+
+@command("declaration-review", "показать совпадения деклараций по охвату полки", configure=_review_arguments)
 def cmd_declaration_review(ctx: Ctx, args) -> int:
     import json
 
+    from brands.norm import org_query
     from brands.steps.declarations import review
 
-    print(json.dumps(review(ctx.read_con, args.limit), ensure_ascii=False, indent=2))
+    origin = (args.origin[0], org_query(args.origin[1])) if args.origin else None
+    print(json.dumps(review(ctx.read_con, args.limit, number=args.number, origin=origin), ensure_ascii=False, indent=2))
     return 0
 
 

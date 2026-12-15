@@ -10,9 +10,9 @@
     <thead><tr><th>Бренд</th><th>Категория</th><th>Производитель</th><th>Верхний владелец</th><th>Страна</th><th>По данным на</th></tr></thead>
     <tbody>
       {% for r in rows %}
-      <tr><td>{{ link(r.brand) }}</td><td>{{ r.categories|join(", ") }}</td><td>{{ links(r.makers) }}</td>
-        <td>{{ links(r.owners) }}</td><td>{{ r.owners|map(attribute="country")|reject("equalto", "")|join(", ") }}</td>
-        <td>{{ r.as_of }}</td></tr>
+      <tr><td>{{ link(r.brand) }}</td><td>{{ r.categories|join(", ") }}</td><td>{{ links(r.makers) if r.makers else "не установлен" }}</td>
+        <td>{{ links(r.owners) if r.owners else "не установлен" }}<br>{{ r.basis }}</td><td>{{ r.owners|map(attribute="country")|reject("equalto", "")|join(", ") }}</td>
+        <td>{{ r.as_of or "—" }}{% if r.stale %} · устарело{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -22,5 +22,6 @@
 {% block scripts %}
 <script src="/static/explore-core.js?v={{ assets }}" defer></script>
 <script src="/static/graph.js?v={{ assets }}" defer></script>
+<script src="/static/share.js?v={{ assets }}" defer></script>
 <script src="/static/explore.js?v={{ assets }}" defer></script>
 {% endblock %}

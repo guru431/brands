@@ -4,7 +4,7 @@
 
 {% macro badge(level, label) %}{% if level %}<span class="badge lvl-{{ level }}">{{ label }}</span>{% endif %}{% endmacro %}
 
-{% macro source(s) %}{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.url %}</a>{% endif %}{% if s.more %} и ещё {{ s.more }}{% endif %}{% if s.archived %} (архивная копия){% endif %}{% endmacro %}
+{% macro source(s) %}{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.get("detail") %} · {{ s.detail }}{% if s.get("category") %} · {{ s.category }}{% endif %}{% endif %}{% if s.url %}</a>{% endif %}{% if s.more %} и ещё {{ s.more }}{% endif %}{% if s.archived %} (архивная копия){% endif %}{% endmacro %}
 
 {# Источники звена: первые два видны сразу (издатель и дата), остальные раскрываются у этого же звена #}
 {% macro sources(items) %}
@@ -52,11 +52,17 @@
   <span class="kind">{{ s.label }}</span>
   <span class="who">{% if s.url and s.kind == 'trademark' %}<a href="{{ s.url }}" rel="nofollow noopener">{{ s.name }}</a>{% else %}{{ link(s) }}{% endif %}{% if s.share %} <span class="share">{{ s.share }}</span>{% endif %}{% if s.note %} <span class="note">{{ s.note }}</span>{% endif %}</span>
   {{ badge(s.level, s.level_label) }}{% if s.since %} <span class="since">с {{ s.since }}</span>{% endif %}
+  {% if s.get("checked") %}<span class="since">Проверено {{ s.checked }}{% if s.stale %} · устарело{% endif %}</span>{% endif %}
+  {% if s.get("label_source") %}<span class="small">Изготовитель указан в карточке товара по этикетке. Уровень подтверждения соответствует заявлению компании.</span>{% endif %}
   {{ sources(s.sources) }}
+  {% for t in s.get("transfers", []) %}
+  <p>Прямого подтверждения для этой марки нет. Юрлицо определено по такой же этикетке марки {{ link(t.brand) }} в разделе «{{ t.area }}».
+     {% if t.url %}<a href="{{ t.url }}" rel="nofollow noopener">Выпуск реестра</a>{% endif %} · декларация {{ t.number }} · {{ t.roles|join(", ") }}.</p>
+  {% endfor %}
   {% if s.get("declarations") %}<ul class="plain">{% for decl in s.declarations %}
     <li>Декларация {{ decl.number }}{% if decl.role %} · {{ decl.role }}{% endif %}{% if decl.date %} · выпуск {{ decl.date }}{% endif %}</li>
   {% endfor %}</ul>{% endif %}
-  {% if anchor %}<a class="small edge-link" href="#edge-{{ s.edge }}" data-copy-edge>Ссылка на звено</a><span class="sr" aria-live="polite"></span>{% endif %}
+  {% if anchor %}<a class="small edge-link" href="#edge-{{ s.edge }}" data-copy-edge>Скопировать ссылку на звено</a><span class="share-status" aria-live="polite"></span>{% endif %}
   {{ report(s) }}
 </li>
 {% endmacro %}
@@ -91,10 +97,12 @@
 
 {% macro share_note() %}<p class="share-note"><b>Доля полки</b> — доля товаров в каталоге «Магнита», а не доля продаж.</p>{% endmacro %}
 
+{% macro tie(peers) %}{% if peers %}<small class="marks">Поровну с {{ links(peers) }} · по {{ peers[0].count }}</small>{% endif %}{% endmacro %}
+
 {% macro owner_card(c) %}
 <a class="panel co"{% if c.url %} href="{{ c.url }}"{% endif %}>
   <div>
-    <div class="rank">№ {{ c.rank }} по доле полки</div>
+    <div class="rank">№ {{ c.rank }} по доле полки{% if c.ties %} · поровну с {{ c.ties|map(attribute="name")|join(", ") }} · по {{ c.ties[0].count }}{% endif %}</div>
     <h4>{{ c.name }}</h4>
     {% if c.sub %}<div class="muted small">{{ c.sub }}</div>{% endif %}
   </div>

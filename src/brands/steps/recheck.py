@@ -338,6 +338,7 @@ def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
         con.executemany("INSERT INTO claim_check(claim_id, checked_at, result, detail) VALUES (?, ?, ?, ?)",
                         [(c["id"], now, result, detail) for c, result, detail in results])
         con.execute("UPDATE recheck SET done_at = ?, result = ? WHERE edge_key = ?", (now, edge, key))
+        con.execute("INSERT INTO recheck_history(edge_key, done_at, result) VALUES (?, ?, ?)", (key, now, edge))
         if edge == REFUTED:
             corrected = bool(_edge_claims(con, key))
             con.execute("INSERT INTO recheck_notice(edge_key, corrected) VALUES (?, ?)", (key, corrected))

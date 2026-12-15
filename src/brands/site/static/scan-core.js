@@ -58,6 +58,14 @@
   }
 
   /* Только нужные поля; запрос шлёт scan.js без cookie и без адреса страницы. */
+  function sameCode(request, returned) {
+    var value = String(returned);
+    if (!/^\d{8,14}$/.test(value)) return false;
+    if (request.padStart(14, "0") === value.padStart(14, "0")) return true;
+    return value.length === 8 && request.length >= 12 && expandUpcE(value) === request.slice(-12) &&
+      (request.length === 12 || request[0] === "0");
+  }
+
   function productUrl(code) { return OFF + "/api/v2/product/" + code + ".json?fields=code,brands,product_name"; }
 
   /* Исход сверки ответа Open Food Facts с индексом сайта (ключ названия → марки):
@@ -88,5 +96,5 @@
   }
 
   return { matchKey: matchKey, cleanCode: cleanCode, validCode: validCode, expandUpcE: expandUpcE, readings: readings,
-           productUrl: productUrl, match: match };
+           sameCode: sameCode, productUrl: productUrl, match: match };
 });

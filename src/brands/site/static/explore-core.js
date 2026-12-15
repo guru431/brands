@@ -13,7 +13,7 @@
   var UP = { holder: true, owner: true, chain_end: true };
   var DAY = 86400000;
   var BASIS = { trademark: "По товарному знаку", manufacturer: "По производителю с этикетки",
-                incomplete: "Цепочка не доведена до группы", none: "Цепочки нет" };
+                incomplete: "Цепочка не завершена", none: "Цепочки нет" };
 
   function uniq(list) {
     var seen = {}, out = [];
@@ -86,11 +86,11 @@
   /* Значения, которых нет в данных (старая ссылка, переименованный slug), отбрасываются. */
   function cleanState(ix, s) {
     var known = {
-      cat: function (v) { return v in ix.catName; }, owner: function (v) { return v in ix.bySlug; },
-      country: function (v) { return Object.hasOwn(ix.data.countries, v); }, ret: function (v) { return v in ix.data.retailers; },
+      cat: function (v) { return Object.hasOwn(ix.catName, v); }, owner: function (v) { return Object.hasOwn(ix.bySlug, v); },
+      country: function (v) { return Object.hasOwn(ix.data.countries, v); }, ret: function (v) { return Object.hasOwn(ix.data.retailers, v); },
       kind: function (v) { return v === "maker" || v === "pl"; }, lvl: function (v) { return LEVELS.indexOf(v) >= 0; },
       basis: function (v) { return Object.hasOwn(BASIS, v); },
-      shelf: function (v) { return v === "unknown"; },
+      shelf: function (v) { return v === "unknown" || v === "fresh"; },
       chg: function (v) { return v === "1"; }
     };
     var out = Object.assign({}, s);
@@ -109,7 +109,7 @@
   function values(ix, b) {
     var basis = (b.basis || []).slice();
     if (!basis.length) basis.push("none");
-    else if (!b.tops.length) basis.push("incomplete");
+    else if (!b.tops.length || b.incomplete) basis.push("incomplete");
     return {
       cat: withAncestors(ix, b.cat),
       owner: b.tops.map(function (t) { return ix.orgs[t] ? ix.orgs[t].s : t; }),
@@ -118,14 +118,18 @@
       kind: [b.pl.length ? "pl" : "maker"],
       lvl: [b.lvl],
       basis: basis,
-      shelf: !b.tops.some(function (t) { return Object.hasOwn(ix.orgs, t); }) && (b.shelf || []).length ? ["unknown"] : [],
+      shelf: !(b.shelf || []).length ? [] :
+        b.tops.some(function (t) { return Object.hasOwn(ix.orgs, t); }) ? ["fresh"] : ["fresh", "unknown"],
       chg: b.chg && b.chg >= ix.cutoff ? ["1"] : []
     };
   }
 
   function matches(ix, b, state, skip) {
     var v = values(ix, b);
-    if (skip !== "shelf" && (state.shelf || []).length) v.cat = withAncestors(ix, b.shelf || []);
+    if ((state.shelf || []).length) v.cat = withAncestors(ix, b.shelf || []);
+    if (skip === "shelf" && state.cat.length && !withAncestors(ix, b.shelf || []).some(function (c) {
+      return state.cat.indexOf(c) >= 0;
+    })) return false;
     return FACETS.every(function (f) {
       return f === skip || !(state[f] || []).length || v[f].some(function (x) { return state[f].indexOf(x) >= 0; });
     });

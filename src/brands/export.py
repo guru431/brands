@@ -25,7 +25,8 @@ INDEX_LEVELS = {"registry", "company_report"}
 # 4 — brands[].shelf, orgs[].display (сайт 3); 5 — orgs[].retailer, meta.shelf_fresh_days; 6 — categories[].coverage
 # (охват и свежесть полки по итогам обхода), meta.shelf_date, meta.data_build, dataset/manifest.json. Сайт собирается
 # только на своей версии.
-CONTRACT = 8
+# 9 — основание и названия в истории, конфликты контроля, косвенные сверки и ниши источников.
+CONTRACT = 9
 # Версия схемы открытого датасета (dataset/*.csv, паспорт — dataset/manifest.json). Своя, а не CONTRACT: контракт
 # растёт с каждым полем JSON для сайта, а читателю CSV новый номер нужен только при ломающей правке колонок — удалении,
 # переименовании, смене порядка или смысла. Новая колонка в конце и новое объявленное значение номер не меняют.
@@ -148,9 +149,11 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     steps += [_step("end", e, used) for e in by_subject.get(top, []) if e.relation == "chain_end"]
     owners_of_top = [e for e in by_subject.get(top, []) if e.relation == "owner" and e.level != "unconfirmed"]
     as_of = min(s["checked_at"] for s in steps)[:10] if steps else None
-    stale = bool(as_of) and (clock.today() - dt.date.fromisoformat(as_of)).days > settings.stale_days
+    for step in steps:
+        step["stale"] = (clock.today() - dt.date.fromisoformat(step["checked_at"][:10])).days > settings.stale_days
+    stale = any(s["stale"] for s in steps)
     return {"start": start_kind, "start_ref": start, "top": top if stop_reason is None else None,
-            "stop_reason": stop_reason,
+            "stop_reason": stop_reason, "conflict": resolve.control_conflict(by_subject, top, controlled),
             "joint": (stop_reason is None and resolve.controlling(by_subject, top, controlled) is None and len(owners_of_top) >= 2
                       and not resolve.control_conflict(by_subject, top, controlled)),
             "steps": steps, "as_of": as_of, "stale": stale}
@@ -215,9 +218,26 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                   resolve.consolidated(con, edges, owner_pages.load(settings.owner_pages_path)))
     used: set[int] = set()  # источники звеньев цепочек (_chain); итог — по выгружаемым связям после списка брендов
     history: dict[str, list[dict]] = defaultdict(list)
+    previous = {row[0]: row[1] for row in con.execute(
+        "SELECT id, lag(id) OVER (ORDER BY id) FROM build WHERE status = 'ok'")}
+    names = {f"org:{i}": org_display(name, i, settings.display_names) for i, name in con.execute("SELECT id, name FROM org")}
+
+    def change(row):
+        c = _change(row)
+        if c["kind"] == "top":
+            for side, version in (("before", previous[c["build"]]), ("after", c["build"])):
+                start = con.execute("SELECT start_kind FROM top_owner WHERE build_id = ? AND brand_id = ?",
+                                    (version, c["brand"])).fetchone()
+                c[side + "_basis"] = start[0] if start else "none"
+            refs = c["before"] + c["after"]
+        else:
+            refs = [c["subject"], c["object"]]
+        c["names"] = {ref: names[ref] for ref in refs if ref in names}
+        return c
+
     for r in con.execute(CHANGES_SQL + "AND c.entity LIKE 'top:brand:%' ORDER BY c.id", (build_id,)):
-        c = _change(r)
-        history[c["brand"]].append({"date": c["date"], "build": c["build"], "before": c["before"], "after": c["after"]})
+        c = change(r)
+        history[c["brand"]].append(c)
     retailer_of = {f"org:ru:{inn}": key for key, inns in settings.retailer_inns.items() for inn in inns}
     shelf: dict[str, dict[str, int]] = defaultdict(dict)  # бренд → категория → товаров на полке
     latest = con.execute("SELECT MAX(observed_at) FROM shelf_item").fetchone()[0]
@@ -290,7 +310,8 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "lei": row["lei"],
             "status": "unknown" if row["kind"] == "ru" and row["status"] == "active" and ref[4:] not in checked_orgs
             else row["status"],
-            "top": path[-1] if stop_reason is None else None,
+            "top": path[-1] if stop_reason is None else None, "path": path,
+            "conflict": resolve.control_conflict(by_subject, ref, controlled),
             "retailer": retailer_of.get(ref),
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
                         "since": e.valid_from, "control": resolve.controlling(by_subject, ref, controlled) == e.object}
@@ -332,11 +353,23 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                            "card_url": row["card_url"] if row else None,
                            "status": snapshot.get("mark_status", {}).get(ref, _tm_status(row))})
 
+    transfers = defaultdict(list)
+    for brand, org, origin, section, number, roles, sid, archive in con.execute(
+            "SELECT t.brand_id, m.org_id, t.origin, t.section, t.decl_no, t.roles, t.source_id, r.archive "
+            "FROM declaration_transfer t JOIN maker_check m USING(brand_id, name_norm) "
+            "LEFT JOIN declaration_release r ON r.source_id = t.source_id "
+            "WHERE m.outcome = 'new_section' AND m.org_id IS NOT NULL ORDER BY t.brand_id, t.name_norm"):
+        if number and len(number) <= 64 and mask_person_inns(number) == number and re.fullmatch(r"[A-ZА-ЯЁ0-9. /-]+", number):
+            key = f"brand:{brand}|manufacturer|org:{org}"
+            transfers[key].append({"origin": origin, "section": section, "number": number,
+                                   "roles": json.loads(roles), "source": sid, "archive": archive})
+            used.add(sid)
+    niches = dict(con.execute("SELECT source_id, category_id FROM shelf_item"))
     ids = sorted(used)
     sources = [] if not ids else [
         {"id": r["id"], "url": r["url"], "kind": r["kind"], "publisher": r["publisher"],
          "published_at": r["published_at"], "retrieved_at": r["retrieved_at"], "archive_url": r["archive_url"],
-         "link_status": r["link_status"]}
+         "link_status": r["link_status"], "category": niches.get(r["id"])}
         for r in con.execute(f"SELECT * FROM source WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids)]
 
     published_edges = {e.key: e for e in edges}
@@ -396,9 +429,9 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         "edges": [{"subject": e.subject, "relation": e.relation, "object": e.object, "share": e.share_exact,
                    "level": e.level, "valid_from": e.valid_from, "checked_at": e.checked_at,
                    "rechecked_at": rechecked.get(e.key), "sources": list(e.source_ids),
-                   "declarations": declarations[e.key]} for e in edges],
+                   "declarations": declarations[e.key], "transfers": transfers[e.key]} for e in edges],
         "sources": sources,
-        "changes": [_change(r) for r in con.execute(CHANGES_SQL + "ORDER BY c.id DESC LIMIT 500", (build_id,))],
+        "changes": [change(r) for r in con.execute(CHANGES_SQL + "ORDER BY c.id DESC LIMIT 500", (build_id,))],
     }
 
 
@@ -466,7 +499,7 @@ def dataset_columns(settings=None) -> dict[str, list[dict]]:
             _col("id", "id бренда; страница — /brand/<id>/", required=True),
             _col("name", "название бренда", required=True),
             _col("kind", "вид марки", required=True,
-                 values={"maker": "марка производителя", "private_label": "собственная марка сети"}),
+                 values={"maker": "нет отметки СТМ", "private_label": "собственная марка сети"}),
             _col("categories", "ниши бренда на полке (id категорий сайта)", many=True),
             _col("retailers", "сети, где бренд продаётся", values=dict(sorted(settings.retailer_names.items())) if settings else {},
                  many=True),

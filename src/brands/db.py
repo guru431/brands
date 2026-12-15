@@ -24,6 +24,11 @@ def connect(path: Path) -> sqlite3.Connection:
                 con.execute("INSERT INTO shelf_crawl SELECT * FROM shelf_crawl_old")
                 con.execute("DROP TABLE shelf_crawl_old")
                 con.execute("CREATE INDEX shelf_crawl_category ON shelf_crawl(category_id, run_at)")
+    # При переходе сохраняем ещё доступные результаты старой изменяемой очереди.
+    if not con.execute("SELECT 1 FROM recheck_history LIMIT 1").fetchone():
+        con.execute("INSERT INTO recheck_history(edge_key, done_at, result) SELECT edge_key, done_at, result "
+                    "FROM recheck WHERE done_at IS NOT NULL AND result IS NOT NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM recheck_history)")
     return con
 
 

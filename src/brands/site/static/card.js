@@ -5,6 +5,37 @@
   var card = document.querySelector("article.card[data-graph]");
   var actions = card && card.querySelector(".chain-actions");
   if (!actions) return;
+  var picker = card.querySelector("[data-niche-picker]");
+  if (picker) {
+    var select = picker.querySelector("select"), share = card.querySelector("[data-share-text]");
+    var panels = Array.from(card.querySelectorAll("[data-niche]"));
+    function switchNiche() {
+      var url = new URL(window.location.href);
+      url.hash = "";
+      url.searchParams.set("cat", select.value);
+      panels.forEach(function (panel) {
+        panel.hidden = panel.dataset.niche !== select.value;
+        if (!panel.hidden && share) {
+          share.dataset.shareText = panel.dataset.note;
+          share.dataset.shareUrl = url.href;
+        }
+      });
+    }
+    function fromAddress() {
+      var cat = new URL(window.location.href).searchParams.get("cat");
+      select.value = panels.some(function (p) { return p.dataset.niche === cat; }) ? cat : panels[0].dataset.niche;
+      switchNiche();
+    }
+    select.addEventListener("change", function () {
+      var url = new URL(window.location.href);
+      url.searchParams.set("cat", select.value);
+      history.pushState(null, "", url);
+      switchNiche();
+    });
+    picker.hidden = false;
+    window.addEventListener("popstate", fromAddress);
+    fromAddress();
+  }
   var layer = null, graph = null, opener = null;
 
   function el(tag, cls, text) {

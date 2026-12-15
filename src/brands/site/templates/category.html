@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, bar, kpis, matrix_table, niche_tile, share_note, share_box %}
+{% from "_macros.html" import tie, link, links, bar, kpis, matrix_table, niche_tile, share_note, share_box %}
 {# марки, не поместившиеся в строку владельца: ссылка в режим изучения с фильтром ниши и владельца #}
 {% macro more_brands(more) %}{% if more %} и <a href="{{ more['url'] }}">ещё {{ more['count'] }}</a>{% endif %}{% endmacro %}
 {% block main %}
@@ -54,7 +54,7 @@
       <div class="rows">
         {% for r in market.rows %}
         <div class="rowline">
-          <div class="name">{{ link(r) }}<small class="marks">{{ links(r.brands) }}{{ more_brands(r.more) }}</small></div>
+          <div class="name">{{ link(r) }}{{ tie(r.ties) }}<small class="marks">{{ links(r.brands) }}{{ more_brands(r.more) }}</small></div>
           {{ bar(r.bar) }}
           <div class="val">{{ r.share }}<span class="pos">{{ r["items"] }}</span>{% if r.split %}<span class="pos">{{ r.split }}</span>{% endif %}</div>
         </div>
@@ -105,7 +105,7 @@
       <div class="head"><div><h2>Выборка</h2><p>По каким товарам посчитаны доли.</p></div></div>
       <dl class="sample">
         <div><dt>Магазины</dt><dd>{% for s in sample.shops %}<span{% if s.incomplete %} class="partial"{% endif %}>{{ s.name }}{% if s.incomplete %} (не дочитан){% endif %}</span>{% if not loop.last %}, {% endif %}{% else %}итогов обхода ещё нет{% endfor %}</dd></div>
-        <div><dt>Наблюдение полки</dt><dd>{% if sample.has_crawl %}последний обход — {{ sample.observed }}; {% if sample.full %}полный обход — {{ sample.full }}{% else %}полного обхода ещё не было{% endif %}{% else %}последнее наблюдение — {{ sample.observed }}{% endif %}</dd></div>
+        <div><dt>Наблюдение полки</dt><dd>последнее наблюдение — {{ sample.observed }}{% if sample.has_crawl %}. Последний обход — {{ sample.attempt }}. {% if sample.full %}Полный обход — {{ sample.full }}{% else %}Полного обхода ещё не было{% endif %}{% endif %}</dd></div>
         <div><dt>Свежие товары</dt><dd>{{ sample["items"] }}, из них с установленной группой — {{ sample.owned }}</dd></div>
         <div><dt>Проверка цепочек</dt><dd>{{ sample.chains or "цепочек владения пока нет" }}</dd></div>
       </dl>

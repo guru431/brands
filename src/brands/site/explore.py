@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-from brands import resolve
 from brands.site import market, pages, text
 from brands.site.data import Data
 
@@ -43,7 +42,7 @@ def explore_data(d: Data) -> dict:
                "ret": b["retailers"], "pl": b["private_label_of"], "tops": b["tops"], "makers": b["manufacturers"],
                "lvl": chain_level(b), "asof": b["as_of"], "stale": b["stale"], "chg": last_change(b),
                "shelf": [c for c, count in b["shelf"].items() if count > 0],
-               "basis": sorted({c["start"] for c in b["chains"]}),
+               "basis": sorted({c["start"] for c in b["chains"]}), "incomplete": pages.incomplete(b),
                "companies": sorted(set(b["manufacturers"]) |
                                    {s["ref"] for c in b["chains"] for s in c["steps"]
                                     if s["ref"].startswith("org:") and s["level"] != "unconfirmed"})}
@@ -51,7 +50,8 @@ def explore_data(d: Data) -> dict:
     edges = sorted([e["subject"], e["relation"], _object(e), e["share"], e["level"]]
                    for e in d.edges if e["relation"] != "sold_in")
     codes = sorted({o["country"] for o in d.orgs.values() if o["country"]})
-    return {"built": d.built, "categories": [d.categories[c] for c in sorted(d.categories)],
+    return {"built": d.built, "shelf_date": d.meta.get("shelf_date"), "dataset_id": d.memo.get("dataset_id"),
+            "categories": [d.categories[c] for c in sorted(d.categories)],
             "retailers": d.meta["retailers"], "ends": text.END_LABELS,
             "countries": {c: text.country_name(c) for c in codes},
             "orgs": {ref: _org(d, ref) for ref in sorted(d.orgs)}, "brands": brands, "edges": edges}
@@ -102,16 +102,9 @@ def brand_graph(d: Data, brand: dict) -> dict:
             "shelf": {c: {"name": d.categories[c]["name"], "url": d.category_url(c), "items": count,
                           "total": market.whole(d, c), "share": text.share(market.pct(count, market.whole(d, c)))}
                       for c, count in brand["shelf"].items() if c in d.categories and market.whole(d, c)},
-            "chain_meta": [{"start": c["start"], "open": _open(c), "top": c.get("top"),
+            "chain_meta": [{"start": c["start"], "open": pages.open_chain(c), "top": c.get("top"),
                             "stop_reason": c.get("stop_reason")} for c in brand["chains"]],
             "category": {"name": d.categories[category]["name"], "url": d.category_url(category)} if category else None}
-
-
-def _open(chain: dict) -> bool:
-    """Цепочка не доведена до конца: конец из тех, что ещё заполняются (не исследовано, акционеры не раскрыты,
-    иностранный владелец не прослежен), или конца нет вовсе (кроме совместного владения)."""
-    ends = [s["ref"] for s in chain["steps"] if s["kind"] == "end"]
-    return any(e in resolve.FILLABLE for e in ends) or (not ends and not chain["joint"])
 
 
 def explore_page(d: Data) -> dict:
@@ -122,7 +115,9 @@ def explore_page(d: Data) -> dict:
         rows.append({"brand": pages.brand_link(d, b["id"]),
                      "categories": [d.categories[c]["name"] for c in b["categories"] if c in d.categories],
                      "makers": [pages.org_link(d, m) for m in b["manufacturers"]], "owners": owners,
-                     "as_of": text.ru_date(b["as_of"])})
+                     "as_of": text.ru_date(b["as_of"]), "stale": b["stale"],
+                     "basis": ", ".join([pages.START_LABELS[k] for k in sorted({c["start"] for c in b["chains"]})]
+                                        or ["Цепочки нет"]) + (" · цепочка не завершена" if pages.incomplete(b) else "")})
     return {"path": "/explore/", "title": "Все бренды: владельцы, категории, страны",
             "description": "Режим изучения: фильтры по категории, владельцу, стране и сети; список, таблица и граф.",
             "rows": rows, "jsonld": [], "indexable": True, "lastmod": d.built}

@@ -9,10 +9,10 @@
                        kind: "Тип", lvl: "Достоверность цепочки", basis: "Основание ответа", shelf: "Свежая полка",
                        chg: "Изменения" };
   var VALUE_LABELS = {
-    kind: { maker: "Бренд производителя", pl: "Собственная марка сети" },
+    kind: { maker: "Нет отметки СТМ", pl: "Собственная марка сети" },
     lvl: { registry: "реестр", company_report: "отчёт компании", press: "пресса", none: "не установлен" },
     basis: Core.BASIS,
-    shelf: { unknown: "Владелец не установлен" },
+    shelf: { fresh: "Все марки на полке", unknown: "Владелец не установлен" },
     chg: { "1": "Владелец менялся за 12 месяцев" }
   };
   var TYPES = [["brands", "Бренды"], ["companies", "Компании"], ["groups", "Группы"]];
@@ -26,7 +26,7 @@
   };
   var GRAPH_LIMIT = 300, OWNERS_SHOWN = 10;
   var ix, state, pending = null, graph = null, ownersAll = false, ownersQuery = "";
-  var choosingPair = false, compared = new Set();
+  var choosingPair = false, compared = new Set(), skipped = [];
   var ui = {};
 
   function el(tag, cls, text) {
@@ -60,6 +60,7 @@
   function active(s) { return Core.FACETS.reduce(function (n, f) { return n + s[f].length; }, 0); }
 
   function setState(next) {
+    skipped = [];
     state = next;
     history.replaceState(null, "", location.pathname + location.search + Core.formatState(state));
     render();
@@ -138,7 +139,10 @@
     ui.view = el("div", "view");
     ui.view.id = "kv-view";
     ui.view.setAttribute("role", "tabpanel");
-    ui.results.append(ui.count, ui.view);
+    ui.notice = el("div", "selection-note");
+    ui.compare = el("div", "compare-selection");
+    ui.compare.setAttribute("aria-live", "polite");
+    ui.results.append(ui.count, ui.notice, ui.view, ui.compare);
     ui.body.append(ui.facets, ui.results);
     app.append(ui.top, ui.body);
     document.addEventListener("keydown", function (ev) {
@@ -302,6 +306,9 @@
   function rowsFor(brands) {
     var rows = state.type === "companies" ? Core.companyRows(ix, brands)
       : state.type === "groups" ? Core.groupRows(ix, brands) : Core.brandRows(ix, brands);
+    if (state.type === "brands" && state.cat.length === 1) rows.forEach(function (row) {
+      if ((ix.brandById[row.id].shelf || []).includes(state.cat[0])) row.url += "?cat=" + encodeURIComponent(state.cat[0]);
+    });
     return Core.sortRows(rows, state.sort);
   }
 
@@ -320,23 +327,66 @@
         setState(s);
       }, "link"));
     }
-    if (state.type === "brands" && state.view !== "graph" && rows.length >= 2) {
+    ui.notice.textContent = "";
+    if (skipped.length) {
+      var warning = el("p", "sample-alert", "Пропущены условия ссылки — " + skipped.join(", ") + ". " + filters());
+      warning.setAttribute("role", "alert");
+      var status = el("span", "share-status");
+      warning.append(" ", btn("Скопировать действующую ссылку", function () {
+        copySelection(address(), status);
+      }), status);
+      ui.notice.appendChild(warning);
+    }
+    if (state.country.length || state.owner.length) {
+      var multi = brands.filter(function (b) { return b.tops.length > 1; });
+      if (multi.length) {
+        var info = el("details");
+        info.appendChild(el("summary", "", "Условия применяются к марке. В выборку входят все её группы, даже из других стран."));
+        multi.forEach(function (b) {
+          var line = el("p", "small", b.n + " — ");
+          b.tops.forEach(function (ref, i) {
+            var o = ix.orgs[ref];
+            if (!o) return;
+            if (i) line.append(" · ");
+            line.appendChild(el(state.owner.includes(o.s) ? "strong" : "span", "", o.n));
+            line.append(" — ");
+            line.appendChild(el(state.country.includes(o.c) ? "strong" : "span", "", ix.data.countries[o.c] || o.c || "страна неизвестна"));
+          });
+          info.appendChild(line);
+        });
+        ui.notice.appendChild(info);
+      }
+    }
+    if (choosingPair || (state.type === "brands" && state.view !== "graph" && rows.length >= 2)) {
       ui.count.appendChild(document.createTextNode(" · "));
       ui.count.appendChild(btn(choosingPair ? "Отменить сравнение" : "Выбрать две марки для сравнения", function () {
         choosingPair = !choosingPair;
         compared.clear();
         render();
       }, "link"));
-      ui.compare = el("span", "compare-selection");
-      ui.count.appendChild(ui.compare);
-      updatePairLink();
     }
+    updatePairLink();
   }
 
-  function updatePairLink() {
-    if (!ui.compare) return;
+  function updatePairLink(replacement) {
     ui.compare.textContent = "";
-    if (compared.size !== 2) return;
+    ui.compare.hidden = !choosingPair;
+    if (!choosingPair) return;
+    if (replacement) ui.compare.append("Какую марку заменить на «" + replacement.name + "»?");
+    else if (!compared.size) ui.compare.append("Отметьте две марки");
+    compared.forEach(function (id) {
+      var name = ix.brandById[id].n;
+      ui.compare.appendChild(btn((replacement ? "Заменить " : "Убрать ") + name, function () {
+        compared.delete(id);
+        if (replacement) compared.add(replacement.id);
+        render();
+      }, "link"));
+    });
+    ui.compare.appendChild(btn("Отмена", function () {
+      if (replacement) updatePairLink();
+      else { choosingPair = false; compared.clear(); render(); }
+    }, "link"));
+    if (replacement || compared.size !== 2) return;
     var pair = Array.from(compared);
     var open = link("Сравнить выбранные марки", "/compare/#a=" + encodeURIComponent(pair[0]) +
                     "&b=" + encodeURIComponent(pair[1]));
@@ -354,7 +404,7 @@
     input.checked = compared.has(row.id);
     input.setAttribute("aria-label", "Выбрать для сравнения " + row.name);
     input.addEventListener("change", function () {
-      if (input.checked && !compared.has(row.id) && compared.size === 2) { input.checked = false; return; }
+      if (input.checked && !compared.has(row.id) && compared.size === 2) { input.checked = false; updatePairLink(row); return; }
       if (input.checked) compared.add(row.id);
       else compared.delete(row.id);
       updatePairLink();
@@ -374,7 +424,7 @@
                                            : "Владелец не установлен"));
         var tags = el("div", "tags");
         if (r.stale) tags.appendChild(el("span", "tag stale", "устарело"));
-        if (r.bymaker) tags.appendChild(el("span", "tag", "по производителю"));
+        if (r.basis) tags.appendChild(el("span", "tag", r.basis));
         if (r.pl) tags.appendChild(el("span", "tag", "СТМ"));
         if (tags.childNodes.length) li.appendChild(tags);
       } else {
@@ -386,10 +436,33 @@
     ui.view.appendChild(ul);
   }
 
+  function address() { return location.origin + location.pathname + Core.formatState(state); }
+  function filters() {
+    var parts = [];
+    Core.FACETS.forEach(function (f) {
+      var labels = { cat: ix.catName, country: ix.data.countries, ret: ix.data.retailers }[f] || VALUE_LABELS[f];
+      if (state[f].length) parts.push(FACET_LABELS[f] + " — " + state[f].map(function (v) {
+        return f === "owner" ? ownerLabel(v) : labels[v];
+      }).join(", "));
+    });
+    return parts.join(" · ") || "Все строки без фильтров";
+  }
+  function copySelection(text, status) {
+    window.KvShare.copy(text, status, { done: "Скопировано.", manual: "Скопируйте из поля", label: "Выборка", multiline: true });
+  }
   function renderTable(rows) {
     var cols = COLUMNS[state.type], key = state.sort.replace(/^-/, ""), desc = state.sort.charAt(0) === "-";
     var bar = el("p", "table-bar");
     bar.appendChild(btn("Скачать CSV", function () { download(cols, rows); }));
+    var status = el("span", "share-status");
+    status.setAttribute("aria-live", "polite");
+    bar.append(" ", btn("Скопировать описание выборки", function () {
+      var sort = cols.find(function (c) { return c[0] === key; });
+      copySelection([TYPES.find(function (t) { return t[0] === state.type; })[1] + " · строк " + rows.length,
+        filters(), "Сортировка — " + sort[1] + (desc ? " по убыванию" : " по возрастанию"),
+        "Полка — " + (ruDate(ix.data.shelf_date) || "нет наблюдений"), "Набор данных — " + ix.data.dataset_id,
+        address()].join("\n"), status);
+    }), status);
     var wrap = el("div", "table-wrap"), table = el("table", "explore-table"), thead = el("thead"), tr = el("tr");
     cols.forEach(function (c) {
       var th = el("th");
@@ -411,7 +484,10 @@
         var td = el("td");
         if (i === 0 && choosingPair && state.type === "brands") td.appendChild(compareCheck(r));
         var value = r[c[0]] === undefined || r[c[0]] === null ? "" : String(r[c[0]]);
+        if (!value && ["maker", "owner", "group"].includes(c[0])) value = "не установлен";
         td.appendChild(i === 0 ? link(r.name, r.url) : document.createTextNode(c[0] === "asof" ? ruDate(value) : value));
+        if (c[0] === "owner") td.appendChild(el("div", "small muted", r.basis));
+        if (c[0] === "asof" && r.stale) td.append(" ", el("span", "tag stale", "устарело"));
         row.appendChild(td);
       });
       tbody.appendChild(row);
@@ -466,11 +542,26 @@
     if (next) next.focus();
   }
 
-  fetch(app.dataset.src, { credentials: "same-origin" })
+  function readAddress() {
+    var raw = Core.parseHash(location.hash);
+    state = Core.cleanState(ix, Core.parseState(location.hash));
+    if (!COLUMNS[state.type].some(function (c) { return c[0] === state.sort.replace(/^-/, ""); })) state.sort = "name";
+    skipped = [];
+    Object.keys(raw).forEach(function (f) {
+      if (Core.FACETS.includes(f)) {
+        raw[f].split(",").forEach(function (v) {
+          if (!state[f].includes(v)) skipped.push(FACET_LABELS[f] + " (" + v + ")");
+        });
+      } else if (!["type", "view", "sort"].includes(f) || state[f] !== raw[f]) skipped.push(f + "=" + raw[f]);
+    });
+  }
+
+  function load() {
+    return fetch(app.dataset.src, { credentials: "same-origin" })
     .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
     .then(function (data) {
       ix = Core.index(data);
-      state = Core.cleanState(ix, Core.parseState(location.hash));
+      readAddress();
       skeleton();
       render();
       try {
@@ -482,7 +573,7 @@
       } catch (err) { /* хранилище недоступно */ }
       window.addEventListener("hashchange", function () {
         if (pending) closeDrawer(false);
-        state = Core.cleanState(ix, Core.parseState(location.hash));
+        readAddress();
         render();
       });
       // серверная таблица прячется только после удачной отрисовки: упавший render() не оставит пустую страницу
@@ -490,5 +581,12 @@
       document.getElementById("explore-hint").hidden = true;
       app.hidden = false;
     })
-    .catch(function () { /* данные не загрузились или не отрисовались — серверная таблица остаётся */ });
+    .catch(function () {
+      var hint = document.getElementById("explore-hint");
+      hint.textContent = "Не удалось загрузить каталог. Показаны все марки, фильтры из ссылки не применены. ";
+      hint.setAttribute("role", "alert");
+      hint.appendChild(btn("Повторить загрузку", load));
+    });
+  }
+  load();
 })();

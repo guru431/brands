@@ -157,6 +157,8 @@ def review_priorities(con: sqlite3.Connection, settings, *, limit: int | None = 
         for mark in brand["trademarks"]:
             if mark["level"] == "unconfirmed":
                 affected[f"brand:{brand['id']}|uses_trademark|{mark['ref']}"].add(brand["id"])
+    displayed = {key: set(ids) for key, ids in affected.items()}
+    slugs = {org["id"]: org["slug"] for org in data["orgs"]}
     for edge in edges:
         if edge.relation in ("owner", "chain_end") and edge.subject in by_org:
             affected[edge.key].update(by_org[edge.subject])
@@ -173,7 +175,9 @@ def review_priorities(con: sqlite3.Connection, settings, *, limit: int | None = 
         latest = e.checked_at[:10] if e else "—"
         niches = sorted({c for b in ids for c in brands[b]["shelf"] if c in settings.categories})
         routes = [f"[{_cell(brands[b]['name'])}](/brand/{b}/#edge-{resolve.edge_id(key)})"
-                  if b in affected[key] else f"[{_cell(brands[b]['name'])}](/brand/{b}/)" for b in sorted(ids)]
+                  if b in displayed.get(key, ()) else f"[{_cell(brands[b]['name'])}](/brand/{b}/)" for b in sorted(ids)]
+        if e and e.subject in slugs and not displayed.get(key):
+            routes.append(f"[Звено компании](/company/{slugs[e.subject]}/#edge-{resolve.edge_id(key)})")
         lines += [f"- {reports.describe(con, key)}. Свежих товаров: {items}. Проверка: {latest}.",
                   "  Марки: " + (", ".join(routes) or "—"),
                   "  Ниши: " + (", ".join(settings.categories[c].name for c in niches) or "—"),
@@ -189,30 +193,45 @@ def review_build(con: sqlite3.Connection, settings, build_id: int, limit: int | 
     if base is None:
         raise ValueError("нет принятой сборки для сравнения")
     before, after = (resolve.load_build_tops(con, i) for i in (base, build_id))
-    changed = [b for b in before.keys() | after.keys() if before.get(b) != after.get(b)]
     shelf = dict(con.execute("SELECT 'brand:' || brand_id, COUNT(*) FROM shelf_item WHERE observed_at >= ? GROUP BY brand_id",
                              (resolve.shelf_cutoff(con),)))
     changes = {r[0] for r in con.execute("SELECT substr(entity, 6) FROM change_log WHERE build_id = ? AND entity LIKE 'edge:%'",
                                         (build_id,))}
-    old_edges, next_edges = (resolve.load_build_edges(con, i) for i in (base, build_id))
-    old_index, next_index = resolve.index(old_edges), resolve.index(next_edges)
-    lines = [f"# Сборка {build_id} относительно принятой сборки {base}", ""]
+    affected = defaultdict(set)
+    versions = []
+    for version, tops in ((base, before), (build_id, after)):
+        edges = resolve.load_build_edges(con, version)
+        versions.append({e.key: e for e in edges})
+        index = resolve.index(edges)
+        stats = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (version,)).fetchone()[0])
+        controlled = frozenset(map(tuple, stats.get("consolidated", ())))
+        for ref in tops:
+            relevant = {ref}
+            relevant.update(e.object for e in index.get(ref, ()) if e.relation == "uses_trademark")
+            for start in resolve.brand_starts(index, ref)[1]:
+                relevant.update(resolve.walk_up(index, start, controlled))
+            for subject in relevant:
+                affected[ref].update(e.key for e in index.get(subject, ()) if e.key in changes)
+
+    def describe_edge(key):
+        old, new = (v.get(key) for v in versions)
+        action = "снято" if not new else "добавлено" if not old else "изменено"
+        values = [f"{e.level}" + (f" {e.share_exact:g}%" if e.share_exact is not None else "") if e else "—"
+                  for e in (old, new)]
+        ids = sorted({i for e in (old, new) if e for i in e.source_ids})
+        urls = con.execute(f"SELECT url FROM source WHERE id IN ({', '.join('?' * len(ids))}) ORDER BY id", ids)
+        sources = ", ".join(f"[источник]({r[0]})" for r in urls) or "—"
+        return f"{action}: {reports.describe(con, key)}. {' → '.join(values)}. Источники: {sources}."
+
+    changed = [b for b in before.keys() | after.keys() if before.get(b) != after.get(b) or affected[b]]
+    lines = [f"# Сборка {build_id} относительно принятой сборки {base}", "", f"Изменено связей: {len(changes)}."]
     for ref in sorted(changed, key=lambda b: (-shelf.get(b, 0), b))[:limit]:
         old, new = (entry.get(ref, ("none", []))[1] for entry in (before, after))
         lines += [f"- {ref[6:]} — свежих товаров: {shelf.get(ref, 0)}.",
                   f"  Группа: {', '.join(old) or '—'} → {', '.join(new) or '—'}."]
-        relevant = {ref}
-        for index, version in ((old_index, base), (next_index, build_id)):
-            stats = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (version,)).fetchone()[0])
-            controlled = frozenset(map(tuple, stats.get("consolidated", ())))
-            relevant.update(e.object for e in index[ref] if e.relation == "uses_trademark")
-            for start in resolve.brand_starts(index, ref)[1]:
-                relevant.update(resolve.walk_up(index, start, controlled))
-        for edge in {e.key: e for e in old_edges + next_edges if e.key in changes and e.subject in relevant}.values():
-            marks = ", ".join("?" * len(edge.source_ids))
-            urls = [r[0] for r in con.execute(f"SELECT url FROM source WHERE id IN ({marks}) ORDER BY id", edge.source_ids)]
-            sources = ", ".join(f"[источник]({url})" for url in urls) or "—"
-            lines.append(f"  {reports.describe(con, edge.key)}. Источники: {sources}.")
+        lines.extend("  " + describe_edge(key) for key in sorted(affected[ref]))
+    detached = changes.difference(*affected.values())
+    lines.extend("- " + describe_edge(key) for key in sorted(detached)[:limit])
     return "\n".join(lines) + "\n"
 
 

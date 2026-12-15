@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 
-from brands import clock, store
+from brands import clock, problems, store
 from brands.db import tx
 from brands.http import FetchError
 from brands.norm import is_generic, match_key, org_query
@@ -44,6 +45,7 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
     # бренд и производитель в карточке от магазина не зависят, а адрес с другим shopCode мимо кеша: пара
     # (карточка, категория) читается за прогон один раз — категория бренда по-прежнему берётся из каждой категории
     read: set[tuple[str, str]] = set()
+    failures = Counter()
     run_at = clock.now_iso()
     for shop in settings.magnit_shops:
         for cat_path, category_id in settings.magnit_categories.items():
@@ -86,10 +88,22 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                 counts["card_errors"] = counts.get("card_errors", 0) + card_errors
                 counts["errors"] += card_errors
                 reason = reason or "card_error"
+            if reason:
+                failures[reason] += 1
             with tx(con):
                 con.execute("INSERT INTO shelf_crawl(run_at, shop, category_id, path, pages, products, complete, reason) "
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             (run_at, shop, category_id, cat_path, page, len(seen), int(reason is None), reason))
+    pairs = len(settings.magnit_shops) * len(settings.magnit_categories)
+    if pairs and failures.total() == pairs and counts["errors"] and not read:
+        latest = con.execute("SELECT max(observed_at) FROM shelf_item").fetchone()[0]
+        reason, number = failures.most_common(1)[0]
+        problems.report(settings, "source:shelf", "Магнит: сорван обход полки",
+                        f"Без результата все пары магазина и категории ({pairs}). "
+                        f"Основная причина — {reason} ({number}). Последние данные — {latest[:10] if latest else 'нет'}.",
+                        "Проверить shelf_crawl, выбранный магазин и разметку каталога.")
+    elif pairs and (read or failures.total() < pairs):
+        problems.clear(settings, "source:shelf")
     return counts
 
 

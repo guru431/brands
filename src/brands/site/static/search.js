@@ -35,7 +35,7 @@
       })
     ]).then(function (res) {
       engine = new MiniSearch({
-        fields: ["n", "a", "i"], storeFields: ["t", "n", "u", "s", "short"], processTerm: norm,
+        fields: ["n", "a", "i"], storeFields: ["t", "n", "u", "s", "short", "i", "legal"], processTerm: norm,
         searchOptions: {
           processTerm: norm, boost: { n: 2 },
           prefix: function (term) { return !digits(term); },
@@ -49,6 +49,12 @@
     loading.catch(function () { loading = null; });
     return loading;
   }
+  window.KvBrandSearch = function (q) {
+    return load().then(function (index) {
+      return index.search(q).filter(function (item) { return item.t === "b"; }).slice(0, 5);
+    });
+  };
+
   function preload() { load().catch(function () {}); }
 
   function select(i, scroll) {
@@ -120,14 +126,23 @@
       if (q.length === 1) found = found.filter(function (r) {
         return r.t === "b" && [r.n].concat(r.short || []).some(function (n) { return norm(n) === norm(q); });
       });
+      function priority(r) {
+        if (r.i === q) return 0;
+        var exact = [r.n, r.legal].some(function (n) {
+          return n && norm(n.replace(/\s+/g, " ").trim()) === norm(q.replace(/\s+/g, " "));
+        });
+        if (exact) return r.t === "o" ? 1 : 2;
+        return 3;
+      }
+      found.sort(function (a, b) { return priority(a) - priority(b) || b.score - a.score; });
       found = found.slice(0, 10);
-      found.sort(function (a, b) { return ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
+      found.sort(function (a, b) { return priority(a) - priority(b) || ORDER[a.t] - ORDER[b.t] || b.score - a.score; });
       render(found);
       say(found.length ? "found" : "none", found.length);
     }).catch(function () { if (my === seq) { render([]); say("error"); } });
   }
 
-  input.addEventListener("focus", preload);
+  input.addEventListener("focus", function () { if (input.value.trim()) search(); else preload(); });
   input.addEventListener("input", search);
   input.addEventListener("keydown", function (ev) {
     if (ev.key === "ArrowDown" && items.length) { ev.preventDefault(); select((active + 1) % items.length, true); }

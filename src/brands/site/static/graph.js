@@ -124,11 +124,13 @@ window.KvGraph = (function () {
     function themed() {
       return style(cssVar(box, "--fg", "#1b1f24"), cssVar(box, "--muted", "#5b6470"), cssVar(box, "--accent", "#0b5cad"));
     }
-    var cy = window.cytoscape({ container: canvas, elements: [], minZoom: 0.2, maxZoom: 1.8, style: themed() });
+    var cy = window.cytoscape({ container: canvas, elements: [], minZoom: 0.00001, maxZoom: 1.8, style: themed() });
     // смена темы (ui.js): только новая таблица стилей — масштаб, раскладка и раскрытые узлы остаются
     function retheme() { cy.style(themed()); }
     document.addEventListener("kv-theme", retheme);
-    bar.appendChild(button("Вписать", function () { cy.fit(undefined, 16); }));
+    bar.appendChild(button("Вписать", function () { panel.hidden = true; fit(); }));
+    var observer = window.ResizeObserver && new window.ResizeObserver(fit);
+    if (observer) observer.observe(canvas);
     var picker = el("select"), label = el("label", "", "Узел графа ");
     label.appendChild(picker);
     bar.appendChild(label);
@@ -168,7 +170,15 @@ window.KvGraph = (function () {
       // слева направо — только в заметно широком контейнере; в карточке и на телефоне бренд внизу, группа наверху
       var wide = canvas.clientWidth > canvas.clientHeight * 1.6;
       cy.layout({ name: "dagre", rankDir: opts.rankDir || (wide ? "LR" : "BT"), nodeSep: 18, rankSep: 46, padding: 16,
-                  fit: true }).run();
+                  fit: false }).run();
+      fit();
+    }
+    function fit() {
+      cy.resize();
+      var bounds = cy.elements().boundingBox();
+      cy.minZoom(Math.max(0.00001, Math.min(0.2, (canvas.clientWidth - 32) / bounds.w,
+                                           (canvas.clientHeight - 32) / bounds.h)));
+      cy.fit(undefined, 16);
     }
     function nodeOf(id) { return current.nodes.filter(function (n) { return n.id === id; })[0]; }
     function show(id) {
@@ -179,6 +189,10 @@ window.KvGraph = (function () {
       var title = el("p", ""), name = el(n.u ? "a" : "strong", "", n.n), actions = el("p", "");
       if (n.u) name.href = n.u;
       title.appendChild(name);
+      actions.appendChild(button("Приблизить", function () {
+        panel.hidden = true;
+        cy.fit(cy.getElementById(id), 36);
+      }));
       if (n.t === "org" || n.t === "brand") {
         var open = button("Раскрыть", function () { expand(id, open); });
         actions.appendChild(open);
@@ -236,7 +250,11 @@ window.KvGraph = (function () {
       resetPanel();
     }
     function hide(id) { hidden.add(id); delete added[id]; resetPanel(); }
-    return { destroy: function () { document.removeEventListener("kv-theme", retheme); cy.destroy(); } };
+    return { destroy: function () {
+      if (observer) observer.disconnect();
+      document.removeEventListener("kv-theme", retheme);
+      cy.destroy();
+    } };
   }
 
   return { load: load, json: json, mount: mount };

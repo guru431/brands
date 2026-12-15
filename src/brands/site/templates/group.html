@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import link, links, bar, kpis, scheme_view, share_note, share_box %}
+{% from "_macros.html" import tie, link, links, bar, kpis, scheme_view, share_note, share_box %}
 {% block main %}
 <article class="wide">
   <p class="crumbs"><a href="/companies/">Компании</a> / {{ card.name }}</p>
@@ -7,7 +7,7 @@
     <h1>{{ card.name }}</h1>
     {% if card.sub %}<p class="sub">{{ card.sub }}</p>{% endif %}
     <p class="tags">
-      {% if niches %}<span class="tag">№ {{ card.rank }} по доле полки</span>{% endif %}
+      {% if niches %}<span class="tag">№ {{ card.rank }} по доле полки</span>{{ tie(card.ties) }}{% endif %}
       {% if registry %}<span class="tag">в реестре: {{ registry }}</span>{% endif %}
     </p>
     <p class="muted">Верхнее юрлицо группы: {{ link(company) }}. В группе {{ total }}.
@@ -29,7 +29,7 @@
           <div class="rowline">
             <div class="name">{{ link(n.niche) }}<small>{% for b in n.brands %}{{ b.name }}{% if not loop.last %}, {% endif %}{% endfor %}</small></div>
             {{ bar(n.bar) }}
-            <div class="val">{{ n.share }}<span class="pos">{{ n.pos }}</span></div>
+            <div class="val">{{ n.share }}<span class="pos">{{ n.pos }}</span>{{ tie(n.ties) }}</div>
           </div>
           {% endfor %}
         </div>

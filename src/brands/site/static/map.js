@@ -116,7 +116,7 @@
       if (!r.ok) throw new Error("map/index.json: HTTP " + r.status);
       return r.json();
     }).then(function (rows) {
-      rows.forEach(function (e, i) { e.i = i; e.key = norm(e.n); byKey[e.t + "=" + e.k] = e; });
+      rows.forEach(function (e, i) { e.i = i; e.keys = [e.n].concat(e.aliases || []).map(norm); byKey[e.t + "=" + e.k] = e; });
       entries = rows;
     });
     // сбой (сеть, 5xx) не запоминается: следующий фокус, ввод или «Повторить» загрузят индекс заново
@@ -126,9 +126,12 @@
 
   /* Совпадение: 0 — полное, 1 — начало названия, 2 — начало слова, 3 — внутри слова; нет — −1. */
   function rank(e, q) {
-    var at = e.key.indexOf(q);
-    if (at < 0) return -1;
-    return e.key === q ? 0 : at === 0 ? 1 : e.key.charAt(at - 1) === " " ? 2 : 3;
+    var best = 4;
+    e.keys.forEach(function (key) {
+      var at = key.indexOf(q);
+      if (at >= 0) best = Math.min(best, key === q ? 0 : at === 0 ? 1 : key.charAt(at - 1) === " " ? 2 : 3);
+    });
+    return best === 4 ? -1 : best;
   }
   function match(text) {
     var q = norm(text), out = [];
@@ -213,7 +216,9 @@
     var w = narrow.matches ? W : width(), k = w / W;
     view.scrollLeft = toward(left(w) + e.x * k, e.w * k, view.clientWidth);
     view.scrollTop = toward(MARGIN / 2 + e.y * k, e.h * k, view.clientHeight);
-    view.scrollIntoView({ block: "nearest" });
+    var header = document.querySelector("header.top");
+    if (header) picked.style.scrollMarginTop = (header.getBoundingClientRect().height + 8) + "px";
+    picked.scrollIntoView({ block: "start" });
   }
   function light(el) { el.classList.add("on"); lit.push(el); }
   function unlight() {
@@ -306,7 +311,13 @@
         input.value = e.n;
         show(place ? Object.assign({}, e, place) : e);
       }
-    }).catch(function () { if (location.hash === hash) { again = fromHash; say("error"); } });
+    }).catch(function () {
+      if (location.hash !== hash) return;
+      var fallback = treeKey && group(treeKey);
+      if (fallback) show(fallback);
+      again = fromHash;
+      say("error");
+    });
   }
 
   input.addEventListener("focus", function () { load().catch(function () {}); });

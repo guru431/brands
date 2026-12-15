@@ -26,7 +26,7 @@ def search_index(d: Data) -> list[dict]:
         org = d.orgs[ref]
         name = d.name(ref)  # читаемое написание; реестровое — среди написаний для поиска
         variants = _variants(name, org["name"], org["name_en"])
-        docs.append({"id": f"o:{org['slug']}", "t": "o", "n": name, "a": variants, "i": org["inn"] or "",
+        docs.append({"id": f"o:{org['slug']}", "t": "o", "n": name, "legal": org["name"], "a": variants, "i": org["inn"] or "",
                      "u": d.org_url(ref), "s": text.country_name(org["country"])})
         if ref in d.groups:
             docs.append({"id": f"g:{org['slug']}", "t": "g", "n": name, "a": variants, "i": "",

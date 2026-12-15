@@ -105,15 +105,21 @@ def _current_period(quote: str, before: str, as_of: str | None) -> bool:
     if as_of is None:
         return True
     cutoff = dt.date.fromisoformat(as_of)
+    # При повторе строки в сравнительных таблицах берём ближайшую датировку её шапки.
+    # Период самой строки проверяем отдельно (владение могло уже закончиться).
     periods = [(start, end) for match in _PERIOD.finditer(quote)
-               if (start := _date(match[1])) is not None and (end := _date(match[2])) is not None]
+               if (start := _date(match[1])) and (end := _date(match[2]))]
     if periods and not any(start <= cutoff <= end for start, end in periods):
         return False
-    window = before + quote
-    snapshots = [date for match in _AS_OF.finditer(window)
-                 if (match.start() >= len(before) or HEADER_WORDS.search(window[:match.start()]))
-                 and (date := _date(match[1])) is not None]
-    return not snapshots or snapshots[-1] == cutoff
+    dates = [(m.start(), date == cutoff) for m in _AS_OF.finditer(quote) if (date := _date(m[1]))]
+    if dates:
+        return dates[-1][1]
+    if not HEADER_WORDS.search(before + quote):
+        return True
+    dates = [(m.start(), date == cutoff) for m in _AS_OF.finditer(before) if (date := _date(m[1]))]
+    dates.extend((m.start(), start <= cutoff <= end) for m in _PERIOD.finditer(before)
+                 if (start := _date(m[1])) and (end := _date(m[2])))
+    return not dates or max(dates)[1]
 
 
 def accept(holder: Holder, text: str, *, as_of: str | None = None) -> bool:

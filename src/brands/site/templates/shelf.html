@@ -14,7 +14,7 @@
 
   <section class="block tight" id="catalog">
     <div class="head"><div><h2>Разделы и ниши</h2>
-      <p>{% if market %}У каждой ниши — число брендов и товаров на полке.{% else %}У каждой ниши — число брендов.{% endif %}</p></div></div>
+      <p>{% if market %}Считаем марки и товары на свежей полке. Марки без свежих наблюдений остаются в справочнике.{% else %}У каждой ниши — число брендов.{% endif %}</p></div></div>
     <div class="catalog">
       {% for c in catalog %}
       <div class="panel pad">

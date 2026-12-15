@@ -557,15 +557,18 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-
 .graph-inline .graph-box { height: max(60vh, min(600px, calc(100vh - 56px))); min-height: 320px; }
 .graph-layer { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: var(--surface);
   padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
-.graph-layer .graph-box { flex: 1; min-height: 0; }
+.graph-layer .graph-box { flex: 1; min-height: 0; overflow-y: auto; }
 body.graph-open { overflow: hidden; }
 .graph-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px;
   border-bottom: 1px solid var(--line); }
 .graph-box { position: relative; display: flex; flex-direction: column; }
 .graph-box > .empty { margin: 12px; }
+.graph-bar label, .graph-bar select { min-width: 0; max-width: 100%; }
+.graph-bar label { flex: 1; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.graph-bar select { flex: 1 1 160px; }
 .graph-bar { display: flex; gap: 8px; padding: 6px 8px; }
-.graph-canvas { flex: 1; min-height: 200px; }
-.graph-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 10px; font-size: 0.85rem;
+.graph-canvas { overflow: hidden; min-width: 0; flex: 1; min-height: 160px; }
+.graph-legend { max-height: 18vh; overflow-y: auto; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 10px; font-size: 0.85rem;
   border-top: 1px solid var(--line); color: var(--muted); }
 .graph-legend .sw { display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px;
   border: 2px solid; border-radius: 3px; }
@@ -577,6 +580,20 @@ body.graph-open { overflow: hidden; }
 /* Режим изучения (explore.js) */
 .explore h1, .compare h1, .page-title { margin: 30px 0 14px; }
 .table-wrap { overflow-x: auto; }
+.data-source, .selection-note, .compare-selection { overflow-wrap: anywhere; }
+[data-niche-picker] select { max-width: 100%; }
+.compare-selection { position: sticky; bottom: 0; z-index: 3; background: var(--surface);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px;
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-lift); }
+.compare-selection button { max-width: 100%; overflow-wrap: anywhere; }
+.compare-shelf { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.compare-shelf th, .compare-shelf td { padding: 8px; text-align: left; vertical-align: top;
+  overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+@media (max-width: 600px) {
+  .compare-shelf thead { display: none; }
+  .compare-shelf tr, .compare-shelf th, .compare-shelf td { display: block; }
+  .compare-shelf td::before { content: attr(data-brand); display: block; font-weight: 650; }
+}
 .explore-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
 .explore-table th, .explore-table td { text-align: left; vertical-align: top; padding: 8px 10px;
   border-bottom: 1px solid var(--line); }
@@ -593,7 +610,7 @@ body.graph-open { overflow: hidden; }
 .seg label:last-of-type span { border-radius: 0 10px 10px 0; }
 .seg input:checked + span { background: var(--ink); color: var(--page); border-color: var(--ink); font-weight: 600; }
 .seg input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
-.explore-body { display: grid; grid-template-columns: 260px 1fr; gap: 24px; align-items: start; }
+.explore-body { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 24px; align-items: start; }
 .facets { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; }
 .facets fieldset { margin: 0 0 14px; padding: 0; border: 0; }
 .facets legend { font-weight: 600; margin: 0 0 4px; padding: 0; }

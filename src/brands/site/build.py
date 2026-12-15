@@ -119,8 +119,8 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
         w.page("brand.html", page)
         items = []
         for change in reversed(pages.owner_history(brand)):
-            names = ", ".join(d.name(ref) for ref in change["after"]) or "группа не установлена"
-            items.append({"text": f"{brand['name']} — {names}", "url": page["path"], "pub_date": _rfc822(change["date"]),
+            item = pages.describe_change(d, change)
+            items.append({"text": item["text"], "url": page["path"], "pub_date": _rfc822(change["date"]),
                           "guid": f"brand:{brand['id']}:{change['build']}"})
         w.text("rss.xml", f"{page['path']}rss.xml", items=items, feed_name=brand["name"], feed_path=page["path"])
         w.file(f"/brand/{brand['id']}/graph.json", _json(explore.brand_graph(d, brand)))

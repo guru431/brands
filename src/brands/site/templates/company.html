@@ -6,6 +6,8 @@
   <div class="pagehead">
     <h1>{{ title }}</h1>
     {% if org.name_en %}<p class="sub">{{ org.name_en }}</p>{% endif %}
+    {% if org.conflict %}<p role="note">Источники расходятся в том, кто контролирует компанию. Выбрать одного владельца нельзя.</p>{% endif %}
+    {% if upper %}<p>Путь к верхней группе — {% for o in path_up %}{{ link(o) }}{% if not loop.last %} → {% endif %}{% endfor %}. <a href="{{ upper }}">Все марки группы</a></p>{% endif %}
     {% if group %}
     <p><a href="{{ group.url }}">Все бренды и компании группы →</a></p>
     {% endif %}
@@ -18,12 +20,12 @@
         {% if owners or ends %}
         <ul class="plain owners">
           {% for o in owners %}
-          <li class="{% if o.dashed %}dashed{% endif %}">{{ link(o) }}{% if o.share %} <span class="share">{{ o.share }}</span>{% endif %}
+          <li id="edge-{{ o.edge }}" class="{% if o.dashed %}dashed{% endif %}">{{ link(o) }}{% if o.share %} <span class="share">{{ o.share }}</span>{% endif %}
             {{ badge(o.level, o.level_label) }}{% if o.since %} <span class="since">с {{ o.since }}</span>{% endif %}
             {{ sources(o.sources) }} {{ report(o) }}</li>
           {% endfor %}
           {% for e in ends %}
-          <li>{{ e.label }} {{ badge(e.level, e.level_label) }} {{ sources(e.sources) }} {{ report(e) }}</li>
+          <li id="edge-{{ e.edge }}">{{ e.label }} {{ badge(e.level, e.level_label) }} {{ sources(e.sources) }} {{ report(e) }}</li>
           {% endfor %}
         </ul>
         {% else %}

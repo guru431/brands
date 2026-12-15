@@ -23,6 +23,10 @@
     <ul class="stats-line">
       {% for s in stats %}<li><b>{{ s.value }}</b> {{ s.label }}</li>{% endfor %}
     </ul>
+    <p class="hero-note">Основание ответа для марок на полке</p>
+    <ul class="stats-line">{% for c in coverage %}<li>{{ link(c) }} · {{ c.count }}</li>{% endfor %}</ul>
+    {% if unfinished %}<p class="hero-note">Из них с незавершённой цепочкой —
+      <a href="/explore/#shelf=fresh&amp;basis=incomplete">{{ unfinished }}</a>.</p>{% endif %}
     {% endif %}
   </div>
 </section>

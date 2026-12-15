@@ -45,17 +45,15 @@
 
   document.querySelectorAll("[data-copy-edge]").forEach(function (anchor) {
     anchor.addEventListener("click", function (event) {
-      if (!navigator.clipboard || !navigator.clipboard.writeText) return;
       event.preventDefault();
       var url = new URL(anchor.getAttribute("href"), window.location.href);
-      navigator.clipboard.writeText(url.href).then(function () {
-        anchor.nextElementSibling.textContent = LINK.done;
-      }, function () { window.location.hash = url.hash; });
+      copy(url.href, anchor.nextElementSibling, LINK);
     });
   });
 
   Array.prototype.forEach.call(document.querySelectorAll("div.share-actions"), function (box) {
-    var url = box.getAttribute("data-share-url"), text = box.getAttribute("data-share-text");
+    function url() { return box.getAttribute("data-share-url"); }
+    function text() { return box.getAttribute("data-share-text"); }
     var title = box.getAttribute("data-share-title") || "";
     var status = el("span", "share-status");
     status.setAttribute("aria-live", "polite");
@@ -69,14 +67,14 @@
         if (event.key === "Escape" && menu.open) { menu.open = false; trigger.focus(); }
       });
     }
-    var buttons = [button("Скопировать ссылку", function () { copy(url, status, LINK); }),
-                   button("Скопировать справку", function () { copy(text, status, NOTE); })];
+    var buttons = [button("Скопировать ссылку", function () { copy(url(), status, LINK); }),
+                   button("Скопировать справку", function () { copy(text(), status, NOTE); })];
     var nav = window.navigator;
     if (nav && typeof nav.share === "function") {
       buttons.push(button("Отправить…", function () {
         status.textContent = "";
-        nav.share({ title: title, text: text, url: url }).catch(function (err) {
-          if (!err || err.name !== "AbortError") copy(text, status, NOTE);  // отмена человеком — не ошибка
+        nav.share({ title: title, text: text(), url: url() }).catch(function (err) {
+          if (!err || err.name !== "AbortError") copy(text(), status, NOTE);  // отмена человеком — не ошибка
         });
       }));
     }

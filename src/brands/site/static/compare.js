@@ -93,6 +93,11 @@
       status.className = state && state !== "found" ? "results status" : "sr";
       if (state === "loading") status.textContent = "Загружаем поиск…";
       else if (state === "found") status.textContent = "Найдено вариантов: " + n;
+      else if (state === "duplicate") {
+        var g = graphs[side === "a" ? "b" : "a"];
+        status.append("Эта марка уже выбрана. ", g && g.category ?
+          link("Другие марки в нише", g.category.url) : link("Все бренды", "/explore/"));
+      }
       else if (state === "none") status.append("Ничего не найдено. ", link("Все бренды", "/explore/"));
       else if (state === "error") {
         var retry = el("button", "btn", "Повторить");
@@ -143,16 +148,20 @@
       searchEngine().then(function (e) {
         if (my !== seq || input.value.trim() !== q) return;
         var other = picks[side === "a" ? "b" : "a"];
-        var found = e.search(q).filter(function (r) { return slugOf(r.u) !== other; });
+        var found = e.search(q);
         if (q.length === 1) found = found.filter(function (r) {
           return [r.n].concat(r.short || []).some(function (n) { return norm(n) === norm(q); });
         });
-        found = found.slice(0, 8);
+        var duplicate = found.some(function (r) { return slugOf(r.u) === other; });
+        found = found.filter(function (r) { return slugOf(r.u) !== other; }).slice(0, 8);
         show(found);
-        say(found.length ? "found" : "none", found.length);
+        say(found.length ? "found" : duplicate ? "duplicate" : "none", found.length);
       }).catch(function () { if (my === seq) { show([]); say("error"); } });
     }
-    input.addEventListener("focus", function () { searchEngine().catch(function () {}); });
+    input.addEventListener("focus", function () {
+      if (!picks[side] && input.value.trim()) search();
+      else searchEngine().catch(function () {});
+    });
     input.addEventListener("input", function () {
       if (picks[side]) unpick(side, true);
       search();
@@ -318,7 +327,7 @@
     var left = a.shelf || {}, right = b.shelf || {};
     var common = Object.keys(left).filter(function (id) { return right[id] && left[id].total === right[id].total; });
     if (!common.length || a.shelf_date !== b.shelf_date) return;
-    var table = el("table", "groups"), head = el("tr"), body = el("tbody");
+    var table = el("table", "compare-shelf"), head = el("tr"), body = el("tbody");
     ["Ниша", brandName("a"), brandName("b")].forEach(function (name) { head.appendChild(el("th", "", name)); });
     var header = el("thead");
     header.appendChild(head);
@@ -328,13 +337,15 @@
       name.setAttribute("scope", "row");
       name.appendChild(link(left[id].name, left[id].url));
       row.appendChild(name);
-      [left[id], right[id]].forEach(function (n) {
-        row.appendChild(el("td", "", n.items + " из " + n.total + " · " + n.share));
+      [left[id], right[id]].forEach(function (n, i) {
+        var cell = el("td", "", "Товары — " + n.items + " из " + n.total + " · " + n.share);
+        cell.setAttribute("data-brand", brandName(i ? "b" : "a"));
+        row.appendChild(cell);
       });
       body.appendChild(row);
     });
     var date = a.shelf_date ? " на " + a.shelf_date.split("-").reverse().join(".") : "";
-    ui.notes.append(el("h2", "", "Товары в общих нишах"), el("p", "muted", "Выборка каталога «Магнита»" + date + "."), table);
+    ui.notes.append(el("h2", "", "Товары в общих нишах"), el("p", "muted", "Доля полки в каталоге «Магнита»" + date + " по числу товаров. Продажи не учитываются."), table);
   }
 
   function render() {

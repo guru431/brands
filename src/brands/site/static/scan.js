@@ -12,6 +12,8 @@
   var camBox = box.querySelector("[data-cam]"), video = camBox.querySelector("video");
   var camButton = box.querySelector("[data-camera]"), camNote = box.querySelector("[data-cam-note]");
   var camStop = camBox.querySelector("[data-camera-stop]"), revokeButton = box.querySelector("[data-revoke]");
+  var pair = box.querySelector("[data-pair]"), first = null, lastInput = "";
+  var method = box.querySelector("[data-method]");
   var FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
   var NO_CAMERA = "Камера в этом браузере штрихкоды не распознаёт — введите цифры под штрихкодом.";
   var WAIT = 10000;  // мс: дольше ответа не ждём — запрос отменяется, поиск можно повторить
@@ -88,6 +90,36 @@
 
   function nichesOf(entry) { return entry.c.length ? " — " + entry.c.join("; ").toLowerCase() : ""; }
 
+  function cancelPair() {
+    first = null;
+    if (pair) { pair.textContent = ""; pair.hidden = true; }
+  }
+  function comparison(entry, more) {
+    var slug = entry.u.split("/")[2];
+    if (first === slug) {
+      more.appendChild(el("span", " Уже выбрана эта марка. Найдите другую упаковку."));
+    } else if (first) {
+      more.appendChild(link("Сравнить две марки", "/compare/#a=" + encodeURIComponent(first) +
+                            "&b=" + encodeURIComponent(slug), "btn"));
+    } else {
+      var start = el("button", "Сравнить со следующим товаром", "btn");
+      start.type = "button";
+      start.addEventListener("click", function () {
+        first = slug;
+        var cancel = el("button", "Отменить сравнение", "link");
+        cancel.type = "button";
+        cancel.addEventListener("click", function () { cancelPair(); say(); });
+        pair.textContent = "Выбрано — " + entry.n + ". Найдите вторую марку. ";
+        pair.appendChild(cancel);
+        pair.hidden = false;
+        input.value = lastInput = "";
+        say();
+        input.focus();
+      });
+      more.appendChild(start);
+    }
+  }
+
   function show(code, r) {
     if (r.state === "found") {
       var off = "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") +
@@ -97,6 +129,7 @@
       if (r.entries.length === 1) {
         var e = r.entries[0], more = el("p");
         more.appendChild(link("Вся цепочка владения", e.u, "btn"));
+        comparison(e, more);
         var other = el("p");
         other.appendChild(link("Это другой товар", "/explore/"));
         say(el("h2", "«" + e.n + "»"), ownersOf(e), basisOf(e), more,
@@ -117,10 +150,24 @@
         say.apply(null, parts);
       }
     } else if (r.state === "unknown_brand") {
-      say(stopped("Марки нет на сайте.", "Марки «" + r.brand + "» у нас пока нет."),
+      say(stopped("Марка не определена однозначно.", "Проверьте название «" + r.brand + "»."),
           el("p", "Open Food Facts: " + (r.product ? "«" + r.product + "», " : "") + "марка «" + r.brand + "».",
              "muted small"),
           byName(r.brand));
+      if (window.KvBrandSearch) {
+        var current = attempt;
+        window.KvBrandSearch(r.brand).then(function (matches) {
+          if (current !== attempt || !matches.length) return;
+          var list = el("ul");
+          matches.forEach(function (item) {
+            var row = el("li");
+            row.appendChild(link(item.n + (item.s ? " — " + item.s : ""), item.u));
+            list.appendChild(row);
+          });
+          result.appendChild(el("p", "Похожие названия. Выберите марку вручную."));
+          result.appendChild(list);
+        }).catch(function () { /* остаётся поиск по названию */ });
+      }
     } else if (r.state === "no_brand") {
       say(stopped("Марка не указана.", "Open Food Facts знает этот товар" + (r.product ? " («" + r.product + "»)" : "") +
                   ", но марка у него не указана."), byName(""));
@@ -207,6 +254,10 @@
         .then(function (r) {
           if (r.status !== 200 && r.status !== 404) throw new Error("Open Food Facts: HTTP " + r.status);
           return r.json().then(function (data) {
+            if (data && ((data.code != null && !core.sameCode(code, data.code)) ||
+                (data.product && data.product.code != null && !core.sameCode(code, data.product.code)))) {
+              throw new Error("Open Food Facts: different code");
+            }
             if (data && data.status === 0) return data;
             if (r.status === 200 && data && data.status === 1 && data.product &&
                 typeof data.product === "object" && !Array.isArray(data.product) &&
@@ -226,10 +277,14 @@
      отменяет незавершённый прежний (номер попытки), так что зависший запрос ничего не держит. */
   function lookup(codes, via) {
     if (!permitted()) return;
+    lastInput = core.cleanCode(input.value);
     var id = ++attempt;
     if (asking) { asking.cancel(); asking = null; }
     if (!codes.length) {
-      say(stopped("Код не распознан.", "Это не похоже на штрихкод товара: нужны все цифры под ним — 8, 12 или 13."));
+      var reason = /\D/.test(lastInput) ? "В коде есть посторонние символы. Введите только цифры." :
+        [8, 12, 13].includes(lastInput.length) ? "Неверная контрольная сумма. Сверьте цифры с упаковкой." :
+        "Это не похоже на штрихкод товара. Введите 8, 12 или 13 цифр.";
+      say(stopped("Код не распознан.", reason));
       return;
     }
     var key = codes.join(" ");
@@ -253,7 +308,7 @@
       if (asking) { asking.cancel(); asking = null; }
       var again = el("button", "Попробовать ещё раз", "btn"), row = el("p");
       again.setAttribute("type", "button");
-      again.addEventListener("click", function () { lookup(codes, via); });
+      again.addEventListener("click", function () { if (id === attempt) lookup(codes, via); });
       row.appendChild(again);
       say(stopped("Сбой связи.", "Не удалось получить ответ. Проверьте связь и попробуйте ещё раз."), row);
       hit("o=error&via=" + via);
@@ -312,22 +367,24 @@
       camNote.textContent = "Камера недоступна: разрешите доступ к ней в браузере или введите цифры под штрихкодом.";
     });
   }
-  function noCamera() {
-    if (tool.hidden) return;
+  function noCamera(preview) {
+    if (method) method.textContent = "Доступен ручной ввод цифр под штрихкодом.";
+    if (preview || tool.hidden) return;
     camNote.textContent = NO_CAMERA;
     hit("o=open&cam=no");
   }
-  function findCamera() {
+  function findCamera(preview) {
     var media = window.navigator && window.navigator.mediaDevices;
-    if (!window.BarcodeDetector || !media || !media.getUserMedia) { noCamera(); return; }
+    if (!window.BarcodeDetector || !window.BarcodeDetector.getSupportedFormats || !media || !media.getUserMedia) { noCamera(preview); return; }
     window.BarcodeDetector.getSupportedFormats().then(function (supported) {
-      if (tool.hidden) return;
       var formats = FORMATS.filter(function (f) { return supported.indexOf(f) >= 0; });
-      if (!formats.length) { noCamera(); return; }
+      if (!formats.length) { noCamera(preview); return; }
+      if (method) method.textContent = "Наведите камеру на штрихкод товара или введите цифры под ним.";
+      if (tool.hidden || preview) return;
       detector = new window.BarcodeDetector({ formats: formats });
       camButton.hidden = tool.hidden;
       hit("o=open&cam=yes");
-    }).catch(noCamera);
+    }).catch(function () { noCamera(preview); });
   }
 
   function open() {
@@ -341,6 +398,7 @@
     stopCamera();
     attempt++;
     if (asking) { asking.cancel(); asking = null; }
+    cancelPair();
     seen = {};
     result.textContent = "";
     input.value = "";
@@ -353,6 +411,14 @@
   camButton.addEventListener("click", startCamera);
   camStop.addEventListener("click", stopCamera);
   revokeButton.addEventListener("click", revoke);
+  input.addEventListener("input", function () {
+    var code = core.cleanCode(input.value);
+    if (code === lastInput) return;
+    lastInput = code;
+    attempt++;
+    if (asking) { asking.cancel(); asking = null; }
+    say();
+  });
   form.addEventListener("submit", function (ev) {
     ev.preventDefault();
     stopCamera();
@@ -365,5 +431,9 @@
       close();
     }
   });
-  if (agreed()) open(); else consent.hidden = false;
+  if (method) method.hidden = false;
+  var byNameLink = box.querySelector("[data-by-name]");
+  if (byNameLink) byNameLink.hidden = false;
+  if (agreed()) open();
+  else { consent.hidden = false; findCamera(true); }
 })();

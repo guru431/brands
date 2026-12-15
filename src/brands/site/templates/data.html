@@ -47,6 +47,33 @@ with open("brands.csv", encoding="utf-8", newline="") as fh:
         print(row["name"], owners)
 </code></pre>
 
+  <h2>Как проверить доли полки</h2>
+  <p>Выберите код ниши в shelf.csv. Товары марки делятся между её группами поровну. Товары без группы тоже входят в общее число.</p>
+<pre><code>import csv
+from collections import Counter
+from fractions import Fraction
+
+category = "juice"
+with open("brands.csv", encoding="utf-8", newline="") as f:
+    brands = {r["id"]: r for r in csv.DictReader(f)}
+counts, total = Counter(), 0
+with open("shelf.csv", encoding="utf-8", newline="") as f:
+    for row in csv.DictReader(f):
+        if row["category_id"] != category:
+            continue
+        n = int(row["items"])
+        total += n
+        ids = brands[row["brand_id"]]["top_owner_ids"].split(";")
+        for group in ids:
+            counts[group or "без группы"] += Fraction(n, len(ids))
+assert sum(counts.values()) == total
+print("Всего товаров", total)
+for group, n in counts.most_common():
+    pct = float(100 * n / total)
+    label = "&lt;1" if round(pct, 1) &lt; 1 else f"{pct:.1f}" if round(pct, 1) &lt; 10 else str(int(pct + 0.5))
+    print(group, n, label.replace(".", ",") + "%")
+</code></pre>
+
   <h2>Совместимость</h2>
   <p>Совместимые изменения — номер версии схемы не меняется:</p>
   <ul>{% for item in dataset.compatible %}<li>{{ item }}</li>{% endfor %}</ul>
@@ -57,7 +84,8 @@ with open("brands.csv", encoding="utf-8", newline="") as fh:
 
   <h2>Источники данных</h2>
   <ul>
-    {% for a in attribution %}<li>{{ a }}</li>{% endfor %}
+    {% for a in attribution %}{% set parts = a.partition("https://") %}
+    <li>{{ parts[0] }}{% if parts[1] %}<a class="data-source" href="https://{{ parts[2] }}">https://{{ parts[2] }}</a>{% endif %}</li>{% endfor %}
   </ul>
   </div>
 </article>

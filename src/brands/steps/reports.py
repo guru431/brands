@@ -209,9 +209,7 @@ def _run(con, settings, runner, send) -> dict[str, int]:
                                   "queued" if key else "stale"))
             con.execute("INSERT INTO report_file(name, report_id) VALUES (?, ?)", (path.name, cursor.lastrowid))
             if key:  # ещё не проверенное звено сохраняет место в очереди, проверенное встаёт в неё заново
-                con.execute("INSERT INTO recheck(edge_key, requested_at) VALUES (?, ?) ON CONFLICT(edge_key) DO "
-                            "UPDATE SET requested_at = excluded.requested_at, done_at = NULL, result = NULL "
-                            "WHERE recheck.done_at IS NOT NULL", (key, now))
+                store.enqueue_recheck(con, key, now)
             tmp = outbox / f".{path.stem}.tmp"
             tmp.write_text(line, encoding="utf-8")
             tmp.replace(outbox / f"{path.stem}.txt")
@@ -251,14 +249,24 @@ def status(con: sqlite3.Connection, directory: Path) -> dict:
 
     pending, first = con.execute("SELECT COUNT(*), MIN(requested_at) FROM recheck WHERE done_at IS NULL").fetchone()
     processed = con.execute("SELECT COUNT(*) FROM report WHERE pulled_at >= ?", (clock.days_ago_iso(7),)).fetchone()[0]
-    verified = con.execute("SELECT COUNT(*) FROM recheck WHERE done_at >= ?", (clock.days_ago_iso(7),)).fetchone()[0]
+    totals = dict(con.execute("SELECT result, count(*) FROM recheck_history WHERE done_at >= ? GROUP BY result",
+                              (clock.days_ago_iso(7),)))
+    verified = totals.get("confirmed", 0) + totals.get("refuted", 0)
+    waiting, published, since = con.execute(
+        "SELECT count(*) - count(published_build), count(published_build), "
+        "min(CASE WHEN published_build IS NULL THEN received_at END) FROM recheck_publication").fetchone()
+    corrections = [dict(row) for row in con.execute(
+        "SELECT p.id, p.edge_key, p.received_at, p.corrected, p.published_build, p.published_at, c.id AS change_id "
+        "FROM recheck_publication p LEFT JOIN change_log c ON c.build_id = p.published_build "
+        "AND c.entity = 'edge:' || p.edge_key ORDER BY p.published_build IS NOT NULL, p.id DESC LIMIT 50")]
     latest = []
     for step, finished, message in con.execute(
             "SELECT step, finished_at, message FROM step_run WHERE step IN ('reports', 'recheck') "
             "AND status IN ('ok', 'partial') AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 10"):
         counts = json.loads(message or "{}")
         latest.append({"step": step, "finished_at": finished, "counts": {
-            key: counts[key] for key in ("reports", "stale", "unsent", "errors", "edges", "confirmed", "refuted")
+            key: counts[key] for key in ("reports", "stale", "unsent", "errors", "edges", "confirmed", "refuted",
+                                         "unavailable", "stopped")
             if type(counts.get(key)) is int}})
     return {"inbox": len(incoming), "inbox_oldest_seconds": oldest(incoming),
             "outbox": len(outgoing), "outbox_oldest_seconds": oldest(outgoing),
@@ -266,4 +274,7 @@ def status(con: sqlite3.Connection, directory: Path) -> dict:
             "matrix_pending": sum(not p.with_suffix(".matrix").is_file() for p in outgoing) if notify.matrix_enabled() else 0,
             "rechecks_pending": pending, "recheck_oldest_seconds": age(dt.datetime.fromisoformat(first)) if first else None,
             "recheck_notices": con.execute("SELECT COUNT(*) FROM recheck_notice").fetchone()[0],
+            "corrections_pending": waiting, "corrections_published": published, "corrections": corrections,
+            "correction_oldest_seconds": age(dt.datetime.fromisoformat(since)) if since else None,
+            "attempts_last_7_days": sum(totals.values()), "unavailable_last_7_days": totals.get("unavailable", 0),
             "processed_last_7_days": processed, "verified_last_7_days": verified, "recent_runs": latest}

@@ -18,6 +18,7 @@
           Владелец не установлен
           {% endif %}
         </p>
+        {% if answer.conflict %}<p role="note">Источники называют разных контролирующих владельцев. Цепочка остановлена на последней подтверждённой компании.</p>{% endif %}
         {% if owner and schemes|length == 1 %}
         <p class="meta">{% if owner.sub %}{{ owner.sub }} · {% endif %}{{ owner.brands_label }} у владельца</p>
         {% endif %}
@@ -85,10 +86,10 @@
 
       {% if unconfirmed %}
       <section class="panel pad unconfirmed">
-        <div class="head"><div><h2>Не подтверждено</h2><p>Связи из одного источника: показаны для сведения и владельца не определяют.</p></div></div>
+        <div class="head"><div><h2 id="unconfirmed">Не подтверждено</h2><p>Связи из одного источника: показаны для сведения и владельца не определяют.</p></div></div>
         <ul>
           {% for u in unconfirmed %}
-          <li class="dashed">{% if u.what_url %}<a href="{{ u.what_url }}"{% if not u.what_url.startswith('/') %} rel="nofollow noopener"{% endif %}>{{ u.what }}</a>{% else %}{{ u.what }}{% endif %} — {{ u.relation }}:
+          <li class="dashed"{% if u.edge %} id="edge-{{ u.edge }}"{% endif %}>{% if u.what_url %}<a href="{{ u.what_url }}"{% if not u.what_url.startswith('/') %} rel="nofollow noopener"{% endif %}>{{ u.what }}</a>{% else %}{{ u.what }}{% endif %} — {{ u.relation }}:
             {% if u.who_url %}<a href="{{ u.who_url }}">{{ u.who }}</a>{% else %}{{ u.who }}{% endif %}
             {{ report(u) }}</li>
           {% endfor %}
@@ -99,10 +100,10 @@
 
       {% if history %}
       <section class="panel pad">
-        <div class="head"><div><h2>История смен владельца</h2><p>Дата — когда смена появилась в данных сайта, а не дата сделки.</p></div></div>
+        <div class="head"><div><h2>История изменений</h2><p>Дата — когда смена появилась в данных сайта, а не дата сделки.</p></div></div>
         <ul class="plain">
           {% for h in history %}
-          <li>{{ h.date }}: {% if h.after %}{{ links(h.after) }}{% else %}не установлен{% endif %}{% if h.before %} (до этого — {{ links(h.before) }}){% endif %}</li>
+          <li>{{ h.date }} · {{ h.basis }} — {% if h.after %}{{ links(h.after) }}{% else %}не установлен{% endif %}{% if h.before %} (до этого — {{ links(h.before) }}){% endif %}{% if h.by_maker %}. Сведений о переходе прав нет.{% endif %}</li>
           {% endfor %}
         </ul>
       </section>
@@ -144,6 +145,15 @@
       </section>
       {% endfor %}
 
+      {% if contexts %}
+      {% if contexts|length > 1 %}
+      <label class="panel pad" hidden data-niche-picker>Ниша для сравнения и справки
+        <select>{% for c in contexts %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select>
+      </label>
+      {% endif %}
+      {% for c in contexts %}
+      {% set rivals = c.rivals %}{% set other_groups = c.other_groups %}
+      <div class="stack" data-niche="{{ c.id }}" data-note="{{ c.text }}"{% if not loop.first %} hidden{% endif %}>
       {% if rivals and rivals.rows %}
       <section class="panel pad">
         <h3>Владельцы в нише «<a href="{{ rivals.url }}">{{ rivals.niche }}</a>»</h3>
@@ -173,6 +183,9 @@
         {% if other_groups.unknown %}<p class="small muted">Недостаточно данных: группа не установлена у <a href="{{ other_groups.unknown.url }}">{{ other_groups.unknown.count }}</a> ниши — к какой группе они относятся, неизвестно.</p>{% endif %}
       </section>
       {% endif %}
+      {% endif %}
+      </div>
+      {% endfor %}
       {% else %}
       {% for block in competitors %}
       <section class="panel pad">
@@ -198,7 +211,11 @@
   </section>
   {% endfor %}
 
-  <p class="report"><a href="/about/#errors">Сообщить об ошибке</a></p>
+  <p class="report">
+    {% if chains or unconfirmed %}<a href="#edge-{{ chains[0].steps[0].edge if chains else unconfirmed[0].edge }}">Сообщить об ошибке в звене</a>
+    {% elif site.contact_email %}<a href="mailto:{{ site.contact_email }}">Сообщить об ошибке на странице</a>
+    {% else %}Для этой марки ещё нет звеньев, которые можно отправить на перепроверку.{% endif %}
+  </p>
 </article>
 {% endblock %}
 {% block scripts %}

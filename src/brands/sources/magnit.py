@@ -39,7 +39,7 @@ def category_url(path: str, *, shop: str, shop_type: str, page: int) -> str:
 
 
 def page_shop(html: str) -> str | None:
-    """Код магазина из данных Nuxt: goodsShopCode в прежней разметке, $srequestShopCode в текущей."""
+    """Код магазина из данных Nuxt: выбранный магазин и прежние варианты разметки."""
     m = _NUXT_RE.search(html)
     if not m:
         return None
@@ -49,23 +49,27 @@ def page_shop(html: str) -> str | None:
         return None
     if not isinstance(data, list):
         return None
-    for key in ("goodsShopCode", "$srequestShopCode"):
+    for key in ("goodsShopCode", "$sselectedStore", "$srequestShopCode"):
         entry = next((item for item in data if isinstance(item, dict) and key in item), None)
         if entry is not None:
-            return _shop_code(data, entry[key])
+            value = _nuxt_value(data, entry[key])
+            if key == "$sselectedStore":
+                for field in ("externalId", "storeCode"):
+                    if not isinstance(value, dict):
+                        return None
+                    value = _nuxt_value(data, value.get(field))
+            return value if isinstance(value, str) else None
     return None
 
 
-def _shop_code(data: list, index: object) -> str | None:
+def _nuxt_value(data: list, index: object) -> object:
     """Nuxt хранит значения в плоском массиве и может оборачивать ссылку в ["Ref", номер]."""
     visited = set()
     while type(index) is int and 0 <= index < len(data) and index not in visited:
         visited.add(index)
         value = data[index]
-        if isinstance(value, str):
-            return value
         if not (isinstance(value, list) and len(value) == 2 and value[0] in _NUXT_REFS):
-            break
+            return value
         index = value[1]
     return None
 

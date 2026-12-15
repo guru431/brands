@@ -13,6 +13,7 @@ from brands import clock, makers, store
 from brands.db import tx
 from brands.http import FetchError, remove_legacy_downloads, temporary_download
 from brands.norm import ascii_key, ascii_words, inn_ok, match_key, org_match
+from brands.persons import mask_person_inns
 from brands.sources import fsa
 
 OUTCOMES = ("confirmed", "replaced", "removed", "new", "new_section", "foreign", "none")
@@ -62,6 +63,7 @@ class Candidate:
     archive: str
     sections: frozenset[str] | None  # sections_of кодов декларации; None — область неизвестна
     roles: tuple[str, ...]
+    numbers: tuple[str, ...]  # для отчёта о других основаниях, выбор звена по-прежнему по свежей декларации
 
     def fits(self, sections: set[str]) -> bool:
         """Декларация может относиться к товарам этих разделов полки: область та же или неизвестна."""
@@ -122,6 +124,8 @@ def _sources(con: sqlite3.Connection, names: set[str]) -> dict[str, int]:
         for name in sorted(names - found.keys()):
             found[name] = store.add_source(con, url=fsa.PASSPORT_URL, kind="registry", publisher=fsa.PUBLISHER,
                                            content=name.encode(), published_at=fsa.archive_date(name))
+        con.executemany("INSERT OR IGNORE INTO declaration_release(source_id, archive) VALUES (?, ?)",
+                        [(sid, name) for name, sid in found.items()])
     return found
 
 
@@ -132,6 +136,7 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
     prefixes = {k[:i] for k in keys for i in range(1, len(k) + 1)}
     archive_of = dict(dcon.execute("SELECT period, archive FROM decl_file").fetchall())
     # (ключ, decl_org.id, товарная область) → самая свежая декларация
+    numbers = defaultdict(set)
     best: dict[tuple[str, int, frozenset[str] | None], tuple[str, str, str, tuple[str, ...]]] = {}
     for text, maker_id, applicant_id, reg_date, number, period, codes in dcon.execute(
             "SELECT text, maker_id, applicant_id, reg_date, number, period, codes FROM decl"):
@@ -151,7 +156,10 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
         decl, area = (reg_date or "", number, archive_of[period]), sections_of(codes)
         for key in found:
             for org in {maker_id, applicant_id}:
-                if org is not None and decl[:2] > best.get((key, org, area), ("", ""))[:2]:
+                if org is None:
+                    continue
+                numbers[key, org, area].add(mask_person_inns(number))
+                if decl[:2] > best.get((key, org, area), ("", ""))[:2]:
                     roles = tuple(role for oid, role in ((maker_id, "изготовитель"), (applicant_id, "заявитель"))
                                   if org == oid)
                     best[(key, org, area)] = (*decl, roles)
@@ -164,7 +172,8 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
             f"SELECT id, inn, name FROM decl_org WHERE id IN ({marks})", chunk))
     out: dict[str, list[Candidate]] = defaultdict(list)
     for (key, org, area), (reg_date, number, archive, roles) in best.items():
-        out[key].append(Candidate(*orgs[org], reg_date, number, archive, area, roles))
+        out[key].append(Candidate(*orgs[org], reg_date, number, archive, area, roles,
+                                  tuple(sorted(numbers[key, org, area]))))
     return out
 
 
@@ -202,6 +211,14 @@ def explain(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, brand_i
         return {"reason": "пары нет на полке"}
     if (norm, brand_id) in store.label_error_brands(con, settings.label_errors):
         return {"reason": "этикетка исключена настройкой label_errors"}
+    stored = con.execute("SELECT outcome, rejected, inn, decl_no, source_id "
+                         "FROM maker_check WHERE brand_id = ? AND name_norm = ?", pair).fetchone()
+    transfer = con.execute("SELECT t.origin, t.section, t.decl_no, t.roles, s.url FROM declaration_transfer t "
+                           "JOIN source s ON s.id = t.source_id WHERE t.brand_id = ? AND t.name_norm = ?", pair).fetchone()
+    if transfer:
+        return {"reason": "косвенное подтверждение по этикетке другой марки", "label": norm,
+                "transfer": {**dict(transfer), "roles": json.loads(transfer["roles"])}, "last_outcome": dict(stored),
+                "direct_reason": "ключ марки слишком короткий" if not keys else "нет прямого подтверждения"}
     if not keys:
         return {"reason": "ключ марки слишком короткий"}
     found = _candidates(dcon, keys)
@@ -209,13 +226,6 @@ def explain(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, brand_i
     area = [c for c in hits if c.fits(sections)]
     named = [c for c in area if org_match(norm, c.name) in STRICT]
     inns = {c.inn for c in named if c.inn}
-    stored = con.execute("SELECT outcome, rejected, inn, decl_no, source_id "
-                         "FROM maker_check WHERE brand_id = ? AND name_norm = ?", pair).fetchone()
-    transfer = con.execute("SELECT t.origin, t.section, t.decl_no, t.roles, s.url FROM declaration_transfer t "
-                           "JOIN source s ON s.id = t.source_id WHERE t.brand_id = ? AND t.name_norm = ?", pair).fetchone()
-    if transfer:
-        return {"reason": "косвенное подтверждение по этикетке другой марки", "label": norm,
-                "transfer": {**dict(transfer), "roles": json.loads(transfer["roles"])}, "last_outcome": dict(stored)}
     reason = ("несколько подходящих ИНН" if len(inns) > 1 else "совпало юрлицо"
               if named else "название изготовителя не совпало" if area else "нет декларации марки в нужной области"
               if hits else "марка не найдена в зеркале")
@@ -254,6 +264,7 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
     corroborated = defaultdict(list)
     selected = {}
     transfers = []
+    support = set()
     revoked = {r[0] for r in dcon.execute("SELECT DISTINCT number FROM decl_revoked")}
 
     def outcome(name: str, inn: str | None = None, decl: Candidate | None = None, *, foreign: str | None = None,
@@ -269,6 +280,7 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
                 available = sections if candidate.sections is None else sections & candidate.sections
                 for section in available:
                     corroborated[(pair[1], section)].append((pair[0], candidate))
+        support.update((*pair, pair[0], doc) for c in candidates if c.inn == inn for doc in c.numbers)
         selected[pair] = decl
         return outcome(name, inn, decl, prior=prior)
 
@@ -321,6 +333,7 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
         if len(inns) == 1:
             section, org, declaration = max(origins, key=lambda x: (x[2].reg_date, x[2].number, x[0], x[1]))
             results[(brand_id, norm)] = outcome("new_section", declaration.inn)
+            support.update((brand_id, norm, origin, doc) for _, origin, c in origins for doc in c.numbers)
             transfers.append((brand_id, norm, org, section, declaration.number, sources[declaration.archive],
                               json.dumps(declaration.roles)))
         elif foreign is not None:
@@ -337,6 +350,8 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
                             "AND NOT EXISTS (SELECT 1 FROM claim_check k WHERE k.claim_id = c.id "
                             "AND k.result = 'refuted' AND k.checked_at >= s.retrieved_at)",
                             [(clock.now_iso(), fsa.PUBLISHER, n) for n in sorted(revoked)])
+        con.execute("DELETE FROM declaration_support")
+        con.executemany("INSERT INTO declaration_support VALUES (?, ?, ?, ?)", sorted(support))
         con.execute("DELETE FROM declaration_transfer")
         con.executemany("INSERT INTO declaration_transfer VALUES (?, ?, ?, ?, ?, ?, ?)", transfers)
         con.execute("DELETE FROM declaration_match")
@@ -371,12 +386,30 @@ def _save(con: sqlite3.Connection, results: dict[tuple[str, str], tuple]) -> Non
                  now))
 
 
-def review(con: sqlite3.Connection, limit: int) -> dict:
+def review(con: sqlite3.Connection, limit: int, *, number: str | None = None,
+           origin: tuple[str, str] | None = None) -> dict:
     from brands.resolve import shelf_cutoff
 
     cutoff = shelf_cutoff(con)
     counts = dict(con.execute("SELECT brand_id || '|' || manufacturer_norm, COUNT(*) FROM shelf_item "
                               "WHERE observed_at >= ? AND manufacturer_norm IS NOT NULL GROUP BY 1", (cutoff,)))
+    if number or origin:
+        bases = defaultdict(set)
+        for brand, label, source, doc in con.execute(
+                "SELECT brand_id, name_norm, origin, number FROM declaration_support UNION "
+                "SELECT brand_id, name_norm, origin, decl_no FROM declaration_transfer UNION "
+                "SELECT brand_id, name_norm, brand_id, decl_no FROM maker_check WHERE decl_no IS NOT NULL"):
+            bases[brand, label].add((source, doc))
+        dependencies = []
+        for (brand, label), entries in bases.items():
+            selected = {(src, doc) for src, doc in entries if (not number or doc == number)
+                        and (not origin or origin == (src, label))}
+            if selected:
+                dependencies.append({"brand": brand, "maker": label, "items": counts.get(f"{brand}|{label}", 0),
+                                     "direct": any(src == brand for src, _ in selected),
+                                     "matches": sorted(selected), "alternatives": sorted(entries - selected)})
+        dependencies.sort(key=lambda x: (-x["items"], x["brand"], x["maker"]))
+        return {"dependencies": dependencies}
     rows = con.execute("SELECT k.brand_id, k.name_norm, k.outcome, k.inn, k.decl_no, t.origin, "
                        "t.decl_no AS transfer_no, s.url, r.role, d.kind "
                        "FROM maker_check k LEFT JOIN declaration_transfer t USING(brand_id, name_norm) "

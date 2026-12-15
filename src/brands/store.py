@@ -207,10 +207,15 @@ def _new_brand(con: sqlite3.Connection, name: str, key: str, category_id: str, c
                section: str | None = None) -> str:
     base = slugify(name) if section is None else f"{slugify(name)}-{section}"
     brand_id = base
-    if con.execute("SELECT 1 FROM brand WHERE id = ?", (brand_id,)).fetchone():
+    # Старые ссылки из жалоб на слитые варианты тоже должны оставаться однозначными.
+    def occupied(slug):
+        return con.execute("SELECT 1 FROM brand WHERE id = ? UNION ALL SELECT 1 FROM brand_merge WHERE old_id = ?",
+                           (slug, slug)).fetchone()
+
+    if occupied(brand_id):
         base = brand_id = f"{base}-{category_id}"
     n = 2
-    while con.execute("SELECT 1 FROM brand WHERE id = ?", (brand_id,)).fetchone():
+    while occupied(brand_id):
         brand_id, n = f"{base}-{n}", n + 1
     con.execute("INSERT INTO brand(id, name, norm, created_at) VALUES (?, ?, ?, ?)",
                 (brand_id, name.strip(), key, created_at))
@@ -236,8 +241,25 @@ def upsert_brand(con: sqlite3.Connection, name: str, category_id: str, section: 
     return brand_id
 
 
+def enqueue_recheck(con: sqlite3.Connection, key: str, requested: str) -> None:
+    subject, rest = key.split("|", 1)
+    if subject.startswith("brand:"):
+        merged = con.execute("SELECT brand_id FROM brand_merge WHERE old_id = ?", (subject[6:],)).fetchone()
+        if merged:
+            key = f"brand:{merged[0]}|{rest}"
+    con.execute("INSERT INTO recheck(edge_key, requested_at) VALUES (?, ?) ON CONFLICT(edge_key) DO "
+                "UPDATE SET requested_at = CASE WHEN done_at IS NULL THEN min(requested_at, excluded.requested_at) "
+                "ELSE excluded.requested_at END, done_at = NULL, result = NULL", (key, requested))
+
+
 def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
     """Всё, что записано о бренде old, переходит к бренду new; old удаляется."""
+    con.execute("UPDATE brand_merge SET brand_id = ? WHERE brand_id = ?", (new, old))
+    con.execute("INSERT INTO brand_merge VALUES (?, ?)", (old, new))
+    for key, requested in con.execute("SELECT edge_key, requested_at FROM recheck WHERE done_at IS NULL "
+                                      "AND instr(edge_key, ?) = 1", (f"brand:{old}|",)).fetchall():
+        enqueue_recheck(con, key, requested)
+        con.execute("DELETE FROM recheck WHERE edge_key = ?", (key,))
     con.execute("UPDATE shelf_item SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("INSERT OR IGNORE INTO brand_category(brand_id, category_id) "
                 "SELECT ?, category_id FROM brand_category WHERE brand_id = ?", (new, old))
@@ -257,6 +279,8 @@ def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
     con.execute("INSERT OR IGNORE INTO declaration_role SELECT ?, name_norm, number, source_id, role "
                 "FROM declaration_role WHERE brand_id = ?", (new, old))
     con.execute("DELETE FROM declaration_role WHERE brand_id = ?", (old,))
+    con.execute("UPDATE OR REPLACE declaration_support SET brand_id = ? WHERE brand_id = ?", (new, old))
+    con.execute("UPDATE OR REPLACE declaration_support SET origin = ? WHERE origin = ?", (new, old))
     con.execute("UPDATE OR IGNORE declaration_transfer SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("UPDATE declaration_transfer SET origin = ? WHERE origin = ?", (new, old))
     con.execute("UPDATE OR IGNORE declaration_match SET brand_id = ? WHERE brand_id = ?", (new, old))

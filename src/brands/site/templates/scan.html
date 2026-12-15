@@ -4,7 +4,8 @@
   <p class="crumbs"><a href="/">Главная</a> / Сканер штрихкода</p>
   <h1 class="page-title">{{ title }}</h1>
   <div class="panel pad prose scan" data-scan>
-    <p>Наведите камеру телефона на штрихкод товара или введите цифры под ним — покажем, кому принадлежит бренд.</p>
+    <p hidden data-method>Введите цифры под штрихкодом, чтобы найти марку товара.</p>
+    <p hidden data-by-name><a href="#q" data-focus>Найти по названию</a></p>
     <div class="scan-consent" data-consent hidden>
       <p><b>Как это работает.</b> Штрихкод уйдёт в <a href="https://world.openfoodfacts.org/">Open Food Facts</a> —
         открытую базу продуктов, которую ведут добровольцы. Оттуда придёт название марки, а владельца мы найдём
@@ -13,6 +14,7 @@
       <p><button class="btn primary" type="button" data-agree>Понятно, включить сканер</button></p>
     </div>
     <div data-tool hidden>
+      <p data-pair hidden></p>
       <div class="scan-cam" data-cam hidden><video playsinline muted></video>
         <p><button class="btn" type="button" data-camera-stop>Выключить камеру</button></p></div>
       <p><button class="btn" type="button" data-camera hidden>Включить камеру</button>
@@ -26,8 +28,7 @@
       <p class="muted small scan-revoke"><button class="link" type="button" data-revoke>Отозвать согласие</button> —
         сканер выключится и снова спросит, прежде чем отправлять штрихкоды в Open Food Facts.</p>
     </div>
-    <noscript><p>Сканер работает только с включённым JavaScript. Бренд можно найти и по названию — поиск вверху
-      страницы.</p></noscript>
+    <noscript><p>Сканер работает только с включённым JavaScript. Откройте <a href="/explore/">список всех брендов</a> и воспользуйтесь поиском по странице.</p></noscript>
   </div>
   <div class="prose">
     <p class="muted small">Сведения о товаре по штрихкоду — <a href="https://world.openfoodfacts.org/">Open Food Facts</a>,

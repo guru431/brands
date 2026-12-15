@@ -113,6 +113,14 @@ CREATE TABLE IF NOT EXISTS manufacturer_inferred (
     claim_id INTEGER PRIMARY KEY REFERENCES claim(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS declaration_release (
+    source_id INTEGER PRIMARY KEY REFERENCES source(id),
+    archive TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS declaration_support (
+    brand_id TEXT NOT NULL, name_norm TEXT NOT NULL, origin TEXT NOT NULL, number TEXT NOT NULL,
+    PRIMARY KEY (brand_id, name_norm, origin, number)
+);
 CREATE TABLE IF NOT EXISTS declaration_transfer (
     brand_id TEXT NOT NULL REFERENCES brand(id) ON DELETE CASCADE,
     name_norm TEXT NOT NULL,
@@ -233,7 +241,7 @@ CREATE TABLE IF NOT EXISTS claim_check (
     detail TEXT
 );
 CREATE INDEX IF NOT EXISTS claim_check_claim ON claim_check(claim_id, id);
--- Жалобы с сайта (шаг reports): только звено, категория и даты — пояснение уходит владельцу в Telegram, не сюда.
+-- Жалобы с сайта (шаг reports): только звено, категория и даты — пояснение уходит владельцу в Telegram и при настройке в Matrix, не сюда.
 CREATE TABLE IF NOT EXISTS report (
     id INTEGER PRIMARY KEY,
     edge_id TEXT NOT NULL,
@@ -255,6 +263,17 @@ CREATE TABLE IF NOT EXISTS recheck (
     done_at TEXT,
     result TEXT CHECK (result IS NULL OR result IN ('confirmed', 'refuted', 'unavailable'))
 );
+CREATE TABLE IF NOT EXISTS brand_merge (
+    old_id TEXT PRIMARY KEY,
+    brand_id TEXT NOT NULL REFERENCES brand(id)
+);
+CREATE TABLE IF NOT EXISTS recheck_history (
+    id INTEGER PRIMARY KEY,
+    edge_key TEXT NOT NULL,
+    done_at TEXT NOT NULL,
+    result TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recheck_history_date ON recheck_history(done_at);
 CREATE TABLE IF NOT EXISTS recheck_notice (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     edge_key TEXT NOT NULL,

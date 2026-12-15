@@ -32,7 +32,7 @@ MAX_REDIRECTS = 10  # перенаправлений подряд у одног�
 # пуша блокирует *.pem): качается с адреса AIA и сверяется с отпечатком, копия — в кеше.
 EXTRA_CA_URL = "http://secure.globalsign.com/cacert/gsgccr3dvtlsca2020.crt"
 # SHA-256 от DER: GlobalSign GCC R3 DV TLS CA 2020 (корень GlobalSign Root CA - R3), действует до 2029-03-18.
-EXTRA_CA_SHA256 = "000000000000c411c437d3c567563e1378671281fc4a1464add000000000000e"
+EXTRA_CA_SHA256 = "762538439509c411c437d3c567563e1378671281fc4a1464add031870843676e"
 
 
 class FetchError(RuntimeError):
@@ -183,13 +183,24 @@ class Http:
         self._last: dict[str, float] = {}
         # хост → правила; None — запретов нет (robots.txt не найден); строка — robots.txt недоступен, причина
         self._robots: dict[str, Robots | str | None] = {}
-        # С подменённым транспортом (тесты) TLS не участвует — сертификат не качаем.
-        verify = ssl_context(cache_dir) if transport is None else True
+        self._transport = transport
         self._client = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
-                                    verify=verify, transport=transport)
+                                    transport=transport)
+        self._rospatent: httpx.Client | None = None
+
+    def _client_for(self, url: str) -> httpx.Client:
+        parts = urlsplit(url)
+        if self._transport is not None or parts.scheme != "https" or parts.hostname != "rospatent.gov.ru":
+            return self._client
+        if self._rospatent is None:
+            self._rospatent = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
+                                           verify=ssl_context(self.cache_dir))
+        return self._rospatent
 
     def close(self) -> None:
         self._client.close()
+        if self._rospatent is not None:
+            self._rospatent.close()
 
     def get(self, url: str, *, params: dict | None = None, max_age_days: float | None = None, robots: bool = True,
             headers: dict | None = None, keep: Callable[[bytes], bytes] | None = None) -> Fetched:
@@ -234,7 +245,7 @@ class Http:
                     raise RobotsDenied(f"robots.txt запрещает {url}")
                 self._wait(urlsplit(url).hostname or "")
                 try:
-                    with self._client.stream("GET", url, timeout=600, follow_redirects=False) as resp:
+                    with self._client_for(url).stream("GET", url, timeout=600, follow_redirects=False) as resp:
                         if resp.next_request is not None:
                             url = str(resp.next_request.url)
                             continue
@@ -273,7 +284,7 @@ class Http:
                 self._sleep(pause)
             self._wait(host)
             try:
-                resp = self._client.request(method, url, **kwargs)
+                resp = self._client_for(url).request(method, url, **kwargs)
             except httpx.TransportError as exc:
                 if attempt == len(BACKOFF) - 1:
                     raise FetchError(f"{url}: {exc}") from exc
