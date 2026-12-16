@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="388" height="20" viewBox="0 0 388 20">
+  <title>Python 3.13+, SQLite, Jinja2, CSV data under CC BY 4.0</title>
+  <g fill="#555">
+    <rect width="99" height="20" rx="3"/>
+    <rect x="105" width="79" height="20" rx="3"/>
+    <rect x="190" width="89" height="20" rx="3"/>
+    <rect x="285" width="103" height="20" rx="3"/>
+  </g>
+  <path fill="#296698" d="M53 0h43q3 0 3 3v14q0 3-3 3H53z"/>
+  <path fill="#07567e" d="M132 0h49q3 0 3 3v14q0 3-3 3h-49z"/>
+  <path fill="#a33a1a" d="M234 0h42q3 0 3 3v14q0 3-3 3h-42z"/>
+  <path fill="#20744d" d="M319 0h66q3 0 3 3v14q0 3-3 3h-66z"/>
+  <g fill="white" text-anchor="middle" font-family="Verdana,Arial,sans-serif" font-size="11">
+    <text x="26.5" y="14">Python</text><text x="76" y="14">3.13+</text>
+    <text x="118.5" y="14">DB</text><text x="158" y="14">SQLite</text>
+    <text x="212" y="14">HTML</text><text x="256.5" y="14">Jinja2</text>
+    <text x="302" y="14">CSV</text><text x="353.5" y="14">CC BY 4.0</text>
+  </g>
+</svg>
