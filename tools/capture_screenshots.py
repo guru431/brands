@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing
 from dataclasses import replace
 import datetime as dt
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -89,9 +90,7 @@ SCREENS = [
 def capture(site: Path, output: Path) -> None:
     from playwright.sync_api import sync_playwright
 
-    errors = []
-
-    def serve(route):
+    def serve(errors, route):
         url = urlsplit(route.request.url)
         if url.hostname == "world.openfoodfacts.org" and url.path == f"/api/v2/product/{CODE}.json":
             route.fulfill(json={"status": 1, "product": {"code": CODE, "brands": "Летосад",
@@ -112,12 +111,13 @@ def capture(site: Path, output: Path) -> None:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
         for name, url, ready in SCREENS:
+            errors = []
             mobile = name.endswith("-mobile")
             width, height = (390, 844) if mobile else (1440, 1000)
             page = browser.new_page(viewport={"width": width, "height": height}, is_mobile=mobile,
                                     has_touch=mobile, locale="ru-RU", reduced_motion="reduce")
-            page.route("**/*", serve)
-            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.route("**/*", partial(serve, errors))
+            page.on("pageerror", lambda exc, log=errors: log.append(str(exc)))
             page.set_default_timeout(8000)
             page.goto(ORIGIN + url)
             page.locator("button.theme").click()
@@ -128,12 +128,14 @@ def capture(site: Path, output: Path) -> None:
                 page.locator(".scan-form button").click()
             page.locator(ready).first.wait_for()
             page.evaluate("document.fonts.ready")
-            if errors or not page.evaluate("""() => document.documentElement.lang === 'ru'
+            layout_ok = page.evaluate("""() => document.documentElement.lang === 'ru'
                 && document.documentElement.dataset.theme === 'dark'
-                && document.documentElement.scrollWidth <= innerWidth"""):
-                raise RuntimeError(f"{name}: check browser errors or layout {errors}")
-            page.screenshot(path=output / f"{name}.png", animations="disabled")
+                && document.documentElement.scrollWidth <= innerWidth""")
+            if layout_ok and not errors:
+                page.screenshot(path=output / f"{name}.png", animations="disabled")
             page.close()
+            if errors or not layout_ok:
+                raise RuntimeError(f"{name}: check browser errors or layout {errors}")
             manifest.append({"file": f"{name}.png", "path": url, "viewport": [width, height],
                              "theme": "dark", "language": "ru"})
         browser.close()

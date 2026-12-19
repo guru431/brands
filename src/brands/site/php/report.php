@@ -30,11 +30,27 @@ function kv_count(string $file): ?int
     return $value !== false && preg_match('/\A[0-9]+\z/', $value) ? (int)$value : null;
 }
 
+function kv_rename(string $tmp, string $file): bool
+{
+    // На Windows краткая блокировка файла читателем даёт WinError 5 даже под суточным flock.
+    // Повторяем только замену готового файла, не увеличивая счётчики второй раз.
+    $attempts = PHP_OS_FAMILY === 'Windows' ? 5 : 1;
+    for ($attempt = 0; $attempt < $attempts; $attempt++) {
+        if ($attempt > 0) {
+            usleep(20000);
+        }
+        if (@rename($tmp, $file)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function kv_write_count(string $file, int $count): bool
 {
     $tmp = dirname($file) . '/.count-' . bin2hex(random_bytes(8));
     $value = (string)$count;
-    if (@file_put_contents($tmp, $value) === strlen($value) && @rename($tmp, $file)) {
+    if (@file_put_contents($tmp, $value) === strlen($value) && kv_rename($tmp, $file)) {
         return true;
     }
     @unlink($tmp);
@@ -150,7 +166,7 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         // Готовая жалоба становится видна rsync после успешной записи обоих счётчиков.
         if ($body === false || @file_put_contents($tmp, $body) !== strlen($body)
             || !kv_write_count($ipFile, $perIp + 1) || !kv_write_count($totalFile, $total + 1)
-            || !@rename($tmp, $inbox . '/' . $name)) {
+            || !kv_rename($tmp, $inbox . '/' . $name)) {
             @unlink($tmp);
             return [503, 'Приём сообщений временно недоступен.'];
         }
