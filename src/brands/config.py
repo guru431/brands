@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -100,6 +101,22 @@ def _path(env: str, value: str) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
+def db_path(default: str = "data/brands.sqlite") -> Path:
+    return _path("BRANDS_DB", default)
+
+
+def _remote(site: dict, key: str) -> str:
+    directory = site.get(key, "")
+    if not directory or ":" in directory:  # отключено или полный адрес из прежней конфигурации
+        return directory
+    host = os.environ.get("BRANDS_SITE_HOST", site.get("ssh_host", ""))
+    if not re.fullmatch(r"(?:\w[\w.-]*@)?\w[\w.-]*", host, re.ASCII):
+        raise ValueError("[site] ssh_host или BRANDS_SITE_HOST должен содержать хост SSH без пути")
+    if not re.fullmatch(r"[\w-][\w.-]*(?:/[\w-][\w.-]*)*/?", directory):
+        raise ValueError(f"[site] {key} должен указывать подкаталог")
+    return f"{host}:{directory}"
+
+
 def _check_tree(categories: dict[str, Category]) -> None:
     """Дерево категорий — два уровня: parent — существующая категория верхнего уровня."""
     for c in categories.values():
@@ -195,7 +212,7 @@ def load(path: Path | None = None) -> Settings:
     if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
         raise ValueError("rules.breaker_ratio: ожидается число от 0 до 1")
     return Settings(
-        db_path=_path("BRANDS_DB", paths["db"]),
+        db_path=db_path(paths["db"]),
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
         export_dir=_path("BRANDS_EXPORT", paths["export"]),
         reports_dir=_path("BRANDS_REPORTS", paths["reports"]),
@@ -228,10 +245,10 @@ def load(path: Path | None = None) -> Settings:
             public=_flag("site.public", site["public"]),
             contact_email=site.get("contact_email", ""),
             out_dir=_path("BRANDS_SITE", site["out"]),
-            publish_target=site.get("publish_target", ""),
+            publish_target=_remote(site, "publish_target"),
             publish_port=int(site.get("publish_port", 22)),
             htpasswd_path=site.get("htpasswd_path", ""),
-            reports_source=site.get("reports_source", ""),
+            reports_source=_remote(site, "reports_source"),
         ),
     )
 

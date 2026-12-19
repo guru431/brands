@@ -704,7 +704,7 @@ def _week_of_errors(ctx: Ctx, step_name: str, days: int = 7) -> bool:
 
 
 def _egrul_recovery_check(ctx: Ctx) -> dict[str, int]:
-    from brands.sources.egrul import EgrulError
+    from brands.sources.egrul import EgrulError, EgrulLimit
 
     row = ctx.con.execute("SELECT inn FROM org WHERE kind = 'ru' AND status = 'active' AND inn IS NOT NULL "
                           "ORDER BY owners_checked_at DESC, id LIMIT 1").fetchone()
@@ -712,6 +712,8 @@ def _egrul_recovery_check(ctx: Ctx) -> dict[str, int]:
         return {"checked": 0, "skipped": 1}
     try:
         ctx.egrul.company(row[0])  # проверка полного пути, без записи карточки и утверждений
+    except EgrulLimit:
+        return {"checked": 0, "stopped": 1}
     except EgrulError:
         return {"checked": 0, "errors": 1, "stopped": 1}
     return {"checked": 1}
@@ -835,7 +837,7 @@ def cmd_notify_failure(ctx: Ctx, args) -> int:
 
     from brands import problems
 
-    settings = ctx.settings if ctx else SimpleNamespace(db_path=Path(os.environ.get("BRANDS_DB", "data/brands.sqlite")))
+    settings = ctx.settings if ctx else SimpleNamespace(db_path=config.db_path())
     problems.report(settings, f"unit:{args.unit}", f"brands: юнит {args.unit} завершился с ошибкой",
                     f"Юнит {args.unit} завершился с ошибкой: упал шаг цикла, сам процесс или вышло время.",
                     f"Смотреть на debian: `journalctl -u {args.unit} -n 100`.")
