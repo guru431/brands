@@ -18,7 +18,7 @@ def write_atomic(path: Path, content: bytes) -> None:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        tmp.replace(path)
+        _rename(tmp, path, replace=True)
         if os.name == "posix":
             fd = os.open(path.parent, os.O_RDONLY)
             try:
@@ -47,12 +47,12 @@ def replace_dir(new: Path, target: Path) -> None:
     shutil.rmtree(old, ignore_errors=True)
 
 
-def _rename(src: Path, dst: Path) -> None:
-    """Переименование с повтором при PermissionError: на Windows каталог с только что записанными файлами ненадолго
-    держит антивирус или индексатор (WinError 5), через миг переименование проходит."""
+def _rename(src: Path, dst: Path, *, replace: bool = False) -> None:
+    """На Windows файл или каталог ненадолго блокирует антивирус или индексатор (WinError 5)."""
+    move = src.replace if replace else src.rename
     for attempt in range(RENAME_ATTEMPTS):
         try:
-            src.rename(dst)
+            move(dst)
             return
         except PermissionError:
             if attempt + 1 == RENAME_ATTEMPTS:

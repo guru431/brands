@@ -2,9 +2,16 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from importlib import resources
 from pathlib import Path
+
+
+def _shelf_crawl_sql(con: sqlite3.Connection) -> str:
+    row = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'shelf_crawl'").fetchone()
+    if not row:
+        raise sqlite3.DatabaseError("в схеме нет таблицы shelf_crawl")
+    return row[0]
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -15,10 +22,12 @@ def connect(path: Path) -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode = WAL")
     schema = resources.files("brands").joinpath("schema.sql").read_text(encoding="utf-8")
     con.executescript(schema)
-    if "card_error" not in con.execute("SELECT sql FROM sqlite_master WHERE name = 'shelf_crawl'").fetchone()[0]:
-        definition = schema[schema.index("CREATE TABLE IF NOT EXISTS shelf_crawl ("):].split(";", 1)[0]
+    if "card_error" not in _shelf_crawl_sql(con):
+        with closing(sqlite3.connect(":memory:")) as fresh:
+            fresh.executescript(schema)
+            definition = _shelf_crawl_sql(fresh)
         with tx(con, immediate=True):
-            if "card_error" not in con.execute("SELECT sql FROM sqlite_master WHERE name = 'shelf_crawl'").fetchone()[0]:
+            if "card_error" not in _shelf_crawl_sql(con):
                 con.execute("ALTER TABLE shelf_crawl RENAME TO shelf_crawl_old")
                 con.execute(definition)
                 con.execute("INSERT INTO shelf_crawl SELECT * FROM shelf_crawl_old")

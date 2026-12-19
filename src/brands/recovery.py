@@ -70,7 +70,9 @@ def check(snapshot: Path) -> dict:
         local = target / "brands.sqlite"
         shutil.copyfile(primary, local)
         wal = primary.with_name(primary.name + "-wal")
-        if wal.is_file():
+        # capture делает SQLite backup и сохраняет хеш самодостаточного файла.
+        # Только старые снимки без списка files могли состоять из пары базы и WAL.
+        if "files" not in manifest and wal.is_file():
             shutil.copyfile(wal, local.with_name(local.name + "-wal"))
         with closing(sqlite3.connect(local)) as con:
             missing = REQUIRED_TABLES - {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
