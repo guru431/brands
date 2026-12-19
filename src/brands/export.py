@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
+from itertools import islice
 from pathlib import Path
 
 from brands import clock, owner_pages, resolve, store
@@ -449,6 +450,7 @@ def _write_csv(path: Path, header: list[str], rows: list[list]) -> None:
 
 
 MANIFEST = "manifest.json"
+MAX_ERRORS = 20
 # Описания отношений edges.csv; коды — store.RELATIONS (тест сверяет, что описаны все).
 RELATION_NOTES = {
     "uses_trademark": "бренд выпускается под товарным знаком (object — tm:<номер знака>)",
@@ -604,63 +606,71 @@ def _dataset_id(files: list[dict]) -> str:
 
 def _check_dataset(dataset: Path) -> list[str]:
     """Файлы датасета против manifest.json: SHA-256 и размер, заголовки, обязательные поля и перечисления."""
+    # Одна лишняя ошибка показывает, что список диагностики неполный.
+    return list(islice(_dataset_errors(dataset), MAX_ERRORS + 1))
+
+
+def _dataset_errors(dataset: Path) -> Iterable[str]:
     manifest = json.loads((dataset / MANIFEST).read_text(encoding="utf-8"))
-    errors, listed = [], {f["name"] for f in manifest["files"]}
+    listed = {f["name"] for f in manifest["files"]}
     required = dataset_columns()
     if manifest.get("schema") != DATASET_SCHEMA:
-        errors.append("manifest.json: неизвестная версия схемы датасета")
+        yield "manifest.json: неизвестная версия схемы датасета"
     if manifest.get("dataset_id") != _dataset_id(manifest["files"]):
-        errors.append("manifest.json: неверный идентификатор датасета")
+        yield "manifest.json: неверный идентификатор датасета"
     if len(listed) != len(manifest["files"]):
-        errors.append("manifest.json: повторяющиеся файлы")
+        yield "manifest.json: повторяющиеся файлы"
     for missing in sorted((required.keys() | {"LICENSE.txt"}) - listed):
-        errors.append(f"{missing}: обязательного файла нет в manifest.json")
-    errors += [f"{p.name}: файла нет в manifest.json" for p in sorted(dataset.iterdir())
-               if p.name != MANIFEST and p.name not in listed]
+        yield f"{missing}: обязательного файла нет в manifest.json"
+    for p in sorted(dataset.iterdir()):
+        if p.name != MANIFEST and p.name not in listed:
+            yield f"{p.name}: файла нет в manifest.json"
     for f in manifest["files"]:
         if Path(f["name"]).name != f["name"] or f["name"] in ("", ".", "..", MANIFEST):
-            errors.append("manifest.json: недопустимое имя файла")
+            yield "manifest.json: недопустимое имя файла"
             continue
         columns = f["columns"]
         if f["name"] in required:
             baseline = required[f["name"]]
             if [(c["name"], c["required"], c["list"]) for c in columns[:len(baseline)]] != [
                     (c["name"], c["required"], c["list"]) for c in baseline]:
-                errors.append(f"{f['name']}: описание колонок не соответствует схеме")
+                yield f"{f['name']}: описание колонок не соответствует схеме"
                 continue
         if f["name"].endswith(".csv") and not columns:
-            errors.append(f"{f['name']}: не описаны колонки")
+            yield f"{f['name']}: не описаны колонки"
             continue
         file = dataset / f["name"]
         if not file.is_file():
-            errors.append(f"{f['name']}: файла нет")
+            yield f"{f['name']}: файла нет"
             continue
         if (_sha256(file), file.stat().st_size) != (f["sha256"], f["bytes"]):
-            errors.append(f"{f['name']}: SHA-256 или размер не совпадают с manifest.json")
+            yield f"{f['name']}: SHA-256 или размер не совпадают с manifest.json"
             continue
-        if not f["columns"]:
+        if not columns:
             continue
+        checks = [(i, c) for i, c in enumerate(columns) if c["required"] or "values" in c]
         with file.open(encoding="utf-8", newline="") as fh:
             reader = csv.reader(fh)
-            if next(reader, None) != [c["name"] for c in f["columns"]]:
-                errors.append(f"{f['name']}: заголовок не совпадает с manifest.json")
+            if next(reader, None) != [c["name"] for c in columns]:
+                yield f"{f['name']}: заголовок не совпадает с manifest.json"
                 continue
             rows = 0
             for rows, row in enumerate(reader, 1):
                 n = rows + 1
-                if len(row) != len(f["columns"]):
-                    errors.append(f"{f['name']}, строка {n}: неверное число ячеек")
+                if len(row) != len(columns):
+                    yield f"{f['name']}, строка {n}: неверное число ячеек"
                     continue
-                for col, value in zip(f["columns"], row):
+                for i, col in checks:
+                    value = row[i]
                     if col["required"] and not value:
-                        errors.append(f"{f['name']}, строка {n}: пустое поле {col['name']}")
-                    parts = [v for v in value.split(";") if v] if col["list"] else [value] if value else []
-                    bad = [v for v in parts if "values" in col and v not in col["values"]]
-                    if bad:
-                        errors.append(f"{f['name']}, строка {n}: {col['name']} = {bad[0]!r} нет среди values")
+                        yield f"{f['name']}, строка {n}: пустое поле {col['name']}"
+                    if "values" in col and value:
+                        for part in value.split(";") if col["list"] else (value,):
+                            if part and part not in col["values"]:
+                                yield f"{f['name']}, строка {n}: {col['name']} = {part!r} нет среди values"
+                                break
             if rows != f["rows"]:
-                errors.append(f"{f['name']}: {rows} строк вместо {f['rows']} в manifest.json")
-    return errors
+                yield f"{f['name']}: {rows} строк вместо {f['rows']} в manifest.json"
 
 
 def _check_shelf(dataset: Path, brands: list[dict], categories: list[dict], shelf_date: str | None) -> list[str]:
@@ -741,8 +751,8 @@ def verify(export_dir: Path) -> None:
     if not errors:
         errors += _check_shelf(export_dir / "dataset", brands, load("categories"), meta["shelf_date"])
     if errors:
-        more = f" (и ещё {len(errors) - 20})" if len(errors) > 20 else ""
-        raise ExportError(f"выгрузка не прошла проверку: {'; '.join(errors[:20])}{more}")
+        more = f" (показаны первые {MAX_ERRORS} ошибок)" if len(errors) > MAX_ERRORS else ""
+        raise ExportError(f"выгрузка не прошла проверку: {'; '.join(errors[:MAX_ERRORS])}{more}")
 
 
 def run(con: sqlite3.Connection, settings, out_dir: Path | None = None) -> dict[str, int]:

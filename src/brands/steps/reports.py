@@ -90,19 +90,22 @@ def messages(head: str, lines: list[str]) -> list[tuple[str, int]]:
     return out + [(current, n)]
 
 
+def _read_message(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        print(f"reports: не удалось прочитать outbox/{path.name}: {type(exc).__name__}", file=sys.stderr)
+        return None
+
+
 def _send_outbox(outbox: Path, send: Callable[[str], bool]) -> int:
     """Отправляет ожидающие строки; возвращает, сколько осталось неотправленными (дошлёт следующий прогон)."""
     pending = sorted(outbox.glob("*.txt"))
     if not pending:
         return 0
-    ready = []
-    for path in pending:
-        try:
-            ready.append((path, path.read_text(encoding="utf-8")))
-        except (OSError, UnicodeError):
-            continue
+    ready = [(path, line) for path in pending if (line := _read_message(path)) is not None]
     done, deadline = 0, clock.monotonic() + DELIVERY_SECONDS
-    for text, n in messages(f"brands: сообщения об ошибках на сайте — {len(pending)}",
+    for text, n in messages(f"brands: сообщения об ошибках на сайте — {len(ready)}",
                             [line for _, line in ready]):
         if not n or clock.monotonic() >= deadline or not send(text):
             break
@@ -118,11 +121,11 @@ def _deliver_private(outbox: Path) -> int:
     telegram_available, matrix_available = True, matrix_enabled
     deadline = clock.monotonic() + DELIVERY_SECONDS
     for path in sorted(outbox.glob("*.txt")):
-        try:
-            text = f"brands: сообщение об ошибке\n{path.read_text(encoding='utf-8')}"
-        except (OSError, UnicodeError):
+        line = _read_message(path)
+        if line is None:
             unsent += 1
             continue
+        text = f"brands: сообщение об ошибке\n{line}"
         telegram = path.with_suffix(".telegram")
         matrix = path.with_suffix(".matrix")
         if telegram_available and not telegram.exists() and clock.monotonic() < deadline:
