@@ -127,7 +127,7 @@ def read_product(con, http, settings, shop: str, path: str, category_id: str, co
     if item is None:
         counts["skipped"] += 1
         return "error"
-    if item is not None and expected_sku is not None and item.sku != expected_sku:
+    if expected_sku is not None and item.sku != expected_sku:
         counts["replaced"] = counts.get("replaced", 0) + 1
         return "replaced"
     if is_generic(item.brand, settings.generic_brand_names) or not match_key(item.brand):

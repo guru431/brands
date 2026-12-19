@@ -170,7 +170,8 @@ def update(con: sqlite3.Connection, http, cache_dir: Path) -> dict:
     if passport.status != 200:
         raise FetchError(f"паспорт набора Роспатента: HTTP {passport.status}")
     url, version = latest_csv_url(passport.text())
-    if store.meta_get(con, "rospatent_version") == version:
+    current = store.meta_get(con, "rospatent_version")
+    if current and current >= version:
         return {"version": version, "skipped": 1}
     with temporary_download(http, url, f"tz-{version}.csv") as path:
         with _stage(con, path, version, 5000) as counts, tx(con):

@@ -335,11 +335,16 @@ def card_bytes(card: CompanyCard) -> bytes:
 _SEARCH_KEEP = ("c", "n", "i", "o", "rn", "e", "k")  # без g (руководитель — физлицо) и t (токен сессии)
 
 
+def _company_inn(row: dict) -> str | None:
+    inn = str(row.get("i") or "")
+    return inn if row.get("k") == "ul" and len(inn) == 10 and inn.isdigit() else None
+
+
 def parse_search(rows: list[dict]) -> list[OrgCandidate]:
     out = []
     for row in rows:
-        inn = str(row.get("i") or "")
-        if row.get("k") != "ul" or len(inn) != 10 or not inn.isdigit():
+        inn = _company_inn(row)
+        if inn is None:
             continue
         out.append(OrgCandidate(inn, row.get("o") or None, row.get("c") or "", row.get("n") or "", None,
                                 row.get("rn") or None, active=not row.get("e")))
@@ -359,7 +364,7 @@ def fits_page(rows: list[dict]) -> bool:
 
 def search_bytes(rows: list[dict]) -> bytes:
     """Копия поиска — только юрлица: строка ИП (k="fl") — это ФИО и ИНН физлица."""
-    return json.dumps([{k: r[k] for k in _SEARCH_KEEP if k in r} for r in rows if r.get("k") == "ul"],
+    return json.dumps([{k: r[k] for k in _SEARCH_KEEP if k in r} for r in rows if _company_inn(r)],
                       ensure_ascii=False, sort_keys=True).encode("utf-8")
 
 
@@ -390,6 +395,7 @@ class Egrul:
         self.succeeded = False  # хотя бы одна законченная проверка в этом запуске
         self.captcha = False
         self._session = False
+        self._extract_tokens: dict[str, str] = {}
 
     def _down(self, message: str) -> EgrulError:
         """Сбой сервиса, а не юрлица: после SERVICE_FAILURES_TO_STOP подряд — остановка шага, очередь не трогается."""
@@ -420,6 +426,7 @@ class Egrul:
             raise self._down(str(exc)) from exc
 
     def _rows(self, query: str, region: str = "", *, exact: bool = False) -> list[dict]:
+        self._extract_tokens.clear()
         if self.failures >= SERVICE_FAILURES_TO_STOP:
             raise EgrulLimit("egrul.nalog.ru недоступен — новые запросы отложены до следующего запуска")
         if self.used >= self.limit:
@@ -447,6 +454,8 @@ class Egrul:
         if (response.get("status") in ("wait", "pending", "error") or response.get("errors")
                 or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)):
             raise self._down(f"поиск «{query}»: нет итогового списка строк в ответе")
+        # От последней выдачи оставляем только ИНН юрлиц и токены для выбора одной выписки.
+        self._extract_tokens = {inn: r["t"] for r in rows if (inn := _company_inn(r)) and r.get("t")}
         return rows
 
     def search(self, query: str, *, region: str = "") -> tuple[list[OrgCandidate], bytes]:
@@ -474,10 +483,12 @@ class Egrul:
 
     def extract_text(self, inn: str) -> str:
         """Текст выписки (в нём есть физлица: только в память, не на диск и не в журнал)."""
-        row = next((r for r in self._rows(inn) if r.get("i") == inn and r.get("k") == "ul"), None)
-        if row is None or not row.get("t"):
+        if inn not in self._extract_tokens:
+            self._rows(inn)
+        token = self._extract_tokens.get(inn)
+        self._extract_tokens.clear()  # одна выписка на единицу лимита, включая попытку со сбоем
+        if not token:
             raise EgrulError(f"ИНН {inn} не найден в ЕГРЮЛ")
-        token = row["t"]
         self._json(self._get(f"vyp-request/{token}", r="", _="1"))
         for _ in range(STATUS_POLLS):
             if self._json(self._get(f"vyp-status/{token}", r="1", _="1")).get("status") == "ready":

@@ -13,7 +13,7 @@ from brands.evidence import names_in_full, normalize_text, quote_ref, verify_quo
 from brands.llm import MAX_TEXT, Holder, LlmBadOutput, LlmError, extract_shareholders
 from brands.norm import inn_ok, match_key, norm_name, org_query, searchable_name
 from brands.persons import foreign_holder_is_org
-from brands.sources.egrul import EgrulError, EgrulLimit
+from brands.sources.egrul import EgrulError, EgrulLimit, EgrulServiceError
 from brands.sources.girbo import PUBLISHER, GirboError, Report, usable
 
 # Слова, рядом с которыми в пояснениях пишут о владельцах (спецификация, 4.3).
@@ -440,6 +440,8 @@ def run(con: sqlite3.Connection, girbo, llm, settings, *, resolve_ru=None) -> di
         except EgrulLimit:
             counts["stopped"] = 1  # юрлицо не отмечено — следующий запуск начнёт с него
             break
+        except EgrulServiceError:
+            counts["errors"] += 1  # недоступность ФНС не входит в серию сбоев чтения документа
         except (GirboError, ocr.OcrError, LlmError, EgrulError, store.StoreError) as exc:
             _failed(con, org, exc, counts)  # сбой — не «пояснений нет»
     return counts
