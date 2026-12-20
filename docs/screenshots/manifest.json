@@ -1,0 +1,156 @@
+[
+  {
+    "file": "compare-graph.png",
+    "path": "/compare/#a=letosad&b=yablomir",
+    "viewport": [
+      1280,
+      800
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "home.png",
+    "path": "/",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "brand.png",
+    "path": "/brand/letosad/",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "compare.png",
+    "path": "/compare/#a=letosad&b=yablomir",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "graph.png",
+    "path": "/explore/#view=graph&owner=0000000001",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "map.png",
+    "path": "/map/",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "group.png",
+    "path": "/group/0000000001/",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "category.png",
+    "path": "/category/juice/",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "matrix.png",
+    "path": "/shelf/#matrix",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "explore.png",
+    "path": "/explore/#view=table&cat=juice",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "data.png",
+    "path": "/data/",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "scan-mobile.png",
+    "path": "/scan/",
+    "viewport": [
+      390,
+      844
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "brand-mobile.png",
+    "path": "/brand/letosad/",
+    "viewport": [
+      390,
+      844
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  },
+  {
+    "file": "category-mobile.png",
+    "path": "/category/juice/",
+    "viewport": [
+      390,
+      844
+    ],
+    "device_scale_factor": 2,
+    "theme": "dark",
+    "language": "ru"
+  }
+]

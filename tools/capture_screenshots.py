@@ -72,19 +72,33 @@ def build_demo(temp: Path, output: Path) -> None:
     build.build(settings.export_dir, site)
 
 
+COMPARISON = ("/compare/#a=letosad&b=yablomir", ".compare-col:nth-child(2) .common")
+JUICE = ("/category/juice/", ".rowline")
+SCALE = 2
 SCREENS = [
-    ("compare", "/compare/#a=letosad&b=yablomir", ".compare-col:nth-child(2) .common"),
+    ("compare-graph", *COMPARISON),
     ("home", "/", ".niches"),
     ("brand", "/brand/letosad/", ".chain"),
-    ("group", "/group/0000000001/", ".byniche"),
+    ("compare", *COMPARISON),
+    ("graph", "/explore/#view=graph&owner=0000000001", ".graph-canvas canvas"),
     ("map", "/map/", ".map-view svg"),
-    ("category", "/category/juice/", ".rowline"),
+    ("group", "/group/0000000001/", ".byniche"),
+    ("category", *JUICE),
     ("matrix", "/shelf/#matrix", "#matrix table"),
     ("explore", "/explore/#view=table&cat=juice", "#explore-app tbody tr"),
-    ("graph", "/explore/#view=graph&owner=0000000001", ".graph-canvas canvas"),
-    ("brand-mobile", "/brand/letosad/", ".answer-box"),
+    ("data", "/data/", ".dataset-files tbody tr"),
     ("scan-mobile", "/scan/", "[data-result] h2"),
+    ("brand-mobile", "/brand/letosad/", ".answer-box"),
+    ("category-mobile", *JUICE),
 ]
+
+
+def frame_section(page, selector: str) -> None:
+    """Keep the start of the section visible below the sticky navigation."""
+    page.locator(selector).first.evaluate("""el => {
+        const header = document.querySelector('header.top').offsetHeight;
+        window.scrollBy(0, el.getBoundingClientRect().top - header - 14);
+    }""")
 
 
 def capture(site: Path, output: Path) -> None:
@@ -113,9 +127,13 @@ def capture(site: Path, output: Path) -> None:
         for name, url, ready in SCREENS:
             errors = []
             mobile = name.endswith("-mobile")
-            width, height = (390, 844) if mobile else (1440, 1000)
+            if name == "compare-graph":
+                width, height = 1280, 800
+            else:
+                width, height = (390, 844) if mobile else (1440, 1000)
             page = browser.new_page(viewport={"width": width, "height": height}, is_mobile=mobile,
-                                    has_touch=mobile, locale="ru-RU", reduced_motion="reduce")
+                                    has_touch=mobile, device_scale_factor=SCALE, locale="ru-RU",
+                                    reduced_motion="reduce")
             page.route("**/*", partial(serve, errors))
             page.on("pageerror", lambda exc, log=errors: log.append(str(exc)))
             page.set_default_timeout(8000)
@@ -128,6 +146,13 @@ def capture(site: Path, output: Path) -> None:
                 page.locator(".scan-form button").click()
             page.locator(ready).first.wait_for()
             page.evaluate("document.fonts.ready")
+            if name == "compare-graph":
+                page.locator(".compare-graph button").click()
+                page.mouse.move(0, 0)
+                page.locator(".compare-graph .graph-canvas canvas").first.wait_for()
+                frame_section(page, ".compare-cols")
+            elif name == "category-mobile":
+                frame_section(page, "section:has(.rowline)")
             layout_ok = page.evaluate("""() => document.documentElement.lang === 'ru'
                 && document.documentElement.dataset.theme === 'dark'
                 && document.documentElement.scrollWidth <= innerWidth""")
@@ -137,7 +162,7 @@ def capture(site: Path, output: Path) -> None:
             if errors or not layout_ok:
                 raise RuntimeError(f"{name}: check browser errors or layout {errors}")
             manifest.append({"file": f"{name}.png", "path": url, "viewport": [width, height],
-                             "theme": "dark", "language": "ru"})
+                             "device_scale_factor": SCALE, "theme": "dark", "language": "ru"})
         browser.close()
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
 
