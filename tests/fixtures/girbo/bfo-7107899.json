@@ -1,0 +1,22 @@
+[
+ {"id": 14606514, "period": "2021", "actualBfoDate": "2022-03-29", "knd": "0710099", "typeCorrections": [
+  {"type": 12, "correction": {"id": 42022220, "correctionVersion": 0, "datePresent": "2022-03-29T00:00:00",
+   "clarification": {"id": 42022220, "fileMetadata": {"id": 42019299, "contentType": "application/octet-stream",
+    "size": 4342868, "originalName": "NO_BUHPZ_7729_7729_7729101200772901001_bb00991e-1075-4a4b-afd9-95bf3041eca5_20220329_99b70226-b4ec-4b9f-bc64-8e8a4fceb665.pdf"}}}}]},
+ {"id": 18997037, "period": "2022", "actualBfoDate": "2023-03-31", "knd": "0710099", "typeCorrections": [
+  {"type": 12, "correction": {"id": 46235253, "correctionVersion": 0, "datePresent": "2023-03-31T00:00:00",
+   "clarification": {"id": 46235253, "fileMetadata": {"id": 46235315, "contentType": "application/octet-stream",
+    "size": 4586084, "originalName": "NO_BUHPZ_7729_7729_7729101200772901001_e2e3e772-3ab0-4cf8-b5a1-7a6ae642c822_20230331_ef9819ea-9346-49b5-a40b-554e4200a915.pdf"}}}}]},
+ {"id": 21645175, "period": "2023", "actualBfoDate": "2024-03-28", "knd": "0710099", "typeCorrections": [
+  {"type": 12, "correction": {"id": 48905522, "correctionVersion": 0, "datePresent": "2024-03-28T00:00:00",
+   "clarification": {"id": 48905522, "fileMetadata": {"id": 48905535, "contentType": "application/octet-stream",
+    "size": 4482326, "originalName": "NO_BUHPZ_7729_7729_7729101200772901001_277f24c3-6a4d-4980-94ae-8b0d44391af5_20240328_2a7c568e-aeb9-4f86-a561-3204da649c67.pdf"}}}}]},
+ {"id": 24922916, "period": "2024", "actualBfoDate": "2025-03-31", "knd": "0710099", "typeCorrections": [
+  {"type": 12, "correction": {"id": 52274871, "correctionVersion": 1, "datePresent": "2025-03-31T00:00:00",
+   "clarification": {"id": 52274871, "fileMetadata": {"id": 52274887, "contentType": "application/octet-stream",
+    "size": 3336854, "originalName": "NO_BUHPZ_7729_7729_7729101200772901001_fa6c6009-3093-411d-bc2e-cbf03f67682b_20250331_78139ea7-ab93-410d-9a78-dea3ac18047c.pdf"}}}}]},
+ {"id": 28993134, "period": "2025", "actualBfoDate": "2026-03-30", "knd": "0710099", "typeCorrections": [
+  {"type": 12, "correction": {"id": 56410954, "correctionVersion": 0, "datePresent": "2026-03-30T18:37:05",
+   "clarification": {"id": 56410954, "fileMetadata": {"id": 56410961, "contentType": "application/octet-stream",
+    "size": 18248028, "originalName": "NO_BUHPZ_7834_7834_7729101200772901001_d2abf421-a5fa-482c-af0b-dd0ba5fff768_20260330_404cf67c-30d9-4e9b-800a-4e32056c3e80.pdf"}}}}]}
+]

@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block main %}
+<article class="card">
+  <h1 class="page-title">{{ title }}</h1>
+  <div class="panel pad prose">
+  <p>Все данные сайта открыты по лицензии <a href="https://creativecommons.org/licenses/by/4.0/deed.ru"
+     rel="noopener">Creative Commons Attribution 4.0 (CC BY 4.0)</a>. При использовании укажите источник:
+     «Кто владеет», ktovladeet.ru.</p>
+
+  <h2>Паспорт датасета</h2>
+  <p>Версия схемы — {{ dataset.schema }}, сборка {{ dataset.build }}, данные на {{ dataset.date }}{% if dataset.shelf %};
+     полку последний раз видели {{ dataset.shelf }}{% endif %}{% if dataset.chains %}; цепочки владельцев проверены
+     {{ dataset.chains }}{% endif %}. Машиночитаемый паспорт — <a href="/data/manifest.json">manifest.json</a>:
+     даты, лицензия, колонки каждого файла с описаниями и допустимыми значениями, SHA-256 файлов.</p>
+  {% if dataset.id %}<p>Идентификатор набора — <code>{{ dataset.id }}</code>. Он меняется при изменении файлов.
+     Номер сборки и дата отражают изменения связей и свежесть наблюдений полки.</p>{% endif %}
+  <div class="dataset-files">
+  <table>
+    <thead><tr><th>Файл</th><th>Строк</th><th>Размер</th><th>SHA-256</th></tr></thead>
+    <tbody>
+      {% for f in dataset.files %}
+      <tr><td><a href="/data/{{ f.name }}">{{ f.name }}</a></td><td>{{ f.rows }}</td><td>{{ f.size }}</td><td><code>{{ f.sha256 }}</code></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  <h2>Как читать</h2>
+  <ul>
+    {% for rule in dataset.rules %}<li>{{ rule }}</li>{% endfor %}
+  </ul>
+  <p>Пример на Python — только стандартная библиотека; файлы скачаны в текущую папку:</p>
+<pre><code>import csv
+import hashlib
+import json
+
+with open("manifest.json", encoding="utf-8") as fh:
+    manifest = json.load(fh)
+assert manifest["schema"] == {{ dataset.schema }}  # другая версия — колонки могли измениться
+for f in manifest["files"]:
+    with open(f["name"], "rb") as fh:
+        assert hashlib.sha256(fh.read()).hexdigest() == f["sha256"], f["name"]
+
+with open("brands.csv", encoding="utf-8", newline="") as fh:
+    for row in csv.DictReader(fh):
+        owners = row["top_owner_ids"].split(";") if row["top_owner_ids"] else []
+        print(row["name"], owners)
+</code></pre>
+
+  <h2>Как проверить доли полки</h2>
+  <p>Выберите код ниши в shelf.csv. Товары марки делятся между её группами поровну. Товары без группы тоже входят в общее число.</p>
+<pre><code>import csv
+from collections import Counter
+from fractions import Fraction
+
+category = "juice"
+with open("brands.csv", encoding="utf-8", newline="") as f:
+    brands = {r["id"]: r for r in csv.DictReader(f)}
+counts, total = Counter(), 0
+with open("shelf.csv", encoding="utf-8", newline="") as f:
+    for row in csv.DictReader(f):
+        if row["category_id"] != category:
+            continue
+        n = int(row["items"])
+        total += n
+        ids = brands[row["brand_id"]]["top_owner_ids"].split(";")
+        for group in ids:
+            counts[group or "без группы"] += Fraction(n, len(ids))
+assert sum(counts.values()) == total
+print("Всего товаров", total)
+for group, n in counts.most_common():
+    pct = float(100 * n / total)
+    label = "&lt;1" if round(pct, 1) &lt; 1 else f"{pct:.1f}" if round(pct, 1) &lt; 10 else str(int(pct + 0.5))
+    print(group, n, label.replace(".", ",") + "%")
+</code></pre>
+
+  <h2>Совместимость</h2>
+  <p>Совместимые изменения — номер версии схемы не меняется:</p>
+  <ul>{% for item in dataset.compatible %}<li>{{ item }}</li>{% endfor %}</ul>
+  <p>Ломающие изменения — номер версии схемы растёт на единицу:</p>
+  <ul>{% for item in dataset.breaking %}<li>{{ item }}</li>{% endfor %}</ul>
+  <p>Читайте колонки по названию (как <code>csv.DictReader</code>), а не по номеру: тогда новая колонка в конце файла
+     ничего не ломает.</p>
+
+  <h2>Источники данных</h2>
+  <ul>
+    {% for a in attribution %}{% set parts = a.partition("https://") %}
+    <li>{{ parts[0] }}{% if parts[1] %}<a class="data-source" href="https://{{ parts[2] }}">https://{{ parts[2] }}</a>{% endif %}</li>{% endfor %}
+  </ul>
+  </div>
+</article>
+{% endblock %}

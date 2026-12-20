@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block main %}
+<article class="card">
+  <p class="crumbs"><a href="/">Главная</a> / Сканер штрихкода</p>
+  <h1 class="page-title">{{ title }}</h1>
+  <div class="panel pad prose scan" data-scan>
+    <p hidden data-method>Введите цифры под штрихкодом, чтобы найти марку товара.</p>
+    <p hidden data-by-name><a href="#q" data-focus>Найти по названию</a></p>
+    <div class="scan-consent" data-consent hidden>
+      <p><b>Как это работает.</b> Штрихкод уйдёт в <a href="https://world.openfoodfacts.org/">Open Food Facts</a> —
+        открытую базу продуктов, которую ведут добровольцы. Оттуда придёт название марки, а владельца мы найдём
+        в своих данных. Open Food Facts увидит штрихкод и ваш IP-адрес. Мы штрихкоды не сохраняем: считаем только,
+        сколько раз сканером воспользовались и нашёлся ли бренд.</p>
+      <p><button class="btn primary" type="button" data-agree>Понятно, включить сканер</button></p>
+    </div>
+    <div data-tool hidden>
+      <p data-pair hidden></p>
+      <div class="scan-cam" data-cam hidden><video playsinline muted></video>
+        <p><button class="btn" type="button" data-camera-stop>Выключить камеру</button></p></div>
+      <p><button class="btn" type="button" data-camera hidden>Включить камеру</button>
+        <span class="muted small" data-cam-note></span></p>
+      <form class="scan-form">
+        <label>Цифры под штрихкодом
+          <input name="code" inputmode="numeric" autocomplete="off" maxlength="20" required></label>
+        <button class="btn primary" type="submit">Найти</button>
+      </form>
+      <div class="scan-result" data-result aria-live="polite"></div>
+      <p class="muted small scan-revoke"><button class="link" type="button" data-revoke>Отозвать согласие</button> —
+        сканер выключится и снова спросит, прежде чем отправлять штрихкоды в Open Food Facts.</p>
+    </div>
+    <noscript><p>Сканер работает только с включённым JavaScript. Откройте <a href="/explore/">список всех брендов</a> и воспользуйтесь поиском по странице.</p></noscript>
+  </div>
+  <div class="prose">
+    <p class="muted small">Сведения о товаре по штрихкоду — <a href="https://world.openfoodfacts.org/">Open Food Facts</a>,
+      база данных под лицензией <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License</a>.
+      Она знает не все товары, а владельца мы ищем по названию марки: марки с одинаковым названием бывают у разных
+      компаний. На сайте — {{ brands_label }} с полок магазинов; марку можно найти и по названию —
+      <a href="/explore/">все бренды</a>.</p>
+  </div>
+</article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/scan-core.js?v={{ assets }}" defer></script>
+<script src="/static/scan.js?v={{ assets }}" defer></script>
+{% endblock %}

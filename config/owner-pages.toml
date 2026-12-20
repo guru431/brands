@@ -1,0 +1,95 @@
+# Страницы о владельцах юрлиц для шага gaps (спецификация 2026-10-09-brands-no-search-design.md, раздел 3).
+# Адреса подобраны вручную — конвейер поисковиками не пользуется; правки просматривает владелец проекта.
+#
+# [[page]]
+# org = "ru:<ИНН>" или "xx:<страна>:<рег. номер>"   — id юрлица в базе (у зарубежных без номера — nm:… или lei:…)
+# url = "https://…"                                 — официальная страница о компании, структуре группы, акционерах
+# kind = "company_report" | "press"                 — сайт самой компании или её группы / остальное
+# pdf_pages = "45-47"                               — только для PDF: страницы с акционерами (по умолчанию 1-10)
+# text_from = "…"                                   — длинный документ (годовой отчёт): текст берётся с первой строки,
+#                                                     где есть эта строка (регистр и вид кавычек не важны), длиной
+#                                                     llm.MAX_TEXT. Строки в документе нет — ошибка источника. Годовой
+#                                                     отчёт из хранилища регулятора — zip (пакет ESEF): читается его
+#                                                     отчёт .xhtml
+# own_site = true                                   — только с kind = "company_report": страница на собственном сайте
+#                                                     этого юрлица; цитате («Компания входит в группу …») не нужно
+#                                                     называть юрлицо — его называет сам сайт. Остальные проверки те же:
+#                                                     цитата дословно, владелец назван, биржа — по полному названию.
+#                                                     По умолчанию false (сайт группы, пресса)
+# subsidiary_of = { name = "…", country = "CH" }    — только с kind = "company_report" и без own_site: страница — список
+#                                                     дочерних компаний из годового отчёта этой группы. Владельца
+#                                                     строка списка не называет — им записывается группа (если и LLM
+#                                                     поняла владельцем её). Такое звено — контроль и при доле не
+#                                                     больше половины: группа включает юрлицо в отчётность целиком
+#                                                     (решение владельца 2026-10-13). Остальные проверки те же: цитата
+#                                                     дословно и называет юрлицо
+# note = "…"                                        — для просмотра, в базу не идёт
+#
+# АО «ВБД» (wbd.ru/company/)
+# не включено: биржа PepsiCo давала ложное «публичная компания».
+#
+# С 2026-10-10 у АО «Иркутскэнерго» владелец из ЕГРЮЛ (раздел «Сведения о единственном акционере» — АО «ЭН+ Генерация»):
+# открытого конца нет, его страницы шаг gaps не читает и считает в not_gap. Записи оставлены — на случай, если реестр
+# снова перестанет называть акционера. Frito-Lay Trading Company (Europe) GmbH с того же дня находится в GLEIF по номеру
+# (name_en заполнен), английская страница PepsiCo больше не уходит в unmentioned.
+
+# АО "ИРКУТСКЭНЕРГО" — собственный сайт юрлица (own_site): цитата «Компания входит в группу ЭН+» принимается без
+# названия юрлица (решение владельца 2026-10-10)
+[[page]]
+org = "ru:3800000220"
+url = "https://www.irkutskenergo.ru/o-kompanii/"
+kind = "company_report"
+own_site = true
+note = "О компании: «Компания входит в группу ЭН+.»"
+
+# АО "ИРКУТСКЭНЕРГО" — отчёт группы: утверждение отклонялось (в строке таблицы нет названия юрлица)
+[[page]]
+org = "ru:3800000220"
+url = "https://ar2025.enplusgroup.com/download/ru/ar/full-report/ar_ru_annual-report_pages_enplus_2025.pdf"
+kind = "company_report"
+pdf_pages = "153"
+note = "Единый отчёт Эн+ 2025, прим. 25 «Существенные дочерние предприятия» МКПАО «ЭН+ ГРУП»: «АО «Иркутскэнерго» … 100,0%»"
+
+# АО "ЭН+ ГЕНЕРАЦИЯ"
+[[page]]
+org = "ru:7706697347"
+url = "https://ar2025.enplusgroup.com/download/ru/ar/full-report/ar_ru_annual-report_pages_enplus_2025.pdf"
+kind = "company_report"
+pdf_pages = "153"
+note = "Единый отчёт Эн+ 2025, прим. 25 «Существенные дочерние предприятия» МКПАО «ЭН+ ГРУП»: «АО «ЭН+ ГЕНЕРАЦИЯ» … 100,0%»"
+
+# ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ "ФРИТО-ЛЕЙ ТРЕЙДИНГ КОМПАНИ (ЮРОП) ГМБХ" — name_en из GLEIF
+# («Frito-Lay Trading Company (Europe) GmbH», с 2026-10-10): английская страница упоминает юрлицо
+[[page]]
+org = "xx:CH:СНЕ-106.839.680"
+url = "https://www.sec.gov/Archives/edgar/data/77476/000007747626000007/pepsico202510-kexhibit21.htm"
+kind = "company_report"
+note = "PepsiCo 10-K за 2025 г., Exhibit 21 «Subsidiaries of PepsiCo, Inc.»: строка «Frito-Lay Trading Company (Europe) GmbH — Switzerland»"
+
+# "КОКА-КОЛА ЭЙЧБИСИ ХОЛДИНГС БИ.ВИ." — годовой отчёт Coca-Cola HBC AG за 2025 год из хранилища регулятора (FCA
+# National Storage Mechanism, пакет ESEF, найден поиском NSM по LEI 549300EFP3TNG7JGVE49): www.coca-colahellenic.com
+# отдаёт роботу страницу проверки. Место — отчётность самой Coca-Cola HBC AG (Swiss Statutory Reporting), п. 2.3.
+# Отчёт за следующий год выходит в марте под новым адресом: запись обновить вручную. Как найти (проверено 2026-10-13,
+# robots.txt у обоих хостов отвечает 403 — запретов нет): POST https://api.data.fca.org.uk/search?index=nsm-search,
+# тело {"from": 0, "size": 100, "sortorder": "desc", "criteriaObj": {"criteria": [{"name": "company_lei", "value":
+# ["Coca-Cola HBC AG", "549300EFP3TNG7JGVE49", "disclose_org", "related_org"]}, {"name": "latest_flag", "value": "Y"}],
+# "dateCriteria": [{"name": "publication_date", "value": {"from": "2027-01-01T00:00:00Z", "to": "…"}}]}}; нужна запись
+# с type_code ACS и download_link вида NSM/DirectUpload/…zip, адрес файла — https://data.fca.org.uk/artefacts/<он>.
+[[page]]
+org = "xx:NL:58229906"
+url = "https://data.fca.org.uk/artefacts/NSM/DirectUpload/NI-000141275/NI-000141275_549300EFP3TNG7JGVE49-2025-12-31.zip"
+kind = "company_report"
+text_from = "Coca-Cola HBC AG (the 'Company') was incorporated"
+note = "Integrated Annual Report 2025, Swiss statutory reporting, 2.3 Investments in subsidiaries: «Direct subsidiary … Coca-Cola HBC Holdings B.V., Amsterdam … 100% 100%»"
+
+# АО "МУЛТОН" — тот же отчёт, прим. 15 «Interests in other entities»: список основных дочерних компаний группы, строка
+# «Multon AO — Russia — 50.0%» (право голоса 50% «in respect of reserved matters following the Waiver in 2022»).
+# Доля группы — 50%, но АО стоит среди её дочерних компаний: звено — контроль (subsidiary_of; решение владельца
+# 2026-10-13). Кому принадлежит вторая половина, отчёт за 2025 год не говорит.
+[[page]]
+org = "ru:7810249327"
+url = "https://data.fca.org.uk/artefacts/NSM/DirectUpload/NI-000141275/NI-000141275_549300EFP3TNG7JGVE49-2025-12-31.zip"
+kind = "company_report"
+text_from = "15. Interests in other entities"
+subsidiary_of = { name = "Coca-Cola HBC AG", country = "CH" }
+note = "Integrated Annual Report 2025, прим. 15: «The following are the principal subsidiaries of the Group … Multon AO … Russia … 50.0%»"

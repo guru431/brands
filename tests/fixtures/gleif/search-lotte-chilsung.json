@@ -1,0 +1,9 @@
+{"data": [
+  {"type": "lei-records", "id": "9884007VHCK33CNXZA95", "attributes": {"lei": "9884007VHCK33CNXZA95",
+   "entity": {"legalName": {"name": "롯데칠성음료(주)", "language": "ko"},
+              "otherNames": [{"name": "LOTTE CHILSUNG BEVERAGE Co., Ltd.", "language": "en",
+                              "type": "ALTERNATIVE_LANGUAGE_LEGAL_NAME"}],
+              "transliteratedOtherNames": [], "legalAddress": {"country": "KR"}, "registeredAs": "214-81-07770",
+              "status": "ACTIVE"},
+   "registration": {"status": "LAPSED"}}}
+]}

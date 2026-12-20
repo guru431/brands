@@ -1,0 +1,170 @@
+{% macro link(item) %}{% if item.url %}<a href="{{ item.url }}">{{ item.name }}</a>{% else %}{{ item.name }}{% endif %}{% endmacro %}
+
+{% macro links(items) %}{% for item in items %}{{ link(item) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endmacro %}
+
+{% macro badge(level, label) %}{% if level %}<span class="badge lvl-{{ level }}">{{ label }}</span>{% endif %}{% endmacro %}
+
+{% macro source(s) %}{% if s.url %}<a href="{{ s.url }}" rel="nofollow noopener">{% endif %}{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %}{% if s.get("detail") %} · {{ s.detail }}{% if s.get("category") %} · {{ s.category }}{% endif %}{% endif %}{% if s.url %}</a>{% endif %}{% if s.more %} и ещё {{ s.more }}{% endif %}{% if s.archived %} (архивная копия){% endif %}{% endmacro %}
+
+{# Источники звена: первые два видны сразу (издатель и дата), остальные раскрываются у этого же звена #}
+{% macro sources(items) %}
+{% if items %}
+<span class="src">Источник:
+{% for s in items[:2] %}
+{{ source(s) }}{% if not loop.last %}; {% endif %}
+{% endfor %}
+</span>
+{% if items|length > 2 %}
+<details class="src-more"><summary>ещё {{ plural(items|length - 2, ("источник", "источника", "источников")) }}</summary>
+<span class="src">{% for s in items[2:] %}{{ source(s) }}{% if not loop.last %}; {% endif %}{% endfor %}</span>
+</details>
+{% endif %}
+{% endif %}
+{% endmacro %}
+
+{% macro report(item) %}
+{% if item.rechecked %}<span class="since">перепроверено {{ item.rechecked }}</span>{% endif %}
+{% if item.edge %}
+<details class="report-form"><summary class="link">Ошибка в этом звене?</summary>
+<form method="post" action="/report.php">
+  <input type="hidden" name="e" value="{{ item.edge }}">
+  <input type="hidden" name="build" value="{{ item.build }}">
+  <label>Что не так
+    <select name="what">
+      <option value="owner">Владелец указан неверно</option>
+      <option value="share">Неверная доля</option>
+      <option value="ended">Связь прекращена</option>
+      <option value="renamed">Компания ликвидирована или переименована</option>
+      <option value="other">Другое</option>
+    </select></label>
+  <label>Пояснение
+    <textarea name="note" maxlength="1000" rows="3" placeholder="Что не так и где это видно. Не указывайте личные данные."></textarea></label>
+  <label class="trap" aria-hidden="true">Сайт <input name="website" tabindex="-1" autocomplete="off"></label>
+  <button class="btn primary" type="submit">Отправить</button>
+  <span class="muted">Звено перепроверим по источникам; само сообщение его не снимает.</span>
+</form>
+</details>
+{% endif %}
+{% endmacro %}
+
+{% macro step(s, anchor=false) %}
+<li class="step step-{{ s.kind }}{% if s.dashed %} dashed{% endif %}"{% if anchor %} id="edge-{{ s.edge }}"{% endif %}>
+  <span class="kind">{{ s.label }}</span>
+  <span class="who">{% if s.url and s.kind == 'trademark' %}<a href="{{ s.url }}" rel="nofollow noopener">{{ s.name }}</a>{% else %}{{ link(s) }}{% endif %}{% if s.share %} <span class="share">{{ s.share }}</span>{% endif %}{% if s.note %} <span class="note">{{ s.note }}</span>{% endif %}</span>
+  {{ badge(s.level, s.level_label) }}{% if s.since %} <span class="since">с {{ s.since }}</span>{% endif %}
+  {% if s.get("checked") %}<span class="since">Проверено {{ s.checked }}{% if s.stale %} · устарело{% endif %}</span>{% endif %}
+  {% if s.get("label_source") %}<span class="small">Изготовитель указан в карточке товара по этикетке. Уровень подтверждения соответствует заявлению компании.</span>{% endif %}
+  {{ sources(s.sources) }}
+  {% for t in s.get("transfers", []) %}
+  <p>Прямого подтверждения для этой марки нет. Юрлицо определено по такой же этикетке марки {{ link(t.brand) }} в разделе «{{ t.area }}».
+     {% if t.url %}<a href="{{ t.url }}" rel="nofollow noopener">Выпуск реестра</a>{% endif %} · декларация {{ t.number }} · {{ t.roles|join(", ") }}.</p>
+  {% endfor %}
+  {% if s.get("declarations") %}<ul class="plain">{% for decl in s.declarations %}
+    <li>Декларация {{ decl.number }}{% if decl.role %} · {{ decl.role }}{% endif %}{% if decl.date %} · выпуск {{ decl.date }}{% endif %}</li>
+  {% endfor %}</ul>{% endif %}
+  {% if anchor %}<a class="small edge-link" href="#edge-{{ s.edge }}" data-copy-edge>Скопировать ссылку на звено</a><span class="share-status" aria-live="polite"></span>{% endif %}
+  {{ report(s) }}
+</li>
+{% endmacro %}
+
+{# --- сайт 3: поиск, цифры, доли полки, владельцы, ниши, схема группы --- #}
+
+{% macro search_form(placeholder="Бренд, компания или ИНН") %}
+<form class="search" role="search" action="/" method="get" autocomplete="off">
+  <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg>
+  <label class="sr" for="q">Поиск бренда, компании или ИНН</label>
+  <input id="q" name="q" type="search" placeholder="{{ placeholder }}" role="combobox"
+         aria-expanded="false" aria-controls="q-results" aria-autocomplete="list">
+  <ul id="q-results" class="results" role="listbox" hidden></ul>
+  <noscript><p class="hint">Поиск работает с JavaScript. Без него — <a href="/explore/">все бренды</a> и <a href="/companies/">компании</a>.</p></noscript>
+</form>
+{% endmacro %}
+
+{% macro kpis(items, note=false) %}
+<div class="kpis">
+  {% for s in items %}
+  <div class="kpi"><b>{{ s.value }}</b><span>{{ s.label }}</span></div>
+  {% endfor %}
+</div>
+{% if note %}{{ share_note() }}{% endif %}
+{% endmacro %}
+
+{% macro bar(width, rest=False) %}<span class="bar{% if rest %} rest{% endif %}"><i style="width: {{ width }}%"></i></span>{% endmacro %}
+
+{# «Скопировать ссылку», «Скопировать справку», «Отправить…»: текст справки собран при сборке, кнопки рисует share.js;
+   без JS блок скрыт и страница работает как раньше #}
+{% macro share_box(share, title, menu=false) %}{% if share %}<div class="share-actions" data-share-url="{{ share.url }}" data-share-title="{{ title }}" data-share-text="{{ share.text }}"{% if menu %} data-share-menu{% endif %} hidden></div>{% endif %}{% endmacro %}
+
+{% macro share_note() %}<p class="share-note"><b>Доля полки</b> — доля товаров в каталоге «Магнита», а не доля продаж.</p>{% endmacro %}
+
+{% macro tie(peers) %}{% if peers %}<small class="marks">Поровну с {{ links(peers) }} · по {{ peers[0].count }}</small>{% endif %}{% endmacro %}
+
+{% macro owner_card(c) %}
+<a class="panel co"{% if c.url %} href="{{ c.url }}"{% endif %}>
+  <div>
+    <div class="rank">№ {{ c.rank }} по доле полки{% if c.ties %} · поровну с {{ c.ties|map(attribute="name")|join(", ") }} · по {{ c.ties[0].count }}{% endif %}</div>
+    <h4>{{ c.name }}</h4>
+    {% if c.sub %}<div class="muted small">{{ c.sub }}</div>{% endif %}
+  </div>
+  <div class="facts">
+    <div><b>{{ c.share }}</b><span>всей полки</span></div>
+    <div><b>{{ c.brands_n }}</b><span>{{ c.brands_label.split(" ", 1)[1] }}</span></div>
+    <div><b>{{ c.niches_n }}</b><span>{{ c.niches_label.split(" ", 1)[1] }}</span></div>
+  </div>
+  {{ bar(c.bar) }}
+  <div class="chips">{% for b in c.brands[:4] %}<span class="chip">{{ b.name }}</span>{% endfor %}{% if c.brands|length > 4 %}<span class="chip"><span class="n">+{{ c.brands|length - 4 }}</span></span>{% endif %}</div>
+</a>
+{% endmacro %}
+
+{# клетка матрицы: в каждой нише матрицы есть товары, поэтому пустая клетка — ноль (у владельца нет товаров в нише),
+   а не «нет данных»; товары без установленного владельца — отдельной строкой #}
+{% macro matrix_cell(c) %}{% if c.text %}<td{% if c.heat %} class="{{ c.heat }}"{% endif %}>{{ c.text }}</td>{% else %}<td class="zero"><span aria-hidden="true">·</span><span class="sr">0%</span></td>{% endif %}{% endmacro %}
+
+{% macro matrix_table(mx) %}
+<div class="matrix-mobile">
+  <p>Выберите нишу</p>
+  {% for n in mx.niches %}
+  <details name="matrix-{{ mx.id }}">
+    <summary>{{ n.name }}</summary>
+    {% if n.owners %}
+    <ol class="short">{% for o in n.owners %}
+      <li><span class="name">{{ link(o) }}</span><span class="n">{{ o["items"] }}</span><b>{{ o.share }}</b></li>
+    {% endfor %}</ol>
+    {% else %}<p>Для этой ниши группы пока не установлены.</p>{% endif %}
+    <p><a href="{{ n.url }}">Вся выборка ниши</a></p>
+  </details>
+  {% endfor %}
+</div>
+<p class="matrix-hint">Таблица шире экрана — прокрутите её вбок; названия владельцев и ниш остаются на месте.</p>
+<div class="matrix-wrap">
+  <table class="matrix" style="--niches: {{ mx.niches|length }}">
+    <colgroup><col class="c-name">{% for n in mx.niches %}<col>{% endfor %}<col class="c-all"></colgroup>
+    <thead><tr><th></th>{% for n in mx.niches %}<th scope="col">{{ link(n) }}</th>{% endfor %}<th scope="col" class="all">Весь раздел</th></tr></thead>
+    <tbody>
+      {% for r in mx.rows %}
+      <tr><th scope="row" class="row">{{ link(r) }}{% if r.sub %}<small>{{ r.sub }}</small>{% endif %}</th>{% for c in r.cells %}{{ matrix_cell(c) }}{% endfor %}<td class="all">{{ r.share }}</td></tr>
+      {% endfor %}
+      <tr class="rest"><th scope="row" class="row">Владелец не установлен</th>{% for c in mx.unknown.cells %}{{ matrix_cell(c) }}{% endfor %}<td class="all">{{ mx.unknown.share }}</td></tr>
+    </tbody>
+  </table>
+</div>
+<p class="legend"><span>Доля полки в нише:</span>{% for cls, label in heat_legend %}<span><i class="{{ cls }}"></i>{{ label }}</span>{% endfor %}<span><b class="zero-key" aria-hidden="true">·</b>0% — нет товаров в нише</span></p>
+{{ share_note() }}
+{% endmacro %}
+
+{% macro niche_tile(n) %}
+<a class="panel niche" href="{{ n.url }}">
+  <div><h4>{{ n.name }}</h4><div class="meta">{{ n.meta }}</div></div>
+  <div class="split" aria-hidden="true">{% for v in n.split %}{% if v > 0 %}<i{% if loop.first and n.leaders %} class="lead"{% endif %} style="flex: {{ v }}"></i>{% endif %}{% endfor %}{% if n.unknown > 0 %}<i class="unknown" style="flex: {{ n.unknown }}"></i>{% endif %}</div>
+  <ol>{% for l in n.leaders %}<li><span>{{ l.name }}</span><span class="v">{{ l.share }}</span></li>{% endfor %}</ol>
+</a>
+{% endmacro %}
+
+{% macro scheme_view(svg, tree) %}
+<div class="tree-wrap">{{ svg }}</div>
+<ul class="tree-list">
+  {% for node in [tree] recursive %}
+  <li class="t-{{ node.kind }}">{{ link(node) }}{% if node.children %}<ul>{{ loop(node.children) }}</ul>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endmacro %}

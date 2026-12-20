@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, links, report, step, scheme_view, share_note, share_box %}
+{% block main %}
+<article class="card brand-print" data-graph="/brand/{{ brand.id }}/graph.json" data-slug="{{ brand.id }}">
+  <p class="crumbs">{% if categories %}{{ links(categories) }} / {% endif %}{{ brand.name }}</p>
+  <div class="pagehead">
+    <h1>{{ title }}</h1>
+  </div>
+
+  <div class="cols block tight">
+    <div class="stack">
+      <section class="panel answer-box">
+        <div class="q">{{ answer.label }}</div>
+        <p class="answer">
+          {% if answer.owners %}
+          {% for o in answer.owners %}{{ link(o) }}{% if o.country and answer.owners|length > 1 %} <span class="share">({{ o.country }})</span>{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
+          {% else %}
+          Владелец не установлен
+          {% endif %}
+        </p>
+        {% if answer.conflict %}<p role="note">Источники называют разных контролирующих владельцев. Цепочка остановлена на последней подтверждённой компании.</p>{% endif %}
+        {% if owner and schemes|length == 1 %}
+        <p class="meta">{% if owner.sub %}{{ owner.sub }} · {% endif %}{{ owner.brands_label }} у владельца</p>
+        {% endif %}
+        {% if answer.joint or private_label %}
+        <p class="tags">
+          {% if answer.joint %}<span class="tag">совместное владение</span>{% endif %}
+          {% if private_label %}<span class="tag">собственная марка сети: {{ private_label|join(", ") }}</span>{% endif %}
+        </p>
+        {% endif %}
+        {% if basis %}
+        <dl class="basis">
+          <div><dt>Основание</dt><dd>{{ basis.start|join("; ") }}{% if basis.by_maker %} — <span class="caveat">общий производитель не доказывает прав на марку</span>{% endif %}{% if basis.levels %}; звенья — {{ basis.levels|join(", ") }}{% endif %}</dd></div>
+          <div><dt>Дата</dt><dd>{% if answer.as_of %}по данным на {{ answer.as_of }}{% endif %}{% if answer.stale %} <span class="tag stale">устарело</span>{% endif %}</dd></div>
+          <div><dt>Граница знания</dt><dd>{{ basis.bound|join("; ") }}</dd></div>
+        </dl>
+        {% else %}
+        <p class="meta">Цепочка владения пока не построена: владелец марки не установлен, а не отсутствует.</p>
+        {% endif %}
+        {% if namesakes %}<p class="meta">Под тем же названием — другая марка: {{ links(namesakes) }}</p>{% endif %}
+        {% if print_edition.dataset %}<p class="small muted">
+          {% if print_edition.shelf_date %}Полка на {{ print_edition.shelf_date }} · {% endif %}
+          <a href="/data/">Набор данных {{ print_edition.dataset }}</a>
+        </p>{% endif %}
+        <details class="explain"><summary>Что здесь означает «владелец»</summary>
+          <p>Верхний владелец — вершина цепочки компаний: на каждом шаге вверх — участник с долей больше половины (или
+            единственный), либо группа, которая называет компанию своей дочерней в годовом отчёте. Цепочка начинается с
+            правообладателя товарного знака марки. Если знак не найден, она начинается с производителя с этикетки — это
+            связь с изготовителем: марку могут выпускать по контракту, и общий производитель не доказывает прав на неё.</p>
+          <p>Граница знания — то, чем кончается цепочка: дальше данных нет или они не раскрываются. Это не значит, что
+            выше никого нет. Подробнее — в <a href="/methodology/">методологии</a>.</p>
+        </details>
+      </section>
+
+      <nav class="card-actions" aria-label="Действия с карточкой">
+        <a class="btn" href="{{ actions.compare }}">Сравнить</a>
+        {% for s in schemes %}{% if s.owner.url %}<a class="btn" href="{{ s.owner.url }}">{{ s.owner.name }} · {{ s.owner.brands_label }}</a>{% endif %}{% endfor %}
+        {% if actions.sources %}<a class="btn" href="{{ actions.sources }}">Источники</a>{% endif %}
+        {{ share_box(share, title, menu=true) }}
+      </nav>
+
+      <section class="panel pad" id="evidence">
+        <div class="head"><div><h2>Цепочка владения</h2><p>От марки вверх — до последнего известного владельца; у каждого звена источник и дата.</p></div></div>
+        {% set seen = namespace(edges=[]) %}
+        {% for chain in chains %}
+        <ol class="chain">
+          {% for s in chain.steps %}
+          {% set anchor = s.edge and s.edge not in seen.edges %}
+          {{ step(s, anchor=anchor) }}
+          {% if anchor %}{% set seen.edges = seen.edges + [s.edge] %}{% endif %}
+          {% endfor %}
+        </ol>
+        {% if chain.joint %}
+        <p class="joint">Совместное владение: {% for o in chain.joint %}{{ link(o) }}{% if o.share %} {{ o.share }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+        {% endif %}
+        {% else %}
+        <p class="empty">Цепочка владения пока не построена.</p>
+        {% endfor %}
+        <p class="chain-actions" hidden></p>
+        {% if print_sources %}
+        <div class="print-sources"><h3>Источники цепочки</h3><ol>
+          {% for s in print_sources %}<li>{{ s.publisher }}{% if s.date %}, {{ s.date }}{% endif %} · {{ s.url }}</li>{% endfor %}
+        </ol></div>
+        {% endif %}
+      </section>
+
+      {% if unconfirmed %}
+      <section class="panel pad unconfirmed">
+        <div class="head"><div><h2 id="unconfirmed">Не подтверждено</h2><p>Связи из одного источника: показаны для сведения и владельца не определяют.</p></div></div>
+        <ul>
+          {% for u in unconfirmed %}
+          <li class="dashed"{% if u.edge %} id="edge-{{ u.edge }}"{% endif %}>{% if u.what_url %}<a href="{{ u.what_url }}"{% if not u.what_url.startswith('/') %} rel="nofollow noopener"{% endif %}>{{ u.what }}</a>{% else %}{{ u.what }}{% endif %} — {{ u.relation }}:
+            {% if u.who_url %}<a href="{{ u.who_url }}">{{ u.who }}</a>{% else %}{{ u.who }}{% endif %}
+            {{ report(u) }}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+      <p class="small"><a href="{{ path }}rss.xml">RSS изменений марки</a></p>
+
+      {% if history %}
+      <section class="panel pad">
+        <div class="head"><div><h2>История изменений</h2><p>Дата — когда смена появилась в данных сайта, а не дата сделки.</p></div></div>
+        <ul class="plain">
+          {% for h in history %}
+          <li>{{ h.date }} · {{ h.basis }} — {% if h.after %}{{ links(h.after) }}{% else %}не установлен{% endif %}{% if h.before %} (до этого — {{ links(h.before) }}){% endif %}{% if h.by_maker %}. Сведений о переходе прав нет.{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+    </div>
+
+    <aside class="stack">
+      {% if shelf %}
+      <section class="panel pad">
+        <h3>На полке</h3>
+        <div class="rows">
+          {% for x in shelf %}
+          <div class="rowline two">
+            <div class="name">{{ link(x.niche) }}<small>{{ x["items"] }}</small></div>
+            <div class="val">{{ x.share }}</div>
+          </div>
+          {% endfor %}
+        </div>
+        {% if split %}
+        <p class="split-note">Товары марки поделены между {{ split.groups }} поровну, условно{% if split.each %}: у каждой — по {{ split.each }}{% endif %}. Это договорённость расчёта, а не доля прав, поставок или продаж.
+          Групп несколько, потому что цепочки ведут к разным вершинам: {% for c in split.chains %}{{ c.start }} — {{ link(c.top) }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
+        {% endif %}
+        {{ share_note() }}
+      </section>
+      {% endif %}
+
+      {% if makers %}
+      <section class="panel pad">
+        <h3>Производит</h3>
+        <p>{{ links(makers) }}</p>
+      </section>
+      {% endif %}
+
+      {% for block in same_owner %}
+      <section class="panel pad">
+        <h3>Ещё у владельца {{ link(block.group) }}</h3>
+        <p class="chips">{% for b in block.brands %}<a class="chip" href="{{ b.url }}">{{ b.name }}</a>{% endfor %}</p>
+        {% if block.total > block.brands|length + 1 %}<p class="small muted">{% if block.group.url %}<a href="{{ block.group.url }}">все {{ block.total }}</a>{% else %}всего {{ block.total }}{% endif %}</p>{% endif %}
+      </section>
+      {% endfor %}
+
+      {% if contexts %}
+      {% if contexts|length > 1 %}
+      <label class="panel pad" hidden data-niche-picker>Ниша для сравнения и справки
+        <select>{% for c in contexts %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select>
+      </label>
+      {% endif %}
+      {% for c in contexts %}
+      {% set rivals = c.rivals %}{% set other_groups = c.other_groups %}
+      <div class="stack" data-niche="{{ c.id }}" data-note="{{ c.text }}"{% if not loop.first %} hidden{% endif %}>
+      {% if rivals and rivals.rows %}
+      <section class="panel pad">
+        <h3>Владельцы в нише «<a href="{{ rivals.url }}">{{ rivals.niche }}</a>»</h3>
+        <div class="rows">
+          {% for r in rivals.rows %}
+          <div class="rowline two">
+            <div class="name">{{ link(r) }}<small>{{ r.brands }}</small></div>
+            <div class="val">{{ r.share }}</div>
+          </div>
+          {% endfor %}
+        </div>
+        {{ share_note() }}
+      </section>
+      {% if other_groups %}
+      <section class="panel pad other-groups">
+        <h3>Другие группы в нише «<a href="{{ other_groups.niche.url }}">{{ other_groups.niche.name }}</a>»</h3>
+        <p class="muted small">Марки этой ниши, цепочки которых по нашим данным ведут к другой верхней группе. Это справочник, а не рекомендация и не оценка качества; разные вершины цепочек не исключают общих владельцев за их границей.</p>
+        {% if other_groups.rows %}
+        <ul class="plain">
+          {% for r in other_groups.rows %}
+          <li>{{ link(r.brand) }} — {{ links(r.groups) }}
+            <small class="muted">{{ r.basis }}{% if r.as_of %}, по данным на {{ r.as_of }}{% endif %}{% if r.stale %}, <span class="stale">устарело</span>{% endif %} · <a href="{{ r.compare }}">сравнить</a></small></li>
+          {% endfor %}
+        </ul>
+        {% if other_groups.more %}<p class="small"><a href="{{ other_groups.niche.url }}">ещё {{ other_groups.more }} — на странице ниши</a></p>{% endif %}
+        {% endif %}
+        {% if other_groups.unknown %}<p class="small muted">Недостаточно данных: группа не установлена у <a href="{{ other_groups.unknown.url }}">{{ other_groups.unknown.count }}</a> ниши — к какой группе они относятся, неизвестно.</p>{% endif %}
+      </section>
+      {% endif %}
+      {% endif %}
+      </div>
+      {% endfor %}
+      {% else %}
+      {% for block in competitors %}
+      <section class="panel pad">
+        <h3>Конкуренты в категории {{ link(block.category) }}</h3>
+        <ul class="plain">
+          {% for g in block.groups %}
+          <li>{{ link(g.group) }}: {{ links(g.brands) }}{% if g.total > g.brands|length %} и ещё {{ g.total - g.brands|length }}{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endfor %}
+      {% endif %}
+    </aside>
+  </div>
+
+  {% for s in schemes %}
+  <section class="block tight">
+    <div class="panel pad">
+      <div class="head"><div><h2>Место в группе{% if schemes|length > 1 %} «{{ s.owner.name }}»{% endif %}</h2>
+        <p><a href="{{ s.map }}">Показать на карте владельцев</a>{% if s.owner.url %} · <a href="{{ s.owner.url }}">Вся группа — {{ s.owner.brands_label }}</a>{% endif %}</p></div></div>
+      {% if s.svg %}{{ scheme_view(s.svg, s.tree) }}{% endif %}
+    </div>
+  </section>
+  {% endfor %}
+
+  <p class="report">
+    {% if chains or unconfirmed %}<a href="#edge-{{ chains[0].steps[0].edge if chains else unconfirmed[0].edge }}">Сообщить об ошибке в звене</a>
+    {% elif site.contact_email %}<a href="mailto:{{ site.contact_email }}">Сообщить об ошибке на странице</a>
+    {% else %}Для этой марки ещё нет звеньев, которые можно отправить на перепроверку.{% endif %}
+  </p>
+</article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/card.js?v={{ assets }}" defer></script>
+<script src="/static/share.js?v={{ assets }}" defer></script>
+{% endblock %}

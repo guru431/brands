@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% from "_macros.html" import tie, link, links, bar, kpis, matrix_table, niche_tile, share_note, share_box %}
+{# марки, не поместившиеся в строку владельца: ссылка в режим изучения с фильтром ниши и владельца #}
+{% macro more_brands(more) %}{% if more %} и <a href="{{ more['url'] }}">ещё {{ more['count'] }}</a>{% endif %}{% endmacro %}
+{% block main %}
+<article class="wide">
+  <p class="crumbs">{% if has_shelf %}<a href="/shelf/">Ниши</a>{% else %}<a href="/#categories">Категории</a>{% endif %}{% if parent %} / {{ link(parent) }}{% endif %} / {{ category.name }}</p>
+  <div class="pagehead">
+    <h1>{{ title }}</h1>
+    <p class="muted"><a href="/explore/#cat={{ category.id }}">Все бренды категории в режиме изучения</a></p>
+    {% if market and children %}<nav class="subnav" aria-label="Ниши раздела"><span class="muted">Ниши раздела:</span> {{ links(children) }}</nav>{% endif %}
+    {{ share_box(share, title) }}
+  </div>
+
+  {% if market %}
+  {% if market.sample.partial or market.sample.shift %}
+  <div class="sample-alert" role="note">
+    {% if market.sample.partial %}<p><b>Обход неполный.</b> В последнем обходе часть магазинов не дочитана — доли могут сдвинуться не из-за ассортимента.</p>{% endif %}
+    {% if market.sample.shift %}<p>{{ market.sample.shift }}</p>{% endif %}
+    <p><a href="#sample">Выборка</a></p>
+  </div>
+  {% endif %}
+  {{ kpis(market.stats, note=true) }}
+
+  {% if market.short %}
+  {% set short = market.short %}
+  <section class="block tight">
+    <div class="panel pad">
+      <div class="head"><div><h2>Коротко</h2><p>Первые владельцы раздела по числу товаров в каталоге; остальные — одной строкой.</p></div></div>
+      <ol class="short">
+        {% for r in short.rows %}
+        <li><span class="name">{{ link(r) }}</span><span class="n">{{ r["items"] }}</span><b>{{ r.share }}</b></li>
+        {% endfor %}
+        {% if short.rest %}<li class="rest"><span class="name">{{ short.rest.label }}</span><span class="n">{{ short.rest["items"] }}</span><b>{{ short.rest.share }}</b></li>{% endif %}
+        <li class="rest"><span class="name">Владелец не установлен</span><span class="n">{{ short.unknown["items"] }}</span><b>{{ short.unknown.share }}</b></li>
+      </ol>
+      <p class="share-note"><b>Доля полки</b> — от {{ market.total }} в каталоге «Магнита» {{ market.scope }}, а не доля продаж: первое место здесь — больше всего товаров в каталоге, а не продаж.</p>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if matrix %}
+  <section class="block tight">
+    <div class="panel pad">
+      <div class="head"><div><h2>Кто где преобладает</h2><p>Десять крупнейших владельцев раздела и их доля полки в каждой нише.</p></div></div>
+      {{ matrix_table(matrix) }}
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="block tight">
+    <div class="panel pad">
+      <div class="head"><div><h2>Доли полки</h2><p>Владельцы по убыванию доли; под названием — их марки в этой категории.</p></div></div>
+      <div class="rows">
+        {% for r in market.rows %}
+        <div class="rowline">
+          <div class="name">{{ link(r) }}{{ tie(r.ties) }}<small class="marks">{{ links(r.brands) }}{{ more_brands(r.more) }}</small></div>
+          {{ bar(r.bar) }}
+          <div class="val">{{ r.share }}<span class="pos">{{ r["items"] }}</span>{% if r.split %}<span class="pos">{{ r.split }}</span>{% endif %}</div>
+        </div>
+        {% endfor %}
+        {% if market.unknown %}
+        <div class="rowline rest">
+          <div class="name">Владелец не установлен<small class="marks">{{ links(market.unknown.brands) }}{{ more_brands(market.unknown.more) }}</small></div>
+          {{ bar(market.unknown.bar, rest=True) }}
+          <div class="val">{{ market.unknown.share }}</div>
+        </div>
+        {% endif %}
+      </div>
+      <p class="share-note">Доли — от {{ market.total }} в каталоге «Магнита» {{ market.scope }}, включая марки без установленного владельца.</p>
+      {% if market.sensitivity %}
+      {% set s = market.sensitivity %}
+      <details class="single">
+        <summary>Может ли измениться первое место?</summary>
+        <p>В выборке{% if s.date %} на {{ s.date }}{% endif %} у «{{ s.leader }}» {{ s["items"] }} товаров в расчёте,
+          отрыв от ближайшей группы — {{ s.gap }}, число товаров без группы — {{ s.unknown }}.
+          Рассмотрим случай, когда все товары без группы относятся к одному ближайшему сопернику.
+          {{ s.result }}</p>
+        {% if market.single %}<p>Расчёт сохраняет действующее равное распределение {{ s.split }} товаров марок с несколькими группами.
+          Их влияние показано в сравнении без условного деления.</p>{% endif %}
+      </details>
+      {% endif %}
+      {% if market.split %}<p class="split-note">{{ market.split }}</p>{% endif %}
+      {% if market.single %}
+      <details class="single">
+        <summary>Без условного деления: только марки с одной установленной группой</summary>
+        <p class="share-note">Другой знаменатель — {{ market.single.total }}: не входят {{ market.single.left_out }}. Это не замена долей выше, а проверка, насколько они зависят от поделённых марок.</p>
+        <div class="rows">
+          {% for r in market.single.rows %}
+          <div class="rowline two">
+            <div class="name">{{ link(r) }}<small>{{ r["items"] }}</small></div>
+            <div class="val">{{ r.share }}</div>
+          </div>
+          {% endfor %}
+        </div>
+      </details>
+      {% endif %}
+      {{ share_note() }}
+    </div>
+  </section>
+
+  {% set sample = market.sample %}
+  <section class="block tight" id="sample">
+    <div class="panel pad">
+      <div class="head"><div><h2>Выборка</h2><p>По каким товарам посчитаны доли.</p></div></div>
+      <dl class="sample">
+        <div><dt>Магазины</dt><dd>{% for s in sample.shops %}<span{% if s.incomplete %} class="partial"{% endif %}>{{ s.name }}{% if s.incomplete %} (не дочитан){% endif %}</span>{% if not loop.last %}, {% endif %}{% else %}итогов обхода ещё нет{% endfor %}</dd></div>
+        <div><dt>Наблюдение полки</dt><dd>последнее наблюдение — {{ sample.observed }}{% if sample.has_crawl %}. Последний обход — {{ sample.attempt }}. {% if sample.full %}Полный обход — {{ sample.full }}{% else %}Полного обхода ещё не было{% endif %}{% endif %}</dd></div>
+        <div><dt>Свежие товары</dt><dd>{{ sample["items"] }}, из них с установленной группой — {{ sample.owned }}</dd></div>
+        <div><dt>Проверка цепочек</dt><dd>{{ sample.chains or "цепочек владения пока нет" }}</dd></div>
+      </dl>
+      <p class="share-note">Выборка — каталог «Магнита» в перечисленных магазинах, а не весь рынок России. Свежие товары — замеченные не раньше чем за {{ shelf_days }} до последнего наблюдения полки.</p>
+    </div>
+  </section>
+
+  {% if niches %}
+  <section class="block">
+    <div class="head"><div><h2>Ниши раздела</h2></div></div>
+    <div class="niches">
+      {% for n in niches %}{{ niche_tile(n) }}{% endfor %}
+    </div>
+    {{ share_note() }}
+  </section>
+  {% endif %}
+
+  {% else %}
+  <section class="block tight">
+    <div class="panel pad">
+      {% if concentration %}<p class="lead">{{ concentration }}.</p>{% endif %}
+      {% if children %}
+      <p>Подкатегории: {{ links(children) }}</p>
+      {% endif %}
+      {% if groups %}
+      <table class="groups">
+        <thead><tr><th>Группа</th><th>Брендов</th><th>Бренды</th></tr></thead>
+        <tbody>
+          {% for g in groups %}
+          <tr><td>{{ link(g.group) }}</td><td>{{ g.count }}</td><td>{{ links(g.brands) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      {% if unknown %}
+      <h2>Владелец не установлен</h2>
+      <p>{{ links(unknown) }}</p>
+      {% endif %}
+      {% if not (concentration or children or groups or unknown) %}<p class="empty">Брендов в категории пока нет.</p>{% endif %}
+    </div>
+  </section>
+  {% endif %}
+</article>
+{% endblock %}
+{% block scripts %}
+{% if share %}<script src="/static/share.js?v={{ assets }}" defer></script>{% endif %}
+{% endblock %}

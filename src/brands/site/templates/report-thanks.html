@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block main %}
+<article class="card">
+  <h1 class="page-title">{{ title }}</h1>
+  <div class="panel pad prose">
+  <p>Сообщение принято. Источники звена проверяются по очереди. Изменения появятся в
+    <a href="/changes/">журнале изменений</a>.</p>
+  {% if site.contact_email %}
+  <p>Официальные претензии компаний — по адресу со страницы <a href="/about/">«О проекте»</a>.</p>
+  {% endif %}
+  </div>
+</article>
+{% endblock %}

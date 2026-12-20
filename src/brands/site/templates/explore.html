@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, links %}
+{% block main %}
+<article class="wide explore">
+  <h1>{{ title }}</h1>
+  <p class="muted" id="explore-hint">Фильтры, сортировка, выгрузка CSV и граф работают с JavaScript.</p>
+  <div id="explore-app" data-src="/explore/data.json" hidden></div>
+  <div class="table-wrap" id="explore-static">
+  <table class="explore-table">
+    <thead><tr><th>Бренд</th><th>Категория</th><th>Производитель</th><th>Верхний владелец</th><th>Страна</th><th>По данным на</th></tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr><td>{{ link(r.brand) }}</td><td>{{ r.categories|join(", ") }}</td><td>{{ links(r.makers) if r.makers else "не установлен" }}</td>
+        <td>{{ links(r.owners) if r.owners else "не установлен" }}<br>{{ r.basis }}</td><td>{{ r.owners|map(attribute="country")|reject("equalto", "")|join(", ") }}</td>
+        <td>{{ r.as_of or "—" }}{% if r.stale %} · устарело{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/explore-core.js?v={{ assets }}" defer></script>
+<script src="/static/graph.js?v={{ assets }}" defer></script>
+<script src="/static/share.js?v={{ assets }}" defer></script>
+<script src="/static/explore.js?v={{ assets }}" defer></script>
+{% endblock %}

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block main %}
+<article class="wide compare">
+  <h1>{{ title }}</h1>
+  <p class="lead">Выберите два бренда — покажем их цепочки владения рядом и общего владельца, если он есть.</p>
+  <noscript><p>Сравнение работает с JavaScript. Без него — <a href="/explore/">все бренды</a>.</p></noscript>
+  <div id="compare-app" hidden></div>
+  {% if examples %}
+  <section class="compare-examples">
+    <h2>Например</h2>
+    <ul class="plain">
+      {% for e in examples %}
+      <li><a href="{{ e.href }}">«{{ e.a }}» и «{{ e.b }}»</a> <span class="note">— {{ e.note }}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/explore-core.js?v={{ assets }}" defer></script>
+<script src="/static/graph.js?v={{ assets }}" defer></script>
+<script src="/static/share.js?v={{ assets }}" defer></script>
+<script src="/static/compare.js?v={{ assets }}" defer></script>
+{% endblock %}

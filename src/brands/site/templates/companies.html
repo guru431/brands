@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, bar, share_note %}
+{% block main %}
+<article class="wide">
+  <p class="crumbs"><a href="/">Главная</a> / Компании</p>
+  <div class="pagehead">
+    <h1>{{ title }}</h1>
+    <p class="sub">{{ total_label }} брендов с полки{% if market %} — по доле товаров в каталоге «Магнита»{% endif %}.</p>
+  </div>
+  <section class="block tight" data-tabs>
+    {% for name, items in (("Все", rows), ("Международные группы", rows|selectattr("foreign")|list), ("Российские компании", rows|rejectattr("foreign")|list)) %}
+    {% if items %}
+    <div data-pane>
+      <h2 class="pane-title">{{ name }}</h2>
+      <div class="panel pad">
+        <div class="rows">
+          {% for r in items %}
+          <div class="rowline{% if not market %} two{% endif %}">
+            <div class="name">{{ link(r) }}{% if r.sub %}<small>{{ r.sub }}</small>{% endif %}
+              <small>{% for b in r.brands[:5] %}{{ b.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% if r.brands|length > 5 %} и ещё {{ r.brands|length - 5 }}{% endif %}</small></div>
+            {% if market %}{{ bar(r.bar) }}{% endif %}
+            <div class="val">{% if market %}{{ r.share }}{% endif %}<span class="pos">{{ r.brands_label }}</span></div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
+    {% endfor %}
+    {% if market %}{{ share_note() }}{% endif %}
+  </section>
+</article>
+{% endblock %}

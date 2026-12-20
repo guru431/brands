@@ -1,0 +1,10 @@
+[Unit]
+Description=brands: ночной цикл
+
+[Timer]
+OnCalendar=*-*-* 03:40:00 Europe/Moscow
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

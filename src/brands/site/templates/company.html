@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% from "_macros.html" import link, links, badge, report, sources %}
+{% block main %}
+<article class="card">
+  <p class="crumbs"><a href="/companies/">Компании</a> / {{ title }}</p>
+  <div class="pagehead">
+    <h1>{{ title }}</h1>
+    {% if org.name_en %}<p class="sub">{{ org.name_en }}</p>{% endif %}
+    {% if org.conflict %}<p role="note">Источники расходятся в том, кто контролирует компанию. Выбрать одного владельца нельзя.</p>{% endif %}
+    {% if upper %}<p>Путь к верхней группе — {% for o in path_up %}{{ link(o) }}{% if not loop.last %} → {% endif %}{% endfor %}. <a href="{{ upper }}">Все марки группы</a></p>{% endif %}
+    {% if group %}
+    <p><a href="{{ group.url }}">Все бренды и компании группы →</a></p>
+    {% endif %}
+  </div>
+
+  <div class="cols block tight">
+    <div class="stack">
+      <section class="panel pad">
+        <div class="head"><div><h2>Владельцы</h2></div></div>
+        {% if owners or ends %}
+        <ul class="plain owners">
+          {% for o in owners %}
+          <li id="edge-{{ o.edge }}" class="{% if o.dashed %}dashed{% endif %}">{{ link(o) }}{% if o.share %} <span class="share">{{ o.share }}</span>{% endif %}
+            {{ badge(o.level, o.level_label) }}{% if o.since %} <span class="since">с {{ o.since }}</span>{% endif %}
+            {{ sources(o.sources) }} {{ report(o) }}</li>
+          {% endfor %}
+          {% for e in ends %}
+          <li id="edge-{{ e.edge }}">{{ e.label }} {{ badge(e.level, e.level_label) }} {{ sources(e.sources) }} {{ report(e) }}</li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="empty">Не исследовано.</p>
+        {% endif %}
+      </section>
+
+      {% if children %}
+      <section class="panel pad">
+        <div class="head"><div><h2>Дочерние компании</h2></div></div>
+        <p>{% for c in children %}{{ link(c) }}{% if c.share %} <span class="share">{{ c.share }}</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      </section>
+      {% endif %}
+
+      {% if participations %}
+      <section class="panel pad">
+        <div class="head"><div><h2>Участие в компаниях</h2></div></div>
+        <ul class="plain">{% for c in participations %}
+          <li>{{ link(c) }}{% if c.share %} <span class="share">{{ c.share }}</span>{% endif %} {{ sources(c.sources) }}</li>
+        {% endfor %}</ul>
+      </section>
+      {% endif %}
+
+      {% if brands %}
+      <section class="panel pad">
+        <div class="head"><div><h2>Бренды</h2></div></div>
+        <p class="chips">{% for b in brands %}<a class="chip" href="{{ b.url }}">{{ b.name }}</a>{% endfor %}</p>
+      </section>
+      {% endif %}
+
+      {% if trademarks %}
+      <section class="panel pad">
+        <div class="head"><div><h2>Товарные знаки</h2></div></div>
+        <ul class="plain">
+          {% for t in trademarks %}
+          <li>{% if t.url %}<a href="{{ t.url }}" rel="nofollow noopener">№ {{ t.reg_no }}</a>{% else %}№ {{ t.reg_no }}{% endif %}{% if t.status %}, {{ t.status }}{% endif %}{% if t.reg_date %}, зарегистрирован {{ t.reg_date }}{% endif %}{% if t.expiry_date %}, срок до {{ t.expiry_date }}{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+    </div>
+
+    <aside class="stack">
+      <section class="panel pad">
+        <h3>Сведения</h3>
+        <dl class="details">
+          {% for key, value in details %}
+          <dt>{{ key }}</dt><dd>{{ value }}</dd>
+          {% endfor %}
+        </dl>
+      </section>
+    </aside>
+  </div>
+</article>
+{% endblock %}

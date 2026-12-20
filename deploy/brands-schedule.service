@@ -1,0 +1,12 @@
+[Unit]
+Description=brands: проверка сроков циклов
+
+[Service]
+Type=oneshot
+User=brands
+Group=brands
+UMask=0007
+WorkingDirectory=/opt/brands
+EnvironmentFile=-/etc/brands/brands.env
+Environment=BRANDS_NO_DOTENV=1
+ExecStart=/bin/bash /opt/brands/current/deploy/run.sh check-schedule
