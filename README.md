@@ -1,117 +1,116 @@
 <p align="center">
-  <img src="src/brands/site/static/favicon.svg" alt="Brands" width="88" height="88">
+  <img src="src/brands/site/static/favicon.svg" alt="" width="72" height="72">
 </p>
 
 <h1 align="center">Brands</h1>
 
 <p align="center">
-  <strong>Who owns the brands on Russian grocery shelves?</strong><br>
-  Trace a label to a corporate group, compare two brands and check the source for each link.
+  <strong>Which companies are behind the brands on Magnit’s grocery shelves?</strong><br>
+  Scan a barcode, compare two brands and follow the evidence from the product label to the parent company.
 </p>
 
 <p align="center">
-  <a href="README.md"><strong>English</strong></a> · <a href="README.ru.md">Русский</a><br>
-  <a href="https://ktovladeet.ru/">ktovladeet.ru</a> · <a href="#features">Features</a> ·
-  <a href="#screenshots">Screenshots</a> · <a href="#getting-started">Getting started</a> ·
-  <a href="#documentation">Documentation</a>
+  <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
+  <a href="https://ktovladeet.ru/">Visit the site</a> · <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> · <a href="#open-data">Open data</a> ·
+  <a href="#getting-started">Getting started</a> · <a href="#documentation">Documentation</a>
 </p>
 
-<p align="center">
-  <img src="docs/stack.svg" alt="Python 3.13+, SQLite, Jinja2, CSV data under CC BY 4.0">
-</p>
+[![The two juice brands have different manufacturers. Both paths lead to the same parent, Северная долина](docs/screenshots/compare-graph.png)](docs/screenshots/compare-graph.png)
 
-[![Six brands lead to two manufacturers and one parent company in the interactive graph](docs/screenshots/graph.png)](docs/screenshots/graph.png)
+*The labels on Letosad (Летосад) and Yablomir (Ябломир) juices name different manufacturers. The graph shows that one company, Северная долина, owns 100% of both. The [gallery](docs/screenshots/README.md) shows the working site with fictional brands, companies and products.*
 
-[**Кто владеет**](https://ktovladeet.ru/) (“Who owns it?”) is a non-commercial, Russian-language directory of grocery brands. This repository contains the Python data pipeline and the static site it builds from public records and the Magnit grocery catalogue.
-
-In the demo above, the juice brands **Летосад** and **Ябломир** list different manufacturers. Both manufacturers belong to **Северная долина**. The graph shows how the companies are connected. Establishing who owns the trademarks requires separate evidence.
-
-> The screenshots show the Russian interface in dark mode with fictional brands, companies and product counts. [Try the same example locally](#getting-started).
+[**Кто владеет**](https://ktovladeet.ru/) (“Who owns it?”) is a non-commercial, Russian-language directory of brands sold by the grocery chain Magnit. Each brand page shows what product labels, public registers and company reports establish, with a source and a date for each link. This repository contains the Python pipeline, the static site it builds and a [demo you can run without API keys](#getting-started).
 
 ## Features
 
-### Follow a brand
+### From a label to a parent company
 
-- [Search](https://ktovladeet.ru/) by brand, company or corporate tax ID. Check the product category when two brands share a name.
-- Open a brand page to see where the chain starts, the source and date for each link, and why the trail ends. Flag a specific link for review or follow changes via RSS.
-- [Compare two brands](https://ktovladeet.ru/compare/) side by side. Highlight a shared manufacturer or parent company and copy a link to the comparison.
-- [Scan a barcode](https://ktovladeet.ru/scan/) with a supported camera or enter the digits. With your consent, the browser sends the code to Open Food Facts and matches the returned brand against the site's index.
+- **Find a brand** by [name](https://ktovladeet.ru/) or [barcode](https://ktovladeet.ru/scan/). Use a supported camera or type the digits. With your consent, the browser sends the code to Open Food Facts and matches the returned brand against the directory.
+- **Check what the evidence supports.** A factory can make juice under contract. A chain marked **по производителю** identifies the manufacturer’s corporate group. Establishing trademark ownership requires a separate link to a registered mark. [How the site evaluates evidence](https://ktovladeet.ru/methodology/).
+- **[Compare two brands](https://ktovladeet.ru/compare/)** side by side. The site highlights companies they have in common and counts each brand’s products in categories where both appear. You can share a link to the comparison.
+- **Check a specific link** against its source, copy its URL or flag an error for review. Subscribe to the RSS feed for a single brand or follow [changes across the directory](https://ktovladeet.ru/changes/).
 
-### Explore the shelf
+### From one company to the whole shelf
 
-- Use the [ownership map](https://ktovladeet.ru/map/) to move from a group to its subsidiaries and brands. Open a group profile to see where its products appear.
-- [Filter the directory](https://ktovladeet.ru/explore/) by category, group, country or evidence level. Switch between a list, a table and a graph, or download the selection as CSV.
-- Compare groups across categories in the [shelf overview](https://ktovladeet.ru/shelf/). **Shelf share** counts distinct branded products in the sampled Magnit catalogue. Sales volumes and physical shelf space are outside the dataset.
+- Look up a [company](https://ktovladeet.ru/companies/) by name or corporate tax ID. Follow the [ownership map](https://ktovladeet.ru/map/) from a parent company to its subsidiaries and the brands they make.
+- Filter the [directory](https://ktovladeet.ru/explore/) by category, group, country or evidence level. Switch between a list, a table and a graph, or download the selection as CSV.
+- Compare groups across categories in the [shelf overview](https://ktovladeet.ru/shelf/). **Shelf share** is the percentage of distinct branded products in a category attributed to a group. It measures the range of products in the sampled Magnit catalogue. Sales volumes and physical shelf space are outside the dataset.
 
-In the [demo juice category](docs/screenshots/category.png), Летосад has 22 products and Ябломир has 13. Together they account for **35 of 100 products**, giving their manufacturers' group a **35% shelf share**. The total includes five products whose group is unknown. The calculation uses products seen within 45 days of the latest catalogue observation.
+In the [demo juice category](docs/screenshots/category.png), Брусничный лес leads all individual brands with 23 products. Group the brands by their manufacturers’ parent company and a different leader emerges. Северная долина accounts for 22 Letosad products and 13 Yablomir products, **35 out of 100, or 35% of the shelf**. The total includes five products from Пять яблок, a brand whose owner is unknown.
 
-### Check the evidence and reuse the data
+## Screenshots
 
-The pipeline checks the manufacturer on a label against declarations of conformity. It follows company ownership through Russia's corporate register (ЕГРЮЛ), GLEIF, financial statements and company reports. Rospatent records identify trademark holders by registration number. Linking a brand to that number requires separate verification, so the site marks chains that start with the manufacturer. [Read the methodology](https://ktovladeet.ru/methodology/).
+Click any image for the full-size view. The [full gallery](docs/screenshots/README.md) follows the example from barcode lookup to the CSV files and explains how to reproduce the screenshots. The interface is in Russian.
 
-The [open dataset](https://ktovladeet.ru/data/) is published under **CC BY 4.0** with attribution to «Кто владеет», ktovladeet.ru. The [manifest](https://ktovladeet.ru/data/manifest.json) lists the schema, observation dates, row counts and SHA-256 checksums.
+| **Search and category overview** | **Brand profile and sources** |
+| :---: | :---: |
+| [![Home page with search and the leading groups in each category](docs/screenshots/home.png)](docs/screenshots/home.png) | [![Letosad’s manufacturer, its parent company and the dates of the checks](docs/screenshots/brand.png)](docs/screenshots/brand.png) |
+| **Side-by-side comparison** | **One group on the graph** |
+| [![Two juice brands with different manufacturers and a shared parent](docs/screenshots/compare.png)](docs/screenshots/compare.png) | [![Six brands, two manufacturers and one parent company](docs/screenshots/graph.png)](docs/screenshots/graph.png) |
+| **Ownership map** | **Group profile** |
+| [![Five groups and a separate brand with no known owner](docs/screenshots/map.png)](docs/screenshots/map.png) | [![The group has 86 products across five categories](docs/screenshots/group.png)](docs/screenshots/group.png) |
+| **Shelf share in juice** | **Comparison across categories** |
+| [![How 100 juice products are distributed among groups](docs/screenshots/category.png)](docs/screenshots/category.png) | [![Heatmap of five groups across five drinks categories](docs/screenshots/matrix.png)](docs/screenshots/matrix.png) |
+| **Filtered directory** | **Open data** |
+| [![Seven juice brands ready for CSV export](docs/screenshots/explore.png)](docs/screenshots/explore.png) | [![Dataset details, row counts and file checksums](docs/screenshots/data.png)](docs/screenshots/data.png) |
 
-| File | What to look for |
+<p align="center">
+  <a href="docs/screenshots/scan-mobile.png"><img src="docs/screenshots/scan-mobile.png" alt="Barcode lookup on a phone with a sample result for Letosad" width="240"></a>
+  <a href="docs/screenshots/brand-mobile.png"><img src="docs/screenshots/brand-mobile.png" alt="Evidence for the brand on a phone" width="240"></a>
+  <a href="docs/screenshots/category-mobile.png"><img src="docs/screenshots/category-mobile.png" alt="Juice shelf share on a phone" width="240"></a>
+</p>
+
+## Open data
+
+[Download the dataset](https://ktovladeet.ru/data/) under **CC BY 4.0** and credit «Кто владеет», ktovladeet.ru. The [manifest](https://ktovladeet.ru/data/manifest.json) describes each column and lists observation dates, row counts and SHA-256 checksums.
+
+| File | What you can check |
 | --- | --- |
-| [brands.csv](https://ktovladeet.ru/data/brands.csv) | Brand names, categories, top groups and the starting point of each chain |
-| [orgs.csv](https://ktovladeet.ru/data/orgs.csv) | Companies, countries and registration identifiers |
+| [brands.csv](https://ktovladeet.ru/data/brands.csv) | The groups associated with a brand and where the chain starts (`chain_start`) |
+| [orgs.csv](https://ktovladeet.ru/data/orgs.csv) | Registered company names, countries and identifiers |
 | [edges.csv](https://ktovladeet.ru/data/edges.csv) | Relationships, ownership percentages, evidence levels and source IDs |
 | [sources.csv](https://ktovladeet.ru/data/sources.csv) | Publishers, URLs and retrieval dates |
 | [shelf.csv](https://ktovladeet.ru/data/shelf.csv) | Product counts by brand and category |
 
-## Screenshots
-
-Click any image for the full-size view. The [gallery](docs/screenshots/README.md) includes the steps to reproduce all 11 screenshots.
-
-| Search and category overview | Brand and sources |
-| --- | --- |
-| [![Home page with search and category leaders](docs/screenshots/home.png)](docs/screenshots/home.png) | [![Летосад profile with evidence and dates](docs/screenshots/brand.png)](docs/screenshots/brand.png) |
-| Side-by-side comparison | Ownership map |
-| [![Two juice brands with a shared parent company](docs/screenshots/compare.png)](docs/screenshots/compare.png) | [![Five groups, their manufacturers and brands](docs/screenshots/map.png)](docs/screenshots/map.png) |
-| Group profile | Filtered directory |
-| [![One group's brands and presence across categories](docs/screenshots/group.png)](docs/screenshots/group.png) | [![Juice brands filtered for CSV export](docs/screenshots/explore.png)](docs/screenshots/explore.png) |
-| Shelf share in one category | Shelf share across categories |
-| [![Breakdown of 100 juice products by group](docs/screenshots/category.png)](docs/screenshots/category.png) | [![Heatmap of five groups across five drink categories](docs/screenshots/matrix.png)](docs/screenshots/matrix.png) |
-
-<p align="center">
-  <a href="docs/screenshots/brand-mobile.png"><img src="docs/screenshots/brand-mobile.png" alt="Brand profile on a phone" width="260"></a>
-  &nbsp;
-  <a href="docs/screenshots/scan-mobile.png"><img src="docs/screenshots/scan-mobile.png" alt="Barcode lookup with a simulated product result on a phone" width="260"></a>
-</p>
+To reproduce a shelf share, join `shelf.csv` to `brands.csv` on `brand_id = id`. Split each brand’s product count equally among its `top_owner_ids`. Sum the counts for a group and divide by the category total, including products with no known owner. The count covers products seen within 45 days of the latest catalogue observation.
 
 ## Getting started
 
-Visit [ktovladeet.ru](https://ktovladeet.ru/) for the public directory. To explore the example above, start in the repository root with **Python 3.13 or later**. The demo builds from a temporary SQLite database without API keys or live data collection.
+Visit [ktovladeet.ru](https://ktovladeet.ru/) or run the example from the screenshots with **Python 3.13+**. The demo creates a temporary SQLite database, resolves the ownership chains and writes the site to `data/readme-demo`. Building it requires no API keys, production database or calls to public registers.
+
+Clone the repository with `git clone https://github.com/guru431/brands.git`. Run these commands in PowerShell from the repository root.
 
 ```powershell
-git clone https://github.com/guru431/brands.git
-cd brands
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 .venv\Scripts\python tools\capture_screenshots.py --demo
 .venv\Scripts\python -m http.server 8765 --bind 127.0.0.1 --directory data\readme-demo
 ```
 
-On Linux or macOS, use `python3` to create the environment, `.venv/bin/python` for subsequent commands and forward slashes in paths.
+On Linux and macOS, create the environment with `python3`, use `.venv/bin/python` for the remaining commands and use forward slashes in paths.
 
-1. Open the [local comparison](http://127.0.0.1:8765/compare/#a=letosad&b=yablomir) and look for the highlighted company in both chains.
-2. Open the [group graph](http://127.0.0.1:8765/explore/#view=graph&owner=0000000001) to see all six brands. Use the theme button at the top right to switch to dark mode.
-3. Check the [juice category](http://127.0.0.1:8765/category/juice/) against the [local CSV files](http://127.0.0.1:8765/data/).
+1. Open the [juice comparison](http://127.0.0.1:8765/compare/#a=letosad&b=yablomir) and click **Показать на графе** (Show on graph). Use the theme button at the top right for the dark view above.
+2. Open the [group graph](http://127.0.0.1:8765/explore/#view=graph&owner=0000000001) and find the other four brands made by the two manufacturers.
+3. Check the 35% shown in the [juice category](http://127.0.0.1:8765/category/juice/) against the [local CSV files](http://127.0.0.1:8765/data/). Look for rows where `category_id` is `juice` in `shelf.csv`.
 
-The static preview cannot accept correction reports. In a normal browser the scanner contacts Open Food Facts with consent. The [screenshot script](docs/screenshots/README.md) simulates that response locally.
+Stop the server with **Ctrl+C**. The static preview cannot accept correction reports. In a regular browser, barcode lookup contacts Open Food Facts with your consent. The screenshot script supplies a local response.
 
 ### Development
 
-Stop the preview with **Ctrl+C**. Run the fast tests and list the pipeline commands from the repository root.
-
 ```powershell
-.venv\Scripts\python -m pytest -q
 .venv\Scripts\python -m brands --help
+.venv\Scripts\python -m brands check-config
+.venv\Scripts\python -m pytest -q
 ```
 
-The fast suite excludes integration and manual checks. The site uses Jinja2 templates and bundled JavaScript. No frontend build step is required.
+The fast suite excludes `integration` and `manual` tests. JavaScript checks use Node.js and the correction form tests use PHP CLI. See the [testing guide](docs/operations.ru.md#тесты) for dependencies and the full suite. [Capturing the gallery](docs/screenshots/README.md#reproduce--повторить-съёмку) also requires Playwright.
 
 ## Architecture
+
+<p align="center">
+  <img src="docs/stack.svg" alt="Python 3.13+, SQLite, Jinja2, CSV data under CC BY 4.0">
+</p>
 
 ```mermaid
 flowchart LR
@@ -123,16 +122,19 @@ flowchart LR
     Export --> Site["Static site"]
 ```
 
-[Source adapters](src/brands/sources/) read public records through [brands.http](src/brands/http.py). [brands.store](src/brands/store.py) records each claim with its source. The ownership dataset excludes individuals' names and tax IDs.
+The [pipeline](src/brands/sources/) checks manufacturers against declarations of conformity. It traces company ownership through Russia’s corporate register (ЕГРЮЛ), GLEIF, financial statements and annual reports. Rospatent records identify trademark holders by registration number. [The store](src/brands/store.py) records each claim with its source. The dataset excludes individuals’ names and tax IDs.
 
-If sources disagree on who controls a company, [resolve](src/brands/resolve.py) stops the chain there. It also holds unusually large changes for review. The [site builder](src/brands/site/build.py) checks the [export](src/brands/export.py) before generating pages, search indexes, RSS feeds and the ownership map.
+If the evidence cannot establish who controls a company, the [resolver](src/brands/resolve.py) stops the chain at the last confirmed link. When too many brands change owners at once, the new build waits for review and the [exporter](src/brands/export.py) uses the last accepted build.
+
+The [site builder](src/brands/site/build.py) checks the export, renders HTML with Jinja2 and generates search indexes, the map and RSS feeds. JavaScript ships with the project. There is no separate frontend build.
 
 ## Documentation
 
 | Guide | Contents |
 | --- | --- |
-| [Русское описание](README.ru.md) | Full overview in Russian |
-| [Screenshot gallery](docs/screenshots/README.md) | Desktop and mobile views, demo data and reproduction |
-| [Operations](docs/operations.ru.md) | Local configuration, tests and deployment examples (Russian) |
-| [Data pipeline](docs/pipeline.ru.md) | Sources, evidence and ownership resolution (Russian) |
-| [Site guide](docs/site.ru.md) | Shelf metrics, exports, pages and scanner (Russian) |
+| [Русское описание](README.ru.md) | Project overview in Russian |
+| [Screenshot gallery](docs/screenshots/README.md) | Desktop and mobile views, demo data and capture instructions |
+| [Data pipeline](docs/pipeline.ru.md) | Manufacturer checks, brands with identical names and conflicting evidence (Russian) |
+| [Site and exports](docs/site.ru.md) | Shelf share, data formats, pages, ownership map and scanner (Russian) |
+| [Operations](docs/operations.ru.md) | Configuration, commands, tests and deployment (Russian) |
+| [Methodology](https://ktovladeet.ru/methodology/) | Sources, dates and evidence levels (Russian) |
