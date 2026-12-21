@@ -1,4 +1,4 @@
-"""Выкладка собранного сайта на example.invalid: rsync поверх SSH; на example.invalid ключ ограничен rrsync каталогом сайта."""
+"""Выкладка собранного сайта на сервере сайта: rsync поверх SSH; на сервере сайта ключ ограничен rrsync каталогом сайта."""
 from __future__ import annotations
 
 import shlex
@@ -61,8 +61,8 @@ def verify(site: SiteSettings) -> int:
 
 
 def command(site: SiteSettings, key_path: str) -> list[str]:
-    """Права задаются явно (каталоги 755, файлы 644): Apache на example.invalid читает файлы как www-data.
-    IdentitiesOnly: ключ из ssh-agent не подменяет ключ выкладки, ограниченный на example.invalid rrsync.
+    """Права задаются явно (каталоги 755, файлы 644): Apache на сервере сайта читает файлы как www-data.
+    IdentitiesOnly: ключ из ssh-agent не подменяет ключ выкладки, ограниченный на сервере сайта rrsync.
     --delete-delay: лишнее удаляется после переименования новых файлов (--delay-updates), а не до него."""
     ssh = (f"ssh -i {shlex.quote(key_path)} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes "
            f"-o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new")
@@ -75,7 +75,7 @@ def run(site: SiteSettings, runner: Callable = subprocess.run) -> dict[str, int]
         print("publish: [site] publish_target пуст — выкладка пропущена", file=sys.stderr)
         return {"published": 0}
     if not site.publish_target.partition(":")[2].strip("/.~ "):
-        raise ValueError(f"[site] publish_target должен указывать подкаталог (deploy:public/), а не корень: "
+        raise ValueError(f"[site] publish_target должен указывать подкаталог (deploy@example.invalid:public/), а не корень: "
                          f"{site.publish_target!r} — иначе rsync --delete при ключе без rrsync сотрёт домашний каталог")
     build = verify(site)
     runner(command(site, secret("SITE_SSH_KEY")), check=True, timeout=600)

@@ -1,0 +1,10 @@
+# Текст — LF в рабочем дереве и в git archive, в том числе на Windows.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+# Сторонние файлы — байт в байт как у автора (сверка sha256); без перевода строк при checkout и git archive.
+src/brands/site/static/vendor/** -text
+# Фикстуры выписок сохраняют пробелы, которые оставляет pypdf.
+tests/fixtures/egrul/*.txt whitespace=-blank-at-eol

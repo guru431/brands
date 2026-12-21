@@ -1,7 +1,7 @@
 """Алерты в Telegram (бот владельца). Без токена — сообщение уходит в stderr, шаг не падает.
 
-С 27.10.2026 каждое сообщение дублируется в Matrix — в личную комнату бота @claude:example.invalid,
-двойника @cl_cd_as_bot (этап сравнения мессенджеров). Для жалоб и итогов перепроверки нужны квитанции обоих настроенных каналов."""
+Если настроена комната Matrix, сообщение дублируется туда.
+Для жалоб и итогов перепроверки нужны квитанции обоих настроенных каналов."""
 from __future__ import annotations
 
 import http.client
@@ -52,7 +52,10 @@ def send_matrix(text: str, *, delivery_id: str | None = None) -> bool:
     token, room = os.environ.get("MATRIX_ACCESS_TOKEN", ""), os.environ.get("MATRIX_ROOM_ID", "")
     if not token or not room:
         return False
-    homeserver = os.environ.get("MATRIX_HOMESERVER") or "https://example.invalid"
+    homeserver = os.environ.get("MATRIX_HOMESERVER", "").rstrip("/")
+    if not homeserver:
+        print("[notify] не задан MATRIX_HOMESERVER", file=sys.stderr)
+        return False
     transaction = delivery_id or f"{time.time_ns()}-{os.getpid()}"
     request = urllib.request.Request(
         f"{homeserver}/_matrix/client/v3/rooms/{urllib.parse.quote(room, safe='')}"

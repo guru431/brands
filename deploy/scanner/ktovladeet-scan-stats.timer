@@ -1,0 +1,9 @@
+[Unit]
+Description=Save ktovladeet.ru scanner totals on Mondays
+
+[Timer]
+OnCalendar=Mon *-*-* 05:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

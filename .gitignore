@@ -1,0 +1,28 @@
+# Секреты и локальные настройки
+.claude/
+.env
+.env.*
+*.pem
+.sanitize-patterns*
+
+# Рабочие данные конвейера: база, кеш скачанного, выгрузки
+data/
+.tmp/
+cache/
+*.sqlite
+*.sqlite-*
+*.db
+
+# Сырые сторонние материалы (субтитры, описания) — только локально
+docs/analysis/sources/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Сборка сайта
+site/dist/
+node_modules/

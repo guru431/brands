@@ -164,9 +164,9 @@ def cmd_check_config(ctx: Ctx, args) -> int:
     from brands import ocr
 
     missing = ocr.tools_missing()
-    print("ocr=ok" if not missing else "ocr=нет: " + ", ".join(missing))  # на example.invalid Tesseract не нужен
+    print("ocr=ok" if not missing else "ocr=нет: " + ", ".join(missing))
     seven_zip = bool(shutil.which("7z"))
-    print("7z=ok" if seven_zip else "7z=нет")  # шаг declarations; на example.invalid не нужен
+    print("7z=ok" if seven_zip else "7z=нет")  # шаг declarations
     try:
         pages = owner_pages.load(s.owner_pages_path)
     except owner_pages.OwnerPagesError as exc:
@@ -367,7 +367,7 @@ def cmd_girbo_notes(ctx: Ctx, args) -> int:
     from brands.steps import girbo
 
     name = None
-    if ctx.settings.db_path.is_file():  # базы нет (example.invalid) — команда её не создаёт
+    if ctx.settings.db_path.is_file():  # команда не создаёт базу
         row = ctx.read_con.execute("SELECT name FROM org WHERE inn = ?", (args.inn,)).fetchone()
         name = row["name"] if row else None
     try:
@@ -470,7 +470,7 @@ def _resolve(ctx: Ctx, *, reviewed_build: int | None = None) -> dict:
             f"{result.stats['ratio_removed']:.0%} связей (порог {ctx.settings.breaker_ratio:.0%}). Смен верхнего "
             f"владельца — {len(tops)}: {shown}{' …' if len(tops) > 15 else ''}.",
             f"Изменения — `change_log` сборки {result.build_id}. Верны — на debian "
-            f"`/opt/example/brands/current/.venv/bin/python -m brands accept-held {result.build_id}`; "
+            f"`python -m brands accept-held {result.build_id}`; "
             f"нет — исправить данные до следующей ночи.")
     else:
         problems.clear(ctx.settings, "held")
@@ -507,7 +507,7 @@ def step_site(ctx: Ctx) -> dict:
     return build.build(ctx.settings.export_dir, ctx.settings.site)
 
 
-@step("publish", "выложить собранный сайт на example.invalid (rsync)")
+@step("publish", "выложить собранный сайт на сервер сайта (rsync)")
 def step_publish(ctx: Ctx) -> dict:
     from brands import clock, store
     from brands.site import publish

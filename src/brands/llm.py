@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from brands.http import FetchError, Http
 
-DEFAULT_GATEWAY_URL = "http://192.0.2.1:4000/v1"
+DEFAULT_GATEWAY_URL = "http://127.0.0.1:4000/v1"
 ROLE = "bulk"
 MAX_TEXT = 20000
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)

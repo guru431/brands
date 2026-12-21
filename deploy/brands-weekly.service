@@ -1,0 +1,17 @@
+[Unit]
+Description=brands: еженедельный цикл (пробелы, ссылки)
+After=network-online.target
+OnFailure=brands-failure@%n.service
+
+[Service]
+Type=oneshot
+User=brands
+Group=brands
+UMask=0007
+# Шаг girbo держит PDF пояснений ГИР БО (в них ФИО) во временном каталоге, пока идёт распознавание: личный /tmp юнита
+# systemd удаляет при любой остановке, в том числе по SIGKILL, таймауту и OOM.
+PrivateTmp=yes
+WorkingDirectory=/opt/brands
+EnvironmentFile=/etc/brands/brands.env
+ExecStart=/bin/bash /opt/brands/current/deploy/run.sh weekly
+TimeoutStartSec=4h

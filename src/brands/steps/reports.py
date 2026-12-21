@@ -1,4 +1,4 @@
-"""Жалобы с сайта (спецификация 2б, 7.3–7.4): забор файлов с example.invalid (rsync), строки report, очередь recheck,
+"""Жалобы с сайта (спецификация 2б, 7.3–7.4): забор файлов с сервера сайта (rsync), строки report, очередь recheck,
 сообщение владельцу. Пояснение в базу не пишется — только звено, категория и даты: в нём могут быть личные данные."""
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ EDGE_ID = re.compile(r"[0-9a-f]{16}")
 
 
 def pull_command(site: SiteSettings, key_path: str, inbox: Path) -> list[str]:
-    """--remove-source-files: забранное удаляется на example.invalid; --exclude='.*' — соль, счётчики и недописанные файлы."""
+    """--remove-source-files: забранное удаляется на сервере сайта; --exclude='.*' — соль, счётчики и недописанные файлы."""
     ssh = (f"ssh -i {shlex.quote(key_path)} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes "
            f"-o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new")
     return ["rsync", "-rt", "--remove-source-files", "--exclude=.*", "-e", ssh, site.reports_source,
@@ -170,10 +170,10 @@ def _run(con, settings, runner, send) -> dict[str, int]:
     try:
         if source:
             if not source.partition(":")[2].strip("/.~ "):
-                raise ValueError("reports_source должен указывать подкаталог (deploy:new/)")
+                raise ValueError("reports_source должен указывать подкаталог (deploy@example.invalid:new/)")
             runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)
     except (subprocess.SubprocessError, OSError, MissingSecret, ValueError) as exc:
-        # example.invalid недоступен: забранное раньше и строки в outbox всё равно разбираются и уходят владельцу
+        # сервер сайта недоступен: забранное раньше и строки в outbox всё равно разбираются и уходят владельцу
         print(f"reports: rsync не забрал жалобы: {type(exc).__name__}: {exc}", file=sys.stderr)
         counts["errors"] += 1
     keys_by_build = {}

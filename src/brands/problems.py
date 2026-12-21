@@ -1,9 +1,4 @@
-"""Проблемы конвейера и сайта — не в Telegram, а в находки проекта (решение владельца 2026-10-15).
-
-Открытые проблемы лежат в `problems.json` рядом с базой: ключ → запись для FINDINGS.md. Файл раз в сутки забирает
-`_boss/cron/brands-problems-pull.py` на example.invalid: запись с новым ключом заводится в FINDINGS.md, снятый ключ удаляет
-свою запись. Репетиция на копии базы (`BRANDS_DB` во временном каталоге) пишет в свой файл, боевых находок не трогает.
-"""
+"""Активные проблемы конвейера хранятся в problems.json рядом с базой."""
 from __future__ import annotations
 
 import json
@@ -38,7 +33,7 @@ def _edit(settings):
 
 
 def report(settings, key: str, title: str, what: str, proposal: str, priority: str = "P2") -> None:
-    """Открыть или обновить проблему key. title — заголовок записи в FINDINGS.md: без дат и номеров сборок, иначе
+    """Открыть или обновить проблему key. title — заголовок проблемы: без дат и номеров сборок, иначе
     каждая ночь заводит новую запись вместо прежней."""
     with _edit(settings) as current:
         since = current.get(key, {}).get("since", clock.today().isoformat())
@@ -46,7 +41,7 @@ def report(settings, key: str, title: str, what: str, proposal: str, priority: s
 
 
 def clear(settings, *keys: str) -> None:
-    """Повод отпал: запись в FINDINGS.md удалит следующий забор."""
+    """Закрыть проблему с указанным ключом."""
     with _edit(settings) as current:
         for key in keys:
             current.pop(key, None)

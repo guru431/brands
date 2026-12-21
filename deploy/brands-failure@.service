@@ -1,0 +1,11 @@
+[Unit]
+Description=brands: алерт о падении %i
+
+[Service]
+Type=oneshot
+User=brands
+Group=brands
+WorkingDirectory=/opt/brands
+EnvironmentFile=-/etc/brands/brands.env
+Environment=BRANDS_NO_DOTENV=1
+ExecStart=/bin/bash /opt/brands/current/deploy/run.sh notify-failure %i

@@ -1,0 +1,15 @@
+[Unit]
+Description=ktovladeet.ru weekly barcode scanner totals
+
+[Service]
+Type=oneshot
+User=brands
+Group=brands
+SupplementaryGroups=adm
+UMask=0077
+Environment=LC_ALL=C
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/brands-scanner
+ExecStart=/usr/bin/python3 -B /opt/brands-scanner/scan-stats.py /var/log/apache2/ktovladeet-access.log /var/lib/brands-scanner
+TimeoutStartSec=2min
