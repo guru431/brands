@@ -3,19 +3,12 @@ import json
 import re
 from pathlib import Path
 
-import pytest
-
 from brands.norm import match_key
 from brands.site import pages, scan, text
 from brands.site.data import Data
-from sitedata import make_export, namesake_export
+from sitedata import namesake_export
 
 PAIRS = json.loads((Path(__file__).parent / "js" / "match-key.json").read_text(encoding="utf-8"))
-
-
-@pytest.fixture
-def export_dir(con, settings):
-    return make_export(con, settings)
 
 
 def test_match_key_examples_shared_with_the_script():
@@ -25,8 +18,7 @@ def test_match_key_examples_shared_with_the_script():
         assert match_key(name) == key, name
 
 
-def test_index_maps_every_spelling_key_to_the_brand_and_its_owners(export_dir):
-    d = Data.load(export_dir)
+def test_index_maps_every_spelling_key_to_the_brand_and_its_owners(d):
     d.brands["dobryy"]["aliases"] = ["dobryy", "dobry"]  # вариант написания из [brand_variants] — второй ключ
     index = scan.scan_index(d)
     assert index["dobryy"] == index["dobry"] == [{
@@ -37,10 +29,9 @@ def test_index_maps_every_spelling_key_to_the_brand_and_its_owners(export_dir):
     assert set(index) == {key for b in d.brands.values() for key in b["aliases"]}
 
 
-def test_index_carries_the_same_basis_as_the_brand_card(export_dir):
+def test_index_carries_the_same_basis_as_the_brand_card(d):
     # короткий ответ сканера и карточка бренда: одна дата «по данным на», одно «устарело», одно «по производителю»,
     # одно «совместное владение»
-    d = Data.load(export_dir)
     d.brands["dobryy"]["stale"] = True
     d.brands["dobryy"]["chains"][0]["joint"] = True
     index = scan.scan_index(d)

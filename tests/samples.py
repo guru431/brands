@@ -4,6 +4,7 @@
 ЕГРЮЛ на 08.10.2026). Номера знаков 9990xx, ОГРН и LEI выдуманы.
 """
 import csv
+import dataclasses
 import io
 import json
 from pathlib import Path
@@ -97,6 +98,12 @@ def esef_package(*lines: str) -> bytes:
 
 MAGNIT_CAT = "https://magnit.ru/catalog/63797-testmmsoki_i_morsy?shopCode=992301&shopType=dostavka"
 _HTML = "text/html; charset=utf-8"
+
+
+def magnit_catalog(settings, *extra_categories):
+    """Магазин и разделы для magnit_routes. Остальные пары дали бы только фиктивные 404."""
+    categories = {path: cid for path, cid in settings.magnit_categories.items() if cid in ("juice", *extra_categories)}
+    return dataclasses.replace(settings, magnit_shops=("992301",), magnit_categories=categories)
 
 
 def magnit_category_html(paths: list[str], shop: str = "992301") -> str:

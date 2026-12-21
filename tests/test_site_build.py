@@ -153,8 +153,7 @@ def test_nightly_build_without_changes_gives_same_bytes(con, settings, tmp_path)
     assert "Данные обновлены 08.10.2026" in html(tmp_path / "b", "/")
 
 
-def test_all_brands_link_needs_group_page(export_dir, settings, tmp_path):
-    d = Data.load(export_dir)
+def test_all_brands_link_needs_group_page(d, settings, tmp_path):
     del d.orgs[AG]  # группа в выгрузке есть, а юрлица нет — страница группы не собирается
     d.groups[AG]["brands"] += [f"x{i}" for i in range(20)]
     ctx = pages.brand_page(d, d.brands["dobryy"], settings.site.base_url)
@@ -454,9 +453,8 @@ def test_static_addresses_carry_content_version(export_dir, settings, tmp_path):
     assert build.assets_version(tmp_path / "static") != version
 
 
-def test_merged_sources_say_how_many_more(export_dir, settings):
+def test_merged_sources_say_how_many_more(d, settings):
     """Под звеном одна ссылка на «Магнит» за день и число остальных таких же: источников больше, чем видно."""
-    d = Data.load(export_dir)
     ctx = pages.brand_page(d, d.brands["dobryy"], settings.site.base_url)
     ctx["chains"][0]["steps"][0]["sources"] = [{"publisher": "Магнит", "date": "01.10.2026", "url": "https://magnit.ru/x",
                                                 "archived": False, "more": 11}]
@@ -464,9 +462,8 @@ def test_merged_sources_say_how_many_more(export_dir, settings):
     assert "Магнит, 01.10.2026</a> и ещё 11" in html(settings.site.out_dir, "/brand/dobryy/")
 
 
-def test_niche_row_links_to_brands_that_did_not_fit(export_dir, settings):
+def test_niche_row_links_to_brands_that_did_not_fit(d, settings):
     """Под владельцем — шесть марок и ссылка «ещё N» в режим изучения: строка не обрезается многоточием."""
-    d = Data.load(export_dir)
     for i in range(8):
         d.brands[f"x{i}"] = {**d.brands["rich"], "id": f"x{i}", "name": f"Марка {i}", "shelf": {"juice": 1}}
     ctx = pages.category_page(d, "juice", settings.site.base_url)
@@ -614,8 +611,7 @@ def test_home_first_screen_is_search_and_three_actions(site_out):
     assert '<details class="overview" open>' in overview and 'href="/shelf/">Вся полка' in overview
 
 
-def test_home_overview_opens_only_first_section(export_dir, settings):
-    d = Data.load(export_dir)
+def test_home_overview_opens_only_first_section(d, settings):
     ctx = pages.home_page(d, settings.site.base_url)
     ctx["sections"] = ctx["sections"] * 3
     build._Writer(d, settings.site, settings.site.out_dir).page("home.html", ctx)
@@ -628,10 +624,9 @@ def _render(d, settings, out, template, ctx):
     return html(out, ctx["path"])
 
 
-def test_brand_card_order_answer_basis_date_bound_actions_then_suggestions(export_dir, settings, tmp_path):
+def test_brand_card_order_answer_basis_date_bound_actions_then_suggestions(d, settings, tmp_path):
     """Карточка: результат → основание → дата → граница знания → действия; доказательства (цепочка) — раньше подборок
     и в разметке, и на телефоне, где колонки идут друг под другом."""
-    d = Data.load(export_dir)
     page = _render(d, settings, tmp_path, "brand.html", pages.brand_page(d, d.brands["dobryy"], settings.site.base_url))
     body = page.split("<main>", 1)[1]
     marks = ["Группа правообладателя знака", "<dt>Основание</dt>", "<dt>Дата</dt>", "<dt>Граница знания</dt>",
@@ -646,9 +641,8 @@ def test_brand_card_order_answer_basis_date_bound_actions_then_suggestions(expor
     assert '<details class="explain">' in body  # объяснение раскрывается без JS
 
 
-def test_share_actions_carry_the_text_built_at_build_time(export_dir, settings, tmp_path):
+def test_share_actions_carry_the_text_built_at_build_time(d, settings, tmp_path):
     """«Скопировать справку»: текст собран при сборке и лежит в разметке; кнопки рисует share.js, без JS их нет."""
-    d = Data.load(export_dir)
     page = _render(d, settings, tmp_path, "brand.html", pages.brand_page(d, d.brands["dobryy"], settings.site.base_url))
     assert re.search(r'<div class="share-actions" data-share-url="https://ktovladeet\.ru/brand/dobryy/" '
                      r'data-share-title="[^"]+" data-share-text="«Добрый»: группа правообладателя знака[^"]+" data-share-menu hidden></div>', page)
@@ -664,8 +658,7 @@ def test_share_actions_carry_the_text_built_at_build_time(export_dir, settings, 
     assert '"><script>' not in evil and "&#34;&gt;&lt;script&gt;" in evil
 
 
-def test_section_short_ranking_comes_before_the_matrix(export_dir, settings, tmp_path):
-    d = Data.load(export_dir)
+def test_section_short_ranking_comes_before_the_matrix(d, settings, tmp_path):
     page = _render(d, settings, tmp_path, "category.html", pages.category_page(d, "drinks", settings.site.base_url))
     body = page.split("<main>", 1)[1]
     assert body.index('class="short"') < body.index('class="matrix-wrap"') < body.index("<h2>Доли полки</h2>")
@@ -677,10 +670,9 @@ def test_section_short_ranking_comes_before_the_matrix(export_dir, settings, tmp
     assert '<p class="crumbs"><a href="/shelf/">Ниши</a> / ' in body  # крошка ведёт на страницу полки
 
 
-def test_conditional_split_is_explained_on_brand_and_niche(export_dir, settings, tmp_path):
+def test_conditional_split_is_explained_on_brand_and_niche(d, settings, tmp_path):
     """Марка двух групп: у её долей — «поровну, условно» и откуда группы; у ниши — вид «без условного деления»
     в <details>, со своим знаменателем."""
-    d = Data.load(export_dir)
     d.brands["rich"]["tops"] = [AG, MAGNIT]
     d.brands["rich"]["chains"].append({**d.brands["moya-tsena"]["chains"][0]})
     card = _render(d, settings, tmp_path, "brand.html", pages.brand_page(d, d.brands["rich"], settings.site.base_url))
@@ -690,8 +682,7 @@ def test_conditional_split_is_explained_on_brand_and_niche(export_dir, settings,
     assert "Другой знаменатель — 3 товара: не входят 1 товар марок с несколькими группами." in juice
 
 
-def test_other_groups_block_is_neutral_and_links_compare(export_dir, settings, tmp_path):
-    d = Data.load(export_dir)
+def test_other_groups_block_is_neutral_and_links_compare(d, settings, tmp_path):
     d.brands["x"] = {**d.brands["moya-tsena"], "id": "x", "name": "Икс", "shelf": {"juice": 2}, "categories": ["juice"]}
     d.brands["u"] = {**d.brands["pustoy"], "id": "u", "name": "Ничья", "shelf": {"juice": 1}, "categories": ["juice"]}
     page = _render(d, settings, tmp_path, "brand.html", pages.brand_page(d, d.brands["dobryy"], settings.site.base_url))

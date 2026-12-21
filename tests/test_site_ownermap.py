@@ -1,14 +1,7 @@
 """Карта владельцев на синтетической выгрузке (tests/sitedata.py)."""
-import pytest
-
 from brands.site import ownermap, tree
 from brands.site.data import Data
-from sitedata import AG, HOLDINGS, LOOP_B, MAGNIT, NASTY, make_export
-
-
-@pytest.fixture
-def d(con, settings):
-    return Data.load(make_export(con, settings))
+from sitedata import AG, HOLDINGS, LOOP_B, MAGNIT, NASTY
 
 
 def names(node: dict) -> list[str]:

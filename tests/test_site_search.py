@@ -1,10 +1,8 @@
-from brands.site.data import Data
 from brands.site.search import search_index
-from sitedata import make_export
 
 
-def test_search_index_covers_brands_orgs_and_groups(con, settings):
-    docs = {doc["id"]: doc for doc in search_index(Data.load(make_export(con, settings)))}
+def test_search_index_covers_brands_orgs_and_groups(d):
+    docs = {doc["id"]: doc for doc in search_index(d)}
     dobryy = docs["b:dobryy"]
     assert (dobryy["t"], dobryy["n"], dobryy["u"], dobryy["s"]) == ("b", "Добрый", "/brand/dobryy/",
                                                                     "Соки, нектары, морсы")

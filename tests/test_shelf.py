@@ -11,7 +11,7 @@ from brands.persons import find_leaks
 from brands.sources import magnit
 from brands.steps import shelf
 from fakes import mock_http
-from samples import MAGNIT_CAT, PERSON_STRINGS, magnit_category_html, magnit_product_html, magnit_routes
+from samples import MAGNIT_CAT, PERSON_STRINGS, magnit_catalog, magnit_category_html, magnit_product_html, magnit_routes
 from test_magnit import REVIEWER, card_with_reviews
 
 INDIVIDUAL = "индивидуальный предприниматель"
@@ -28,6 +28,7 @@ def cache_bodies(tmp_path) -> list[bytes]:
 
 
 def test_card_cache_keeps_no_reviewer_names_and_same_source(con, settings, tmp_path):
+    settings = magnit_catalog(settings)
     http = mock_http(tmp_path, review_routes())
     assert shelf.run(con, http, settings)["products"] == 1
     assert cache_bodies(tmp_path) and not any(REVIEWER.encode() in b for b in cache_bodies(tmp_path))
@@ -81,7 +82,7 @@ def test_scrub_cache_continues_past_invalid_metadata(settings, tmp_path, capsys,
 def test_individual_entrepreneur_name_is_not_stored(con, settings, tmp_path):
     routes = magnit_routes({"/product/5-kvas": dict(sku="5", name="Квас", brand="Деревенский",
                                                      manufacturer="ИП Сидоров Сидор Сидорович")})
-    assert shelf.run(con, mock_http(tmp_path, routes), settings)["products"] == 1
+    assert shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings))["products"] == 1
     assert find_leaks(db.dump_text(con), PERSON_STRINGS) == []
     assert tuple(con.execute("SELECT manufacturer_raw, manufacturer_norm FROM shelf_item").fetchone()) == (INDIVIDUAL,
                                                                                                           None)
@@ -98,14 +99,14 @@ def test_generic_names_in_other_word_order_are_skipped(con, settings, tmp_path):
     routes = magnit_routes({"/product/8-a": dict(sku="8", name="Вода", brand="Вода минеральная"),
                             "/product/9-b": dict(sku="9", name="Напиток", brand="Напиток газированный"),
                             "/product/10-c": dict(sku="10", name="Квас", brand="Квас хлебный")})
-    counts = shelf.run(con, mock_http(tmp_path, routes), settings)
+    counts = shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings))
     assert counts["products"] == 0 and counts["skipped"] == 3
 
 
 def test_brand_without_letters_is_skipped_not_fatal(con, settings, tmp_path):
     routes = magnit_routes({"/product/7-x": dict(sku="7", name="Напиток", brand="!!!", manufacturer="Завод"),
                             "/product/1-moy": dict(sku="1", name="Нектар Мой", brand="Мой")})
-    counts = shelf.run(con, mock_http(tmp_path, routes), settings)
+    counts = shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings))
     assert counts["products"] == 1 and counts["skipped"] == 1
 
 
@@ -117,13 +118,13 @@ def test_entrepreneur_rows_from_earlier_runs_are_cleaned(con, settings, tmp_path
                 "category_id, url, source_id, brand_id, observed_at) VALUES ('magnit', '5', 'Квас', 'Деревенский', "
                 "'ИП Сидоров Сидор', 'ип сидоров сидор', 'water', 'u', ?, ?, 't')", (sid, brand))
     con.execute("INSERT INTO manufacturer_name(name_norm, raw_name) VALUES ('ип сидоров сидор', 'ИП Сидоров Сидор')")
-    shelf.run(con, mock_http(tmp_path, {}), settings)
+    shelf.run(con, mock_http(tmp_path, {}), magnit_catalog(settings))
     assert find_leaks(db.dump_text(con), PERSON_STRINGS) == []
     assert con.execute("SELECT manufacturer_raw FROM shelf_item").fetchone()[0] == INDIVIDUAL
 
 
 def test_shelf_collects_brands_and_skips_generic(con, settings, tmp_path):
-    counts = shelf.run(con, mock_http(tmp_path, magnit_routes()), settings)
+    counts = shelf.run(con, mock_http(tmp_path, magnit_routes()), magnit_catalog(settings))
     assert counts["products"] == 1 and counts["skipped"] == 1 and counts["brands_new"] == 1
     assert [r[0] for r in con.execute("SELECT id FROM brand")] == ["moy"]
     item = con.execute("SELECT * FROM shelf_item").fetchone()
@@ -138,7 +139,7 @@ def test_spelling_variant_from_config_goes_to_its_brand(con, settings, tmp_path)
     # [brand_variants]: «Bonaaqua» — то же, что «BonAqua»; написание карточки остаётся в brand_raw
     routes = magnit_routes({"/product/1-a": dict(sku="1", name="Вода 0,5 л", brand="Bonaaqua"),
                             "/product/2-b": dict(sku="2", name="Вода 1 л", brand="BonAqua")})
-    counts = shelf.run(con, mock_http(tmp_path, routes), settings)
+    counts = shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings))
     assert counts["products"] == 2 and counts["brands_new"] == 1
     assert [tuple(r) for r in con.execute("SELECT id, name FROM brand")] == [("bonaqua", "BonAqua")]
     assert [tuple(r) for r in con.execute("SELECT brand_raw, brand_id FROM shelf_item ORDER BY sku")] == [
@@ -147,7 +148,7 @@ def test_spelling_variant_from_config_goes_to_its_brand(con, settings, tmp_path)
 
 def test_namesake_in_listed_section_gets_its_own_brand(con, settings, tmp_path):
     # тёзки ([brand_namesakes]): «Мой» в напитках — другая марка, чем «Мой» в сырах
-    split = dataclasses.replace(settings, brand_namesakes={"moy": frozenset({"drinks"})})
+    split = dataclasses.replace(magnit_catalog(settings, "cheese"), brand_namesakes={"moy": frozenset({"drinks"})})
     routes = magnit_routes({"/product/1-moy": dict(sku="1", name="Нектар Мой", brand="Мой",
                                                    manufacturer="Сады Придонья")})
     cheese = magnit.category_url("63991-testmmsyry", shop="992301", shop_type="dostavka", page=1)
@@ -166,13 +167,14 @@ def test_namesake_in_listed_section_gets_its_own_brand(con, settings, tmp_path):
 
 def test_spelling_variant_of_a_namesake_goes_to_the_namesake_brand(con, settings, tmp_path):
     # вариант написания заменяется раньше: «Bonaaqua» в напитках — тёзка BonAqua этого раздела
-    split = dataclasses.replace(settings, brand_namesakes={"bonaqua": frozenset({"drinks"})})
+    split = dataclasses.replace(magnit_catalog(settings), brand_namesakes={"bonaqua": frozenset({"drinks"})})
     routes = magnit_routes({"/product/1-a": dict(sku="1", name="Вода 0,5 л", brand="Bonaaqua")})
     shelf.run(con, mock_http(tmp_path, routes), split)
     assert [tuple(r) for r in con.execute("SELECT id, name FROM brand")] == [("bonaqua-drinks", "BonAqua")]
 
 
 def test_shelf_rerun_is_idempotent(con, settings, tmp_path):
+    settings = magnit_catalog(settings)
     http = mock_http(tmp_path, magnit_routes())
     shelf.run(con, http, settings)
     counts = shelf.run(con, http, settings)
@@ -219,8 +221,8 @@ def test_shop_is_chosen_by_cookie_not_by_address(con, settings, tmp_path):
 def test_catalog_of_another_shop_is_a_source_error(con, settings, tmp_path):
     # cookie не сработала (редирект её сбросил, сайт сменил механизм, в кеше страница, скачанная без cookie):
     # magnit.ru молча отдаёт каталог магазина по умолчанию — полка тихо свелась бы к одному магазину
-    samara = dataclasses.replace(settings, magnit_shops=("996307",),
-                                 magnit_categories={"63797-testmmsoki_i_morsy": "juice"})
+    settings = magnit_catalog(settings)
+    samara = dataclasses.replace(settings, magnit_shops=("996307",))
     routes = magnit_routes()  # страница каталога магазина 992301
     routes[MAGNIT_CAT.replace("992301", "996307")] = routes[MAGNIT_CAT]
     counts = shelf.run(con, mock_http(tmp_path, routes), samara)
@@ -235,7 +237,7 @@ def test_product_in_two_categories_keeps_both(con, settings, tmp_path):
     routes = magnit_routes()
     other = magnit.category_url("63799-testmmkholodnyy_chay_i_kvas", shop="992301", shop_type="dostavka", page=1)
     routes[other] = routes[MAGNIT_CAT]
-    shelf.run(con, mock_http(tmp_path, routes), settings)
+    shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings, "tea-kvass"))
     cats = [r[0] for r in con.execute("SELECT category_id FROM brand_category WHERE brand_id = 'moy' ORDER BY 1")]
     assert cats == ["juice", "tea-kvass"]
 
@@ -261,7 +263,8 @@ def test_crawl_summary_per_shop_and_category(con, settings, tmp_path):
 
 
 def test_crawl_summary_names_why_it_is_incomplete(con, settings, tmp_path):
-    one = dataclasses.replace(settings, magnit_shops=("992301",), magnit_max_pages=1)
+    settings = magnit_catalog(settings)
+    one = dataclasses.replace(settings, magnit_max_pages=1)
     shelf.run(con, mock_http(tmp_path, magnit_routes()), one)
     assert crawl_rows(con)[("992301", "juice")] == (1, 2, 0, "max_pages")  # страницы кончились раньше товаров
     con.execute("DELETE FROM shelf_crawl")
@@ -293,7 +296,7 @@ def test_shelf_matches_requested_product_and_scrubs_personal_requisites(con, set
     status, item, kind = routes[route]
     other = magnit_product_html(path="/product/22-other", sku="22", name="Чужой нектар", brand="Чужая")
     routes[route] = (status, other.encode() + item, kind)
-    assert shelf.run(con, mock_http(tmp_path, routes), settings)["products"] == 1
+    assert shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings))["products"] == 1
     assert tuple(con.execute("SELECT sku, manufacturer_norm FROM shelf_item").fetchone()) == ("1", None)
     assert find_leaks(db.dump_text(con)) == []
     assert all(number.encode() not in body for body in cache_bodies(tmp_path))
@@ -306,14 +309,14 @@ def test_shelf_matches_requested_product_and_scrubs_personal_requisites(con, set
 def test_catalog_failures_leave_an_incomplete_crawl(con, settings, tmp_path, response, reason):
     routes = magnit_routes()
     routes[MAGNIT_CAT] = response
-    shelf.run(con, mock_http(tmp_path, routes), settings)
+    shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings))
     assert crawl_rows(con)[("992301", "juice")] == (1, 0, 0, reason)
 
 
 def test_missing_card_leaves_an_incomplete_crawl(con, settings, tmp_path):
     routes = magnit_routes()
     del routes["https://magnit.ru/product/1-moy"]
-    assert shelf.run(con, mock_http(tmp_path, routes), settings)["card_errors"] == 1
+    assert shelf.run(con, mock_http(tmp_path, routes), magnit_catalog(settings))["card_errors"] == 1
     assert crawl_rows(con)[("992301", "juice")] == (2, 2, 0, "card_error")
 
 

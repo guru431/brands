@@ -7,7 +7,7 @@ from brands.persons import find_leaks
 from brands.sources.girbo import Report
 from brands.steps import girbo, manufacturers, owners, shelf
 from fakes import FakeEgrul, FakeGirbo, FakeLlm, mock_http
-from samples import PERSON_STRINGS, declare_pair, egrul_fixture, egrul_text, magnit_routes
+from samples import PERSON_STRINGS, declare_pair, egrul_fixture, egrul_text, magnit_catalog, magnit_routes
 
 REPORT = Report(2025, 77, True)
 QUOTE = "акционером Общества является ООО «Мултон Партнерс» (ИНН 7701215046) с долей 100%"
@@ -17,7 +17,7 @@ HOLDER = {"role": "direct", "object_type": "company", "object_name": "ООО «�
 
 
 def test_girbo_continues_a_closed_joint_stock_company(con, settings, tmp_path, monkeypatch):
-    shelf.run(con, mock_http(tmp_path, magnit_routes()), settings)
+    shelf.run(con, mock_http(tmp_path, magnit_routes()), magnit_catalog(settings))
     declare_pair(con, "moy", "ООО «Сады Придонья»", "3400000011")  # сверка с реестром деклараций
     egrul = FakeEgrul(companies={
         "3400000011": egrul_text("3400000011", 'АКЦИОНЕРНОЕ ОБЩЕСТВО "САДЫ ПРИДОНЬЯ"', 'АО "САДЫ ПРИДОНЬЯ"',

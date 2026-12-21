@@ -12,7 +12,8 @@ from brands.sources.gleif import LeiRecord, Parent
 from brands.steps import foreign, gaps, manufacturers, owners, recheck, shelf
 from fakes import FakeEgrul, FakeGirbo, FakeGleif, FakeLlm, mock_http
 from samples import (EGRUL_SEARCH_SADY, LEI_AG, LEI_BV, LISTED_ANSWER, PAGE_LISTED, egrul_fixture, egrul_owned_by,
-                     declare_pair, egrul_text, esef_package, magnit_routes, shelf_pair, tiny_pdf, upsert_ru_org)
+                     declare_pair, egrul_text, esef_package, magnit_catalog, magnit_routes, shelf_pair, tiny_pdf,
+                     upsert_ru_org)
 
 GLEIF_BV_RECORD = LeiRecord(LEI_BV, "Coca-Cola HBC Holdings B.V.", "NL", "58229906")
 GLEIF_AG_RECORD = LeiRecord(LEI_AG, "Coca-Cola HBC AG", "CH", "CHE-000.000.001")
@@ -523,7 +524,7 @@ def test_unexpected_error_marks_link_unavailable_and_queue_moves_on(con, setting
 
 def sady_on_shelf(con, settings, tmp_path) -> None:
     """Полка «Магнита» и производитель «Мой», подтверждённый реестром деклараций: утверждения с карточки и из реестра."""
-    shelf.run(con, mock_http(tmp_path / "a", magnit_routes()), settings)
+    shelf.run(con, mock_http(tmp_path / "a", magnit_routes()), magnit_catalog(settings))
     declare_pair(con, "moy", "ООО «Сады Придонья»", "3400000011")
     manufacturers.run(con, FakeEgrul(companies={"3400000011": egrul_text(
         "3400000011", 'АКЦИОНЕРНОЕ ОБЩЕСТВО "САДЫ ПРИДОНЬЯ"', 'АО "САДЫ ПРИДОНЬЯ"')}), settings)

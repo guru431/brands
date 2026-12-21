@@ -1,14 +1,6 @@
 """Схема группы на синтетической выгрузке (tests/sitedata.py)."""
-import pytest
-
 from brands.site import tree
-from brands.site.data import Data
-from sitedata import AG, HOLDINGS, LOOP_B, MULTON, NASTY, make_export
-
-
-@pytest.fixture
-def d(con, settings):
-    return Data.load(make_export(con, settings))
+from sitedata import AG, HOLDINGS, LOOP_B, MULTON, NASTY
 
 
 def test_tree_lists_orgs_down_to_brands(d):

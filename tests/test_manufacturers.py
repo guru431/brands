@@ -7,7 +7,7 @@ from brands.norm import searchable_name
 from brands.steps import manufacturers, shelf
 from fakes import FakeEgrul, FakeGleif, mock_http
 from samples import (EGRUL_SEARCH_MULTON, OOO_SISTEMA, PAO_SISTEMA, declare_pair, egrul_text, legacy, magnit_routes,
-                     record, shelf_pair, upsert_ru_org)
+                     magnit_catalog, record, shelf_pair, upsert_ru_org)
 
 
 def test_new_pair_gets_card_org_and_two_claims(con, settings):
@@ -120,7 +120,7 @@ def test_service_failure_keeps_manufacturer_pair_due(con, settings, tmp_path):
 
 
 def test_brands_get_manufacturer_claims(con, settings, tmp_path):
-    shelf.run(con, mock_http(tmp_path, magnit_routes()), settings)
+    shelf.run(con, mock_http(tmp_path, magnit_routes()), magnit_catalog(settings))
     declare_pair(con, "moy", "ООО «Сады Придонья»", "3400000011")
     manufacturers.run(con, FakeEgrul(companies={"3400000011": egrul_text(
         "3400000011", 'АКЦИОНЕРНОЕ ОБЩЕСТВО "САДЫ ПРИДОНЬЯ"', 'АО "САДЫ ПРИДОНЬЯ"')}), settings)

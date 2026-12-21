@@ -8,11 +8,6 @@ from sitedata import AG, HOLDINGS, LOOP_A, LOOP_B, MAGNIT, MULTON, NASTY, make_e
 BASE = "https://ktovladeet.ru"
 
 
-@pytest.fixture
-def d(con, settings):
-    return Data.load(make_export(con, settings))
-
-
 def test_data_load_needs_export(tmp_path):
     with pytest.raises(FileNotFoundError, match="export"):
         Data.load(tmp_path)

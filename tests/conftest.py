@@ -2,9 +2,10 @@ import datetime as dt
 import os
 import shutil
 import tempfile
+import time
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -61,46 +62,85 @@ def _fast_sqlite(monkeypatch, _schema_template):
     monkeypatch.setattr(db, "connect", connect)
 
 
-def _test_settings(tmp_path, monkeypatch):
-    monkeypatch.setenv("BRANDS_DB", str(tmp_path / "db.sqlite"))
-    monkeypatch.setenv("BRANDS_CACHE", str(tmp_path / "cache"))
-    monkeypatch.setenv("BRANDS_EXPORT", str(tmp_path / "export"))
-    monkeypatch.setenv("BRANDS_SITE", str(tmp_path / "site"))
-    monkeypatch.setenv("BRANDS_REPORTS", str(tmp_path / "reports"))
-    monkeypatch.setenv("BRANDS_DECLARATIONS", str(tmp_path / "declarations.sqlite"))
-    # не боевой config/owner-pages.toml: файла нет — страниц нет; тест пишет свои страницы в этот путь
-    monkeypatch.setenv("BRANDS_OWNER_PAGES", str(tmp_path / "owner-pages.toml"))
+@pytest.fixture(scope="session")
+def _base_settings():
+    """Разбираем общий TOML один раз. Вызовы config.load() в CLI и тестах конфигурации остаются настоящими."""
     return config.load()
 
 
+def _test_settings(tmp_path, monkeypatch, base):
+    def path(key, name):
+        value = tmp_path / name
+        monkeypatch.setenv(key, str(value))  # CLI и дочерние процессы должны видеть те же пути
+        return value
+
+    return replace(
+        base,
+        db_path=path("BRANDS_DB", "db.sqlite"),
+        cache_dir=path("BRANDS_CACHE", "cache"),
+        export_dir=path("BRANDS_EXPORT", "export"),
+        site=replace(base.site, out_dir=path("BRANDS_SITE", "site")),
+        reports_dir=path("BRANDS_REPORTS", "reports"),
+        declarations_path=path("BRANDS_DECLARATIONS", "declarations.sqlite"),
+        owner_pages_path=path("BRANDS_OWNER_PAGES", "owner-pages.toml"),
+        # У Settings заморожены поля, но эти словари можно менять. Их значения неизменяемы.
+        magnit_categories=base.magnit_categories.copy(), categories=base.categories.copy(),
+        retailer_inns=base.retailer_inns.copy(), retailer_names=base.retailer_names.copy(),
+        host_intervals=base.host_intervals.copy(),
+    )
+
+
 @pytest.fixture
-def settings(tmp_path, monkeypatch):
-    return _test_settings(tmp_path, monkeypatch)
+def settings(tmp_path, monkeypatch, _base_settings):
+    return _test_settings(tmp_path, monkeypatch, _base_settings)
 
 
 @pytest.fixture(scope="session")
-def site_out(tmp_path_factory, _schema_template):
-    """Одна настоящая сборка для проверок, которые только читают готовые страницы.
-
-    Изменение данных/настроек и замена каталога проверяются на отдельных сборках. Общий снимок не меняется.
-    """
-    from dataclasses import replace
-
+def _site_snapshot(tmp_path_factory, _schema_template, _base_settings):
+    """Одна выгрузка на сессию. Тесты, меняющие файлы или базу, делают собственную через make_export."""
     from brands import db
-    from brands.site import build
     from sitedata import make_export
 
-    with TemporaryDirectory(prefix="site-snapshot-", dir=tmp_path_factory.getbasetemp()) as temp:
+    temp = tempfile.TemporaryDirectory(prefix="site-snapshot-", dir=tmp_path_factory.getbasetemp())
+    try:
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(clock, "_override", FIXED_NOW)
-            snapshot = _test_settings(Path(temp), patch)
+            snapshot = _test_settings(Path(temp.name), patch, _base_settings)
             shutil.copyfile(_schema_template, snapshot.db_path)
             with closing(db.connect(snapshot.db_path)) as connection:
                 connection.execute("PRAGMA synchronous = OFF")  # только временная база снимка, как в _fast_sqlite
                 db.seed(connection, snapshot)
-                site = replace(snapshot.site, public=False, contact_email="")
-                build.build(make_export(connection, snapshot), site)
-        yield snapshot.site.out_dir
+                make_export(connection, snapshot)
+        yield snapshot
+    finally:
+        # На Windows каталог export иногда ещё занят при завершении сессии.
+        try:
+            temp.cleanup()
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(0.2)
+            temp.cleanup()
+
+
+@pytest.fixture
+def d(_site_snapshot):
+    """Каждый тест заново читает JSON, чтобы правки вложенных данных и кеши страниц не попадали к соседям."""
+    from brands.site.data import Data
+
+    return Data.load(_site_snapshot.export_dir)
+
+
+@pytest.fixture(scope="session")
+def site_out(_site_snapshot):
+    """Одна настоящая сборка для проверок, которые только читают готовые страницы."""
+    from brands.site import build
+
+    site = replace(_site_snapshot.site, public=False, contact_email="")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(clock, "_override", FIXED_NOW)
+        build.build(_site_snapshot.export_dir, site)
+    return site.out_dir
 
 
 @pytest.fixture

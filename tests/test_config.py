@@ -7,6 +7,7 @@ from brands import cli, clock, config
 
 
 def test_default_config_loads(settings, tmp_path):
+    assert settings == config.load()  # CLI читает те же настройки с путями текущего теста
     assert settings.db_path == tmp_path / "db.sqlite"
     assert "drinks" in settings.categories
     assert set(settings.magnit_categories.values()) <= set(settings.categories)

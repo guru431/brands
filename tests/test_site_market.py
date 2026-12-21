@@ -1,14 +1,6 @@
 """Доля полки на синтетической выгрузке: 10 товаров (tests/sitedata.py)."""
-import pytest
-
 from brands.site import market
-from brands.site.data import Data
-from sitedata import AG, LOOP_B, MAGNIT, NASTY, make_export
-
-
-@pytest.fixture
-def d(con, settings):
-    return Data.load(make_export(con, settings))
+from sitedata import AG, LOOP_B, MAGNIT, NASTY
 
 
 def test_niches_and_totals(d):

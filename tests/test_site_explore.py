@@ -17,11 +17,6 @@ def export_dir(con, settings):
     return make_export(con, settings)
 
 
-@pytest.fixture
-def d(export_dir):
-    return Data.load(export_dir)
-
-
 def test_explore_rows(d):
     data = explore.explore_data(d)
     rows = {b["id"]: b for b in data["brands"]}

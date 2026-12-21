@@ -6,47 +6,65 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from threading import Timer
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
 PHP = shutil.which("php")
-SCRIPT = ROOT / "src" / "brands" / "site" / "php" / "report.php"
+RUNNER = Path(__file__).resolve().parent / "php" / "run_report.php"
 EDGE = "0123456789abcdef"
 NOW = 1791460800  # 2026-10-08T12:00:00Z
 
 pytestmark = pytest.mark.skipif(PHP is None, reason="нет PHP")
 
 
+@pytest.fixture(scope="module")
+def php_worker():
+    """Один CLI для последовательных запросов. Каталог жалоб и идентификаторы свои у каждого теста."""
+    # Только встроенные функции: php.ini хоста не должен уводить диагностику в чужой файл или грузить расширения.
+    with subprocess.Popen([PHP, "-n", RUNNER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8") as proc:
+        yield proc
+    assert proc.returncode == 0
+
+
 @pytest.fixture
-def box(tmp_path):
+def box(tmp_path, php_worker):
     reports = tmp_path / "reports"
     (reports / "new").mkdir(parents=True)  # жалобы — в подкаталоге: шаг reports не забирает из корня rrsync
     ids = tmp_path / "ids.txt"
     ids.write_text(f"{EDGE}\nffffffffffffffff\n", encoding="utf-8")
 
     def payload(post, method, ip, raw):
-        return json.dumps({"script": str(SCRIPT), "server": {"REQUEST_METHOD": method, "REMOTE_ADDR": ip},
+        return json.dumps({"server": {"REQUEST_METHOD": method, "REMOTE_ADDR": ip},
                            "post": post, "post_b64": {k: base64.b64encode(v).decode() for k, v in raw.items()},
                            "reports": str(reports), "ids": str(ids), "now": NOW})
 
-    def start(*options):
-        # Только встроенные функции: php.ini хоста не должен уводить диагностику в чужой файл или грузить расширения.
-        return subprocess.Popen([PHP, "-n", *options, str(ROOT / "tests" / "php" / "run_report.php")], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    def call(post, *, method="POST", ip="203.0.113.7", raw=None, php_options=None):
+        data = payload(post, method, ip, raw or {})
+        if php_options is not None:  # для проверки stderr и настроек PHP нужен отдельный процесс
+            result = subprocess.run([PHP, "-n", *php_options, RUNNER], input=data, capture_output=True,
+                                    text=True, encoding="utf-8", timeout=20)
+            call.stderr = result.stderr
+            assert result.returncode == 0, result.stderr
+            return tuple(json.loads(result.stdout))
 
-    def finish(proc, data):
-        out, err = proc.communicate(data, timeout=20)
-        call.stderr = err
-        assert proc.returncode == 0, err
-        return tuple(json.loads(out))
-
-    def call(post, *, method="POST", ip="203.0.113.7", raw=None, php_options=()):
-        return finish(start(*php_options), payload(post, method, ip, raw or {}))
+        timer = Timer(20, php_worker.kill)
+        timer.start()
+        try:
+            php_worker.stdin.write(data + "\n")
+            php_worker.stdin.flush()
+            reply = php_worker.stdout.readline()
+        finally:
+            timer.cancel()
+        assert reply, "PHP завершился без ответа или превысил 20 с"
+        return tuple(json.loads(reply))
 
     def parallel(post, ips):
         """Запросы с разных адресов одновременно: процессы стартуют все, потом получают вход разом."""
-        procs = [(start(), payload(post, "POST", ip, {})) for ip in ips]
+        procs = [(subprocess.Popen([PHP, "-n", RUNNER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, encoding="utf-8"),
+                  payload(post, "POST", ip, {})) for ip in ips]
         for proc, data in procs:
             proc.stdin.write(data)
         for proc, _ in procs:
