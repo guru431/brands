@@ -1,25 +1,50 @@
 #!/usr/bin/env bash
 # Выкладка brands на debian: проверенный выпуск и его venv устанавливаются переключением current.
 set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -f deploy/local-profile.sh ]; then
+  # shellcheck source=/dev/null
+  source deploy/local-profile.sh
+fi
 HOST="${BRANDS_DEPLOY_HOST:?Set BRANDS_DEPLOY_HOST}"
 PORT="${BRANDS_DEPLOY_PORT:-22}"
 KEY="${BRANDS_DEPLOY_KEY:?Set BRANDS_DEPLOY_KEY}"
-DEST=/opt/brands
-SSH=(ssh -i "$KEY" -p "$PORT" "$HOST")
-
-cd "$(dirname "$0")/.."
-.venv/Scripts/python -m pytest -q
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "в дереве незакоммиченные изменения — выкладывается только HEAD" >&2
+DEST="${BRANDS_DEPLOY_DIR:-/opt/brands}"
+ACCOUNT="${BRANDS_DEPLOY_ACCOUNT:-brands}"
+CONFIG="${BRANDS_DEPLOY_CONFIG:-}"
+absolute_path='^(/[a-zA-Z0-9_.-]+)+$'
+for path in "$DEST" "${CONFIG:-/unused}"; do
+  if [[ ! $path =~ $absolute_path || $path/ == *'/../'* || $path/ == *'/./'* ]]; then
+    echo 'BRANDS_DEPLOY_DIR и BRANDS_DEPLOY_CONFIG требуют простых абсолютных путей' >&2
+    exit 1
+  fi
+done
+if [[ ! $ACCOUNT =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+  echo 'Некорректное имя BRANDS_DEPLOY_ACCOUNT' >&2
   exit 1
 fi
-REV="$(git rev-parse --short HEAD)"
+SSH=(ssh -o BatchMode=yes -i "$KEY" -p "$PORT" -- "$HOST")
+
+REVISION="$(git rev-parse --verify HEAD)"
+.venv/Scripts/python -m pytest -q
+if [ "$(git rev-parse --verify HEAD)" != "$REVISION" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "рабочая копия изменилась — выкладывается только проверенный коммит" >&2
+  exit 1
+fi
+REV="$(git rev-parse --short "$REVISION")"
 RELEASE="$("${SSH[@]}" "mkdir -p $DEST/.releases $DEST/data && mktemp -d $DEST/.releases/$REV.XXXXXXXX")"
-git archive HEAD src config deploy pyproject.toml | "${SSH[@]}" "tar -x -C '$RELEASE'"
-"${SSH[@]}" "bash -s -- '$DEST' '$RELEASE'" <<'EOF'
+suffix="${RELEASE#"$DEST/.releases/$REV."}"
+if [[ $suffix == "$RELEASE" || ! $suffix =~ ^[a-zA-Z0-9]{8}$ ]]; then
+  echo 'Сервер вернул неожиданный путь выпуска' >&2
+  exit 1
+fi
+git archive "$REVISION" src config deploy pyproject.toml | "${SSH[@]}" "tar -x -C '$RELEASE'"
+"${SSH[@]}" "bash -s -- '$DEST' '$RELEASE' '$ACCOUNT' '$CONFIG'" <<'EOF'
 set -euo pipefail
 dest=$1
 release=$2
+account=$3
+config=$4
 cd "$release"
 # mktemp закрывает каталог. Выпуск остаётся доступен только пользователю конвейера и root.
 ln -s "$dest/data" data
@@ -32,10 +57,20 @@ history="$dest/data/deploy-history.tsv"
 record() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "${release##*/}" "$previous" "$1" "$2" >> "$history"
 }
+if [ -n "$config" ]; then
+  export BRANDS_CONFIG="$config"
+fi
 if ! BRANDS_NO_DOTENV=1 .venv/bin/python -m brands check-config --strict; then
   record check_failed ""
   exit 1
 fi
+mkdir .systemd
+for f in deploy/*.service deploy/*.timer; do
+  sed -e "s|^User=brands\$|User=$account|" -e "s|^Group=brands\$|Group=$account|" \
+      -e "s|^WorkingDirectory=/opt/brands\$|WorkingDirectory=$dest|" \
+      -e "s|^ExecStart=/bin/bash /opt/brands/current/|ExecStart=/bin/bash $dest/current/|" \
+      "$f" > ".systemd/${f##*/}"
+done
 next="$dest/.current.${release##*/}"
 trap 'rm -f -- "$next"' EXIT
 ln -s "$release" "$next"
@@ -44,7 +79,7 @@ printf 'выложено: %s\n' "${release##*/}"
 DIFF=0
 changed=()
 unit_state=()
-for f in deploy/*.service deploy/*.timer; do
+for f in .systemd/*.service .systemd/*.timer; do
   unit="$(basename "$f")"
   state="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
   unit_state+=("$unit=${state:-absent}")
@@ -57,7 +92,7 @@ done
 record active "changed=${changed[*]} enabled=${unit_state[*]}"
 if [ -n "$previous" ]; then
   printf 'предыдущий выпуск: %s\nистория: %s\n' "$previous" "$history"
-  printf 'для возврата под блокировкой %s/.deploy.lock замените current ссылкой на %s и сверяйте юниты с его deploy/\n' \
+  printf 'для возврата под блокировкой %s/.deploy.lock замените current ссылкой на %s и сверяйте юниты с прежним выпуском\n' \
     "$dest" "$previous"
 fi
 exit "$DIFF"

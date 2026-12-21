@@ -4,6 +4,13 @@
 .env.*
 *.pem
 .sanitize-patterns*
+deploy/local-profile.sh
+/AGENTS.md
+/CLAUDE.md
+/FINDINGS.md
+/FINDINGS-archive.md
+/IDEAS.md
+/IDEAS-archive.md
 
 # Рабочие данные конвейера: база, кеш скачанного, выгрузки
 data/
