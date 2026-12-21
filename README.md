@@ -138,3 +138,7 @@ The [site builder](src/brands/site/build.py) checks the export, renders HTML wit
 | [Site and exports](docs/site.ru.md) | Shelf share, data formats, pages, ownership map and scanner (Russian) |
 | [Operations](docs/operations.ru.md) | Configuration, commands, tests and deployment (Russian) |
 | [Methodology](https://ktovladeet.ru/methodology/) | Sources, dates and evidence levels (Russian) |
+
+## Contributors
+
+[Codex](https://github.com/codex) and [Claude](https://github.com/claude) assist with this project.
