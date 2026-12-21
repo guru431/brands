@@ -39,9 +39,12 @@
 | HTML, RSS, `robots.txt`, `.htaccess`, `sitemap.xml` | [Контекст страниц](../src/brands/site/pages.py) и [шаблоны Jinja2](../src/brands/site/templates/). Для `.htaccess` шаблон называется `htaccess` |
 | CSS, скрипты, библиотеки | [static/](../src/brands/site/static/). Отдельной сборки фронтенда нет |
 | `/search.json`, `/explore/data.json`, `/brand/<id>/graph.json` | [search.py](../src/brands/site/search.py) и [explore.py](../src/brands/site/explore.py) |
+| SVG на `/map/` и `/map/index.json` | [ownermap.py](../src/brands/site/ownermap.py) строит карту и индекс из деревьев [tree.py](../src/brands/site/tree.py) |
+| `/scan/brands.json`, `/scan/hit.txt` | [scan.py](../src/brands/site/scan.py) строит индекс, [build.py](../src/brands/site/build.py) создаёт пустой файл счётчика для журнала Apache |
 | `/data/` | Сборщик копирует `data/export/dataset/` вместе с паспортом CSV |
 | `/report.php` и `/report/ids.txt` | [PHP-обработчик](../src/brands/site/php/report.php) и `build.py`. Список идентификаторов привязан к сборке. Перед изменением читайте [путь жалобы](operations.ru.md#жалобы-и-перепроверка) |
 | `publish-manifest.json` | [publish.write_manifest](../src/brands/site/publish.py) фиксирует состав сайта, хеши, номер сборки и настройки доступа перед заменой каталога |
+| `data/readme-demo/`, PNG и `docs/screenshots/manifest.json` | [Скрипт демо и галереи](../tools/capture_screenshots.py), который использует [фикстуры каталога](../tests/sitedata.py). Перед обновлением читайте [порядок съёмки](#просмотр-и-скриншоты) |
 
 [brands.display](../src/brands/display.py) формирует читаемое `orgs[].display`. Частные исправления вносите
 в `[display_names]` файла [brands.toml](../config/brands.toml). Реестровое написание сохраняйте в данных
