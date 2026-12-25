@@ -26,7 +26,9 @@ _DOTTED_FORM = re.compile(r"^\s*\w[\w'’&-]*(?:[\s,]+\w[\w'’&-]*)+[\s,]+(?:s\
 
 # Индивидуальный предприниматель или глава КФХ — это человек: его ФИО не сохраняется (спецификация, 3.6).
 _INDIVIDUAL_RE = re.compile(
-    r"(?<!\w)(ип|и\.\s?п\.|индивидуальный предприниматель|глава\s+к\.?\s?\(?ф\.?\)?\s?х\.?|кфх)(?!\w)",
+    r"(?<![^\W_])(?:и\.\s*п\.|к\.\s*ф\.\s*х\.|"
+    r"(?:ип|индивидуальн\w+\s+предпринимател\w+|(?:глава\s+)?к\.?\s*\(?ф\.?\)?\s*х|"
+    r"крестьянск\w+\s+\(?фермерск\w+\)?\s+хозяйств\w+)(?![^\W_]))",
     re.IGNORECASE,
 )
 
@@ -37,10 +39,12 @@ def is_individual(name: str | None) -> bool:
 
 def is_person_inn(inn: str | None) -> bool:
     value = (inn or "").strip()
-    return len(value) == 12 and value.isdigit()
+    return len(value) == 12 and value.isascii() and value.isdigit()
 
 
 def foreign_holder_is_org(name: str | None) -> bool:
+    if is_individual(name):
+        return False
     return bool(_FOREIGN_ORG_MARKERS.search(name or "") or _DOTTED_FORM.search(name or ""))
 
 
@@ -52,6 +56,8 @@ def find_leaks(texts: Iterable[str], forbidden: Iterable[str] = ()) -> list[str]
     leaks: list[str] = []
     for text in texts:
         leaks += _PERSON_INN_RE.findall(text)
+        if not needles:
+            continue
         low = text.lower()
         leaks += [n for n in needles if n in low]
     return leaks

@@ -13,15 +13,21 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from brands import export
 from brands.config import SiteSettings
-from brands.fsutil import replace_dir
+from brands.fsutil import staging
 from brands.site import explore, market, pages, scan
 from brands.site.data import Data
 from brands.site.search import search_index
 from brands.site.text import heat_legend, plural, ru_date
 
 HERE = Path(__file__).parent
-STATIC_PAGES = (("/methodology/", "methodology.html", "Методология"), ("/data/", "data.html", "Открытые данные"),
-                ("/about/", "about.html", "О проекте"))
+STATIC_PAGES = (
+    ("/methodology/", "methodology.html", "Методология",
+     "Как мы проверяем владельцев марок, определяем контроль и считаем долю товаров в каталоге «Магнита»."),
+    ("/data/", "data.html", "Открытые данные",
+     "Скачайте данные о марках и владельцах в CSV, проверьте источники и полноту каталога «Магнита»."),
+    ("/about/", "about.html", "О проекте",
+     "Кто ведёт некоммерческий справочник владельцев брендов и как сообщить об ошибке в цепочке."),
+)
 RSS_ITEMS = 100
 
 
@@ -75,6 +81,8 @@ class _Writer:
     def file(self, path: str, content: str) -> None:
         rel = path.lstrip("/")
         target = self.out / (rel + "index.html" if path.endswith("/") else rel)
+        if not target.resolve().is_relative_to(self.out.resolve()):
+            raise ValueError("путь вне каталога сайта")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8", newline="\n")
 
@@ -98,67 +106,65 @@ def build(export_dir: Path, site: SiteSettings, out_dir: Path | None = None) -> 
     d = Data.load(export_dir)
     export.verify(export_dir)  # до записи: выгрузка с битой ссылкой не становится сайтом и не уходит в publish
     out = out_dir or site.out_dir
-    tmp = out.with_name(out.name + ".new")
-    shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(HERE / "static", tmp / "static")
-    shutil.copytree(export_dir / "dataset", tmp / "data")
-    d.memo["dataset_id"] = json.loads((tmp / "data" / export.MANIFEST).read_text(encoding="utf-8"))["dataset_id"]
-    w = _Writer(d, site, tmp)
+    with staging(out) as tmp:
+        shutil.copytree(HERE / "static", tmp / "static")
+        shutil.copytree(export_dir / "dataset", tmp / "data")
+        d.memo["dataset_id"] = json.loads((tmp / "data" / export.MANIFEST).read_text(encoding="utf-8"))["dataset_id"]
+        w = _Writer(d, site, tmp)
 
-    w.page("home.html", pages.home_page(d, site.base_url))
-    w.page("companies.html", pages.companies_page(d, site.base_url))
-    w.page("shelf.html", pages.shelf_page(d, site.base_url))
-    owner_map = pages.map_page(d, site.base_url)
-    w.page("map.html", owner_map)
-    w.file("/map/index.json", _json(owner_map["index"]))  # поиск по карте: map.js догружает при первом фокусе в поле
-    w.page("scan.html", pages.scan_page(d, site.base_url))
-    w.file("/scan/brands.json", _json(scan.scan_index(d)))
-    w.file("/scan/hit.txt", "")  # счётчик сканера: scan.js запрашивает файл с исходом в адресе — считает журнал Apache
-    for brand in d.brands.values():
-        page = pages.brand_page(d, brand, site.base_url)
-        w.page("brand.html", page)
-        items = []
-        for change in reversed(pages.owner_history(brand)):
-            item = pages.describe_change(d, change)
-            items.append({"text": item["text"], "url": page["path"], "pub_date": _rfc822(change["date"]),
-                          "guid": f"brand:{brand['id']}:{change['build']}"})
-        w.text("rss.xml", f"{page['path']}rss.xml", items=items, feed_name=brand["name"], feed_path=page["path"])
-        w.file(f"/brand/{brand['id']}/graph.json", _json(explore.brand_graph(d, brand)))
-    w.page("explore.html", explore.explore_page(d))
-    w.page("compare.html", explore.compare_page(d))
-    explore_json = _json(explore.explore_data(d))
-    w.file("/explore/data.json", explore_json)
-    for org in d.orgs.values():
-        w.page("company.html", pages.company_page(d, org, site.base_url))
-    for ref in d.groups:
-        if ref in d.orgs:
-            w.page("group.html", pages.group_page(d, ref, site.base_url))
-    for category_id in d.categories:
-        w.page("category.html", pages.category_page(d, category_id, site.base_url))
-    changes = pages.changes_page(d, site.base_url)
-    w.page("changes.html", changes)
-    items = [item for day in changes["days"] for item in day["items"]][:RSS_ITEMS]
-    w.text("rss.xml", "/changes/rss.xml", items=[{**i, "pub_date": _rfc822(i["iso"])} for i in items])
-    dataset = pages.data_view(json.loads((export_dir / "dataset" / export.MANIFEST).read_text(encoding="utf-8")))
-    for path, template, title in STATIC_PAGES:
-        w.page(template, {"path": path, "title": title, "jsonld": [], "indexable": True, "lastmod": d.built,
-                          "dataset": dataset})
-    w.text("404.html", "/404.html", title="Страница не найдена", robots="noindex, nofollow",
-           canonical=site.base_url + "/404.html")
-    w.page("report-thanks.html", {"path": "/report/thanks/", "title": "Спасибо за сообщение", "jsonld": [],
-                                  "indexable": False, "lastmod": d.built})
-    w.file("/report/ids.txt", f"build={d.report_build}\n" + "".join(f"{i}\n" for i in d.edge_ids()))
-    shutil.copy(HERE / "php" / "report.php", tmp / "report.php")
+        w.page("home.html", pages.home_page(d, site.base_url))
+        w.page("companies.html", pages.companies_page(d, site.base_url))
+        w.page("shelf.html", pages.shelf_page(d, site.base_url))
+        owner_map = pages.map_page(d, site.base_url)
+        w.page("map.html", owner_map)
+        w.file("/map/index.json", _json(owner_map["index"]))  # поиск по карте: map.js догружает при первом фокусе в поле
+        w.page("scan.html", pages.scan_page(d, site.base_url))
+        w.file("/scan/brands.json", _json(scan.scan_index(d)))
+        w.file("/scan/hit.txt", "")  # счётчик сканера: scan.js запрашивает файл с исходом в адресе — считает журнал Apache
+        for brand in d.brands.values():
+            page = pages.brand_page(d, brand, site.base_url)
+            w.page("brand.html", page)
+            items = []
+            for change in reversed(pages.owner_history(brand)):
+                item = pages.describe_change(d, change)
+                items.append({"text": item["text"], "url": page["path"], "pub_date": _rfc822(change["date"]),
+                              "guid": f"brand:{brand['id']}:{change['build']}"})
+            w.text("rss.xml", f"{page['path']}rss.xml", items=items, feed_name=brand["name"], feed_path=page["path"])
+            w.file(f"/brand/{brand['id']}/graph.json", _json(explore.brand_graph(d, brand)))
+        w.page("explore.html", explore.explore_page(d))
+        w.page("compare.html", explore.compare_page(d))
+        explore_json = _json(explore.explore_data(d))
+        w.file("/explore/data.json", explore_json)
+        for org in d.orgs.values():
+            w.page("company.html", pages.company_page(d, org, site.base_url))
+        for ref in d.groups:
+            if ref in d.orgs:
+                w.page("group.html", pages.group_page(d, ref, site.base_url))
+        for category_id in d.categories:
+            w.page("category.html", pages.category_page(d, category_id, site.base_url))
+        changes = pages.changes_page(d, site.base_url)
+        w.page("changes.html", changes)
+        items = [item for day in changes["days"] for item in day["items"]][:RSS_ITEMS]
+        w.text("rss.xml", "/changes/rss.xml", items=[{**i, "pub_date": _rfc822(i["iso"])} for i in items])
+        dataset = pages.data_view(json.loads((export_dir / "dataset" / export.MANIFEST).read_text(encoding="utf-8")))
+        for path, template, title, description in STATIC_PAGES:
+            w.page(template, {"path": path, "title": title, "jsonld": [], "indexable": True, "lastmod": d.built,
+                              "dataset": dataset, "description": description})
+        w.text("404.html", "/404.html", title="Страница не найдена", robots="noindex, nofollow",
+               canonical=site.base_url + "/404.html")
+        w.page("report-thanks.html", {"path": "/report/thanks/", "title": "Спасибо за сообщение", "jsonld": [],
+                                      "indexable": False, "lastmod": d.built})
+        w.file("/report/ids.txt", f"build={d.report_build}\n" + "".join(f"{i}\n" for i in d.edge_ids()))
+        shutil.copy(HERE / "php" / "report.php", tmp / "report.php")
 
-    w.text("robots.txt", "/robots.txt")
-    w.text("htaccess", "/.htaccess")
-    w.text("sitemap.xml", "/sitemap.xml", urls=sorted(w.sitemap))
-    w.file("/search.json", _json(search_index(d)))
+        w.text("robots.txt", "/robots.txt")
+        w.text("htaccess", "/.htaccess")
+        w.text("sitemap.xml", "/sitemap.xml", urls=sorted(w.sitemap))
+        w.file("/search.json", _json(search_index(d)))
 
-    from brands.site.publish import write_manifest
+        from brands.site.publish import write_manifest
 
-    write_manifest(tmp, site, d.report_build)
-    replace_dir(tmp, out)
+        write_manifest(tmp, site, d.report_build)
     return {"pages": w.pages, "brands": len(d.brands), "indexable": len(w.sitemap), "public": int(site.public),
             "explore_kb": round(len(explore_json.encode("utf-8")) / 1024),
             "map_kb": round(len(owner_map["map"].encode("utf-8")) / 1024), "map_missing": owner_map["missing"]}

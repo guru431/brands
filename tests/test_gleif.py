@@ -150,3 +150,21 @@ def test_new_fields_do_not_change_record_equality():
     plain = gleif.LeiRecord(LEI_BV, "Coca-Cola HBC Holdings B.V.", "NL", "58229906")
     assert plain == gleif.LeiRecord(LEI_BV, "Coca-Cola HBC Holdings B.V.", "NL", "58229906",
                                     names=("x",), entity_status="ACTIVE", lei_status="ISSUED")
+
+
+def test_overbroad_query_cannot_prove_uniqueness(tmp_path):
+    result = {**GLEIF_BV, "meta": {"pagination": {"lastPage": gleif.MAX_PAGES + 1}}}
+    client = api(tmp_path, {f"{gleif.API}/lei-records?filter": (200, json.dumps(result).encode(), JSON)})
+    row, _, url = client.find(reg_no="58229906")
+    assert row is None and "page%5Bsize%5D=50" in url
+    with pytest.raises(FetchError):
+        client.parent("../invalid")
+    with pytest.raises(FetchError):
+        gleif.parse_records({"data": [gleif_record(LEI_BV, "Example", "../NL")]})
+
+
+def test_next_link_is_bounded_even_without_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(gleif, "MAX_PAGES", 1)
+    result = {**GLEIF_BV, "links": {"next": "?page=2"}}
+    client = api(tmp_path, {f"{gleif.API}/lei-records?filter": (200, json.dumps(result).encode(), JSON)})
+    assert client.find(reg_no="58229906")[0] is None

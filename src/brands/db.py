@@ -2,53 +2,40 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 
-
-def _shelf_crawl_sql(con: sqlite3.Connection) -> str:
-    row = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'shelf_crawl'").fetchone()
-    if not row:
-        raise sqlite3.DatabaseError("в схеме нет таблицы shelf_crawl")
-    return row[0]
+from brands import migrations
 
 
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, isolation_level=None)
+    con = sqlite3.connect(path, timeout=60, isolation_level=None)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys = ON")
-    con.execute("PRAGMA journal_mode = WAL")
-    schema = resources.files("brands").joinpath("schema.sql").read_text(encoding="utf-8")
-    con.executescript(schema)
-    if "card_error" not in _shelf_crawl_sql(con):
-        with closing(sqlite3.connect(":memory:")) as fresh:
-            fresh.executescript(schema)
-            definition = _shelf_crawl_sql(fresh)
-        with tx(con, immediate=True):
-            if "card_error" not in _shelf_crawl_sql(con):
-                con.execute("ALTER TABLE shelf_crawl RENAME TO shelf_crawl_old")
-                con.execute(definition)
-                con.execute("INSERT INTO shelf_crawl SELECT * FROM shelf_crawl_old")
-                con.execute("DROP TABLE shelf_crawl_old")
-                con.execute("CREATE INDEX shelf_crawl_category ON shelf_crawl(category_id, run_at)")
-    # При переходе сохраняем ещё доступные результаты старой изменяемой очереди.
-    if not con.execute("SELECT 1 FROM recheck_history LIMIT 1").fetchone():
-        con.execute("INSERT INTO recheck_history(edge_key, done_at, result) SELECT edge_key, done_at, result "
-                    "FROM recheck WHERE done_at IS NOT NULL AND result IS NOT NULL "
-                    "AND NOT EXISTS (SELECT 1 FROM recheck_history)")
-    return con
+    try:
+        migrations.check(con)
+        con.execute("PRAGMA foreign_keys = ON")
+        con.execute("PRAGMA journal_mode = WAL")
+        schema = resources.files("brands").joinpath("schema.sql").read_text(encoding="utf-8")
+        con.executescript(schema)
+        if migrations.version(con) < migrations.VERSION:
+            with tx(con):
+                migrations.apply(con, schema)
+        return con
+    except BaseException:
+        con.close()
+        raise
 
 
 def read_only(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=60)
     con.row_factory = sqlite3.Row
     return con
 
 
 @contextmanager
-def tx(con: sqlite3.Connection, *, immediate: bool = False):
+def tx(con: sqlite3.Connection, *, immediate: bool = True):
     """Транзакция; вложенный вызов работает внутри уже открытой."""
     if con.in_transaction:
         yield
@@ -56,10 +43,11 @@ def tx(con: sqlite3.Connection, *, immediate: bool = False):
     con.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield
+        con.execute("COMMIT")
     except BaseException:
-        con.execute("ROLLBACK")
+        if con.in_transaction:
+            con.execute("ROLLBACK")
         raise
-    con.execute("COMMIT")
 
 
 def seed(con: sqlite3.Connection, settings) -> None:

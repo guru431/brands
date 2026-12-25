@@ -7,11 +7,12 @@
   var Core = window.ExploreCore;
   var FACET_LABELS = { cat: "Категория", owner: "Верхний владелец", country: "Страна владельца", ret: "Сеть",
                        kind: "Тип", lvl: "Достоверность цепочки", basis: "Основание ответа", shelf: "Свежая полка",
-                       chg: "Изменения" };
+                       quality: "Качество данных", chg: "Изменения" };
   var VALUE_LABELS = {
     kind: { maker: "Нет отметки СТМ", pl: "Собственная марка сети" },
     lvl: { registry: "реестр", company_report: "отчёт компании", press: "пресса", none: "не установлен" },
     basis: Core.BASIS,
+    quality: { conflict: "Спорный контроль", indirect: "Косвенная связь с изготовителем", stale: "Устаревшие проверки" },
     shelf: { fresh: "Все марки на полке", unknown: "Владелец не установлен" },
     chg: { "1": "Владелец менялся за 12 месяцев" }
   };
@@ -132,6 +133,7 @@
     ui.body = el("div", "explore-body");
     ui.facets = el("aside", "facets");
     ui.facets.id = "kv-facets";
+    ui.open.setAttribute("aria-expanded", "false");
     ui.open.setAttribute("aria-controls", ui.facets.id);
     ui.results = el("section", "explore-results");
     ui.count = el("p", "count");
@@ -245,10 +247,10 @@
         q.value = ownersQuery;
         q.setAttribute("aria-label", "Найти владельца");
         var renderMatches = function () {
-          var query = ownersQuery.toLowerCase();
+          var query = norm(ownersQuery);
           options.textContent = "";
           renderOptions(options, f, values.filter(function (x) {
-            return s.owner.indexOf(x.v) >= 0 || x.label.toLowerCase().indexOf(query) >= 0;
+            return s.owner.indexOf(x.v) >= 0 || norm(x.label).indexOf(query) >= 0;
           }));
         };
         q.addEventListener("input", function () { ownersQuery = q.value; renderMatches(); });
@@ -277,7 +279,12 @@
     if (pending) { pending = s; renderFacets(); } else setState(s);
   }
 
+  function norm(s) {
+    return s.toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’‘]/g, "").replace(/[\s\-‐–—]+/g, " ").trim();
+  }
+
   function openDrawer() {
+    ui.open.setAttribute("aria-expanded", "true");
     pending = copy(state);
     ui.facets.classList.add("open");
     ui.facets.setAttribute("role", "dialog");
@@ -289,6 +296,7 @@
     if (first) first.focus();
   }
   function closeDrawer(apply, desktop) {
+    ui.open.setAttribute("aria-expanded", "false");
     var next = pending;
     pending = null;
     ui.facets.classList.remove("open");

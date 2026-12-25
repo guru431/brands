@@ -36,6 +36,8 @@ def group_tree(d: Data, top: str, highlight: str | None = None) -> dict | None:
 
     def parent(ref: str) -> str | None:
         """Контролирующий владелец из принятой сборки."""
+        if d.orgs[ref].get("combined_parent"):
+            return d.orgs[ref]["combined_parent"]
         if any("control" in o for o in d.orgs[ref]["owners"]):
             return next((o["ref"] for o in d.orgs[ref]["owners"] if o.get("control")), None)
         # В старой выгрузке признак есть только у списка дочерних компаний.
@@ -95,7 +97,7 @@ def draw(root: dict) -> tuple[str, float, float]:
 
     def measure(n: dict, depth: int) -> None:
         n["label"], n["w"] = fit(n["name"])
-        if n["kind"] == "top":  # запас под жирное название и, если есть доля, место под неё
+        if n["kind"] in ("top", "hl"):  # запас под жирное название и, если есть доля, место под неё
             n["w"] += len(n["label"]) + TOP_SLACK
             if n.get("note"):
                 n["w"] += round(7.6 * (len(n["note"]) + 1))

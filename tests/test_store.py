@@ -298,3 +298,40 @@ def test_seed_writes_only_when_categories_differ(con, settings):
     con.execute("UPDATE category SET name = 'старое' WHERE id = 'juice'")
     db.seed(con, settings)
     assert con.execute("SELECT name FROM category WHERE id = 'juice'").fetchone()[0] == settings.categories["juice"].name
+
+
+def test_store_blocks_personal_details(con):
+    for name in ["ИП Тест Фудс", "Foods 123456789012"]:
+        with pytest.raises(store.StoreError):
+            store.upsert_org(con, store.Org(id="xx:KZ:1", kind="foreign", name=name))
+        with pytest.raises(store.StoreError):
+            store.add_claim(con, subject="org:a", relation="owner", obj="org:b", method="parser", source_id=1, quote=name)
+
+
+def test_split_does_not_restore_a_refuted_declaration(con, settings):
+    from samples import declare_pair, shelf_pair
+
+    brand = shelf_pair(con, "President", "Завод", "personal-hygiene")
+    declare_pair(con, brand, "Завод", "5000000002", org_id="ru:5000000002")
+    sid = con.execute("SELECT source_id FROM maker_check").fetchone()[0]
+    cid = store.add_claim(con, subject=f"brand:{brand}", relation="manufacturer", obj="org:ru:5000000002",
+                          method="parser", source_id=sid)
+    con.execute("INSERT INTO claim_check(claim_id, checked_at, result) VALUES (?, ?, 'refuted')", (cid, clock.now_iso()))
+    con.execute("INSERT INTO declaration_match VALUES ('president','завод','exact')")
+    store.split_namesakes(con, PRESIDENT, settings.section_of)
+    assert not con.execute("SELECT 1 FROM claim WHERE subject='brand:president-hygiene' AND source_id=?", (sid,)).fetchone()
+    assert [r[0] for r in con.execute("SELECT brand_id FROM declaration_match")] == ["president-hygiene"]
+
+
+def test_merge_keeps_the_direct_match_instead_of_a_self_transfer(con):
+    from samples import declare_pair, shelf_pair
+
+    for name, result, kind in [("Bonaaqua", "new", "exact"), ("BonAqua", "new_section", "skeleton")]:
+        brand = shelf_pair(con, name, "Завод", "water")
+        declare_pair(con, brand, "Завод", "5000000002", outcome=result, org_id="ru:5000000002")
+        con.execute("INSERT INTO declaration_match VALUES (?, 'завод', ?)", (brand, kind))
+    con.execute("INSERT INTO declaration_transfer SELECT brand_id, name_norm, 'bonaaqua', 'drinks', decl_no, "
+                "source_id, '[]' FROM maker_check WHERE outcome='new_section'")
+    store.merge_brand_variants(con, {"bonaaqua": "BonAqua"})
+    assert not con.execute("SELECT * FROM declaration_transfer").fetchone()
+    assert [tuple(r) for r in con.execute("SELECT * FROM declaration_match")] == [("bonaqua", "завод", "exact")]

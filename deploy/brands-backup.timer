@@ -1,0 +1,10 @@
+[Unit]
+Description=brands: ежедневная проверенная копия
+
+[Timer]
+OnCalendar=*-*-* 00:45:00 Europe/Moscow
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

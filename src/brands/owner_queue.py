@@ -30,6 +30,7 @@ class QueueRow:
     ends: list[str]                 # коды открытых концов (GAP_ENDS) без «end:»
     brands: list[str]               # названия брендов, чья опубликованная цепочка проходит через юрлицо
     items: int                      # свежих товаров этих брендов на полке (окно resolve.shelf_cutoff)
+    rank_impact: int
     checked_at: str | None          # org.gaps_checked_at
     pages: list[tuple[OwnerPage, sqlite3.Row | None]]  # записи owner-pages и итог их последнего чтения
 
@@ -52,9 +53,40 @@ def _brands_through(con: sqlite3.Connection, settings, pages: list[OwnerPage]) -
         if is_generic(names.get(brand_id, ""), settings.generic_brand_names):
             continue
         for start in resolve.brand_starts(by_subject, ref)[1]:
-            for org_ref in resolve.walk_up(by_subject, start, controlled):
+            for org_ref in resolve.ownership_path(by_subject, start, controlled, stats.get("combined_control", {}))[0]:
                 out[org_ref].add(brand_id)
     return out
+
+
+def _rank_impact(con, settings, through):
+    build = resolve.latest_ok_build(con)
+    if not build:
+        return {}
+    tops = resolve.load_build_tops(con, build)
+    groups = defaultdict(lambda: defaultdict(float))
+    affected = defaultdict(lambda: defaultdict(int))
+    routes = defaultdict(set)
+    for org, brands in through.items():
+        for brand in brands:
+            routes[brand].add(org)
+    for category, brand, items in con.execute(
+            "SELECT category_id, brand_id, count(*) FROM shelf_item WHERE observed_at >= ? GROUP BY 1,2",
+            (resolve.shelf_cutoff(con),)):
+        if category not in settings.categories:
+            continue
+        owners = tops.get(f"brand:{brand}", ("none", []))[1]
+        for group in owners:
+            groups[category][group] += items / len(owners)
+        for ref in routes[brand]:
+            affected[ref][category] += items
+    impact = defaultdict(int)
+    for category, totals in groups.items():
+        ranked = sorted(totals.values(), reverse=True)
+        if len(ranked) >= 2:
+            for ref, counts in affected.items():
+                if category in counts and counts[category] >= ranked[0] - ranked[1]:
+                    impact[ref] += 1
+    return impact
 
 
 def queue(con: sqlite3.Connection, settings) -> list[QueueRow]:
@@ -62,6 +94,7 @@ def queue(con: sqlite3.Connection, settings) -> list[QueueRow]:
     pages = owner_pages.load(settings.owner_pages_path)
     listed = owner_pages.by_org(pages)
     through = _brands_through(con, settings, pages)
+    impact = _rank_impact(con, settings, through)
     names = dict(con.execute("SELECT id, name FROM brand").fetchall())
     fresh = dict(con.execute("SELECT brand_id, COUNT(*) FROM shelf_item WHERE observed_at >= ? GROUP BY 1",
                              (resolve.shelf_cutoff(con),)).fetchall())
@@ -76,9 +109,10 @@ def queue(con: sqlite3.Connection, settings) -> list[QueueRow]:
         rows.append(QueueRow(
             org_id=org["id"], name=org_display(org["name"], org["id"], settings.display_names),
             ends=sorted(ends[f"org:{org['id']}"]), brands=sorted(names.get(b, b) for b in brand_ids),
+            rank_impact=impact.get(f"org:{org['id']}", 0),
             items=sum(fresh.get(b, 0) for b in brand_ids), checked_at=org["gaps_checked_at"],
             pages=[(p, checks.get((p.org, p.url))) for p in listed.get(org["id"], [])]))
-    return sorted(rows, key=lambda r: (-r.items, -len(r.brands), r.org_id))
+    return sorted(rows, key=lambda r: (-r.rank_impact, -r.items, -len(r.brands), r.org_id))
 
 
 def _cell(s: str) -> str:
@@ -116,13 +150,19 @@ def render(con: sqlite3.Connection, settings, rows: list[QueueRow], *, limit: in
              f"Сборка {resolve.latest_ok_build(con) or '—'}. Открытых концов: {len(rows)}, с записями owner-pages: "
              f"{with_pages}, без записей: {len(rows) - with_pages}. Товары — свежие, окно полки "
              f"{resolve.SHELF_FRESH_DAYS} дней.", "",
-             "| # | Юрлицо | Конец | Товаров | Бренды | Проверено gaps | Записи owner-pages |",
-             "|---|---|---|---|---|---|---|"]
+             "Влияние — число ниш, где товаров не меньше разрыва между лидером и вторым местом.", "",
+             "| # | Юрлицо | Конец | Товаров | Влияние | Бренды | Проверено gaps | Записи owner-pages |",
+             "|---|---|---|---|---|---|---|---|"]
     for n, r in enumerate(rows[:limit] if limit else rows, 1):
         pages = "; ".join(f"{p.url} — {_outcome(check)}" for p, check in r.pages) or "нет"
         lines.append(f"| {n} | {_cell(r.name)} `{r.org_id}` | {_cell('; '.join(END_LABELS.get(e, e) for e in r.ends))}"
-                     f" | {r.items} | {_cell(_brands_cell(r.brands))} | {(r.checked_at or '—')[:10]} "
+                     f" | {r.items} | {r.rank_impact} | {_cell(_brands_cell(r.brands))} | {(r.checked_at or '—')[:10]} "
                      f"| {_cell(pages)} |")
+    today = clock.today()
+    latest = today.year - (1 if today.month >= 4 else 2)
+    stale = [p for p in owner_pages.load(settings.owner_pages_path) if p.report_year and p.report_year < latest]
+    lines += ["", "## Обновить годовые отчёты", ""]
+    lines += [f"- {p.org} · {p.report_year} · {p.url}" for p in stale] or ["- нет"]
     lines += ["", "## Ошибки чтения", "", *_page_list(rows, READ_ERRORS),
               "", "## Обновить text_from", "", *_page_list(rows, ("text_from",))]
     return "\n".join(lines) + "\n"
@@ -255,6 +295,8 @@ def toml_lines(page: OwnerPage) -> list[str]:
     lines = ["[[page]]", f"org = {q(page.org)}", f"url = {q(page.url)}", f"kind = {q(page.kind)}"]
     if page.pdf_pages:
         lines.append(f"pdf_pages = {q(page.pdf_pages)}")
+    if page.report_year:
+        lines.append(f"report_year = {page.report_year}")
     if page.text_from:
         lines.append(f"text_from = {q(page.text_from)}")
     if page.own_site:

@@ -470,7 +470,7 @@ def test_recheck_keeps_the_card_org_and_drops_gone_pairs(con, settings):
     assert con.execute("SELECT COUNT(*) FROM maker_check").fetchone()[0] == 0
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_all_dependent_labels_and_alternatives_are_visible_on_card_and_review(con, settings):
     from brands import export
     from brands.site import build
@@ -491,3 +491,38 @@ def test_all_dependent_labels_and_alternatives_are_visible_on_card_and_review(co
     assert "такой же этикетке" in card and '/brand/snickers/' in card
     assert "data-20260831-structure-20260907.7z" in card
     assert "Выпуск реестра" in card and "ЕАЭС N RU Д-RU.08.2" in card and "изготовитель" in card
+
+
+def test_revoked_after_confirmation_and_repeat(con, settings):
+    from brands import clock
+
+    shelf_pair(con, "Snickers", "Марс", "candy-chocolate")
+    dcon = mirror(con, settings, ("Snickers", ("Марс", "5045016560")))
+    declarations.check(con, dcon, settings)
+    manufacturers.run(con, mars_card(), settings)
+    cid, number = con.execute("SELECT c.id, c.quote FROM claim c JOIN source s ON s.id=c.source_id "
+                              "WHERE s.publisher=?", (fsa.PUBLISHER,)).fetchone()
+    fsa.load_member(dcon, "data-20260831-structure-20260907.7z",
+                    fsa.Member("rds.csv", "20260901-20260930", "2026-09-30"),
+                    [fsa.Decl(number, None, "", None, None, None, None, revoked=True)])
+    for _ in range(2):
+        declarations.check(con, dcon, settings)
+    con.execute("INSERT INTO claim_check(claim_id,checked_at,result) VALUES (?,?,'confirmed')", (cid, clock.now_iso()))
+    declarations.check(con, dcon, settings)
+    assert [r[0] for r in con.execute("SELECT result FROM claim_check WHERE claim_id=? ORDER BY id", (cid,))] == [
+        "refuted", "confirmed", "refuted"]
+
+
+def test_revoked_foreign_match_falls_back_to_another_document(con, settings):
+    shelf_pair(con, "Zuegg", "Zuegg", "jam-honey")
+    doc = ("ZUEGG", ("Zuegg S.P.A.", None))
+    dcon = mirror(con, settings, doc, doc)
+    assert declarations.check(con, dcon, settings)["foreign"] == 1
+    org = store.upsert_org(con, store.Org("xx:IT:123", "Zuegg S.P.A.", "foreign", country="IT"))
+    con.execute("UPDATE maker_check SET org_id=?", (org,))
+    sid, number = con.execute("SELECT source_id, decl_no FROM maker_check").fetchone()
+    store.add_claim(con, subject="brand:zuegg", relation="manufacturer", obj="org:" + org,
+                    source_id=sid, method="parser", quote=number)
+    dcon.execute("INSERT INTO decl_revoked VALUES ('202610', ?)", (number,))
+    assert declarations.check(con, dcon, settings)["foreign"] == 1
+    assert con.execute("SELECT decl_no FROM maker_check").fetchone()[0].endswith(".1")

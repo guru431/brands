@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from urllib.parse import urlsplit
 
@@ -12,7 +13,7 @@ from brands.evidence import mentions_any
 from brands.http import FetchError, RobotsDenied
 from brands.llm import LlmError
 from brands.norm import match_key, org_query
-from brands.sources import fsa, rospatent
+from brands.sources import fsa, magnit, rospatent
 from brands.sources.egrul import EgrulError, EgrulLimit
 from brands.sources.girbo import PUBLISHER as GIRBO, GirboError
 from brands.steps import foreign, gaps, girbo, manufacturers, owners, reports, shelf
@@ -80,12 +81,20 @@ def _rospatent(con, claim, ctx):
 def _retailer(con, claim, ctx):
     url = _source(con, claim)["url"]
     item = con.execute("SELECT * FROM shelf_item WHERE url = ?", (url,)).fetchone()
+    if item is None and (match := magnit._PRODUCT_PATH.fullmatch(urlsplit(url).path)):
+        item = con.execute("SELECT * FROM shelf_item WHERE retailer = 'magnit' AND sku = ?", (match[1],)).fetchone()
     if item is None:
         return UNAVAILABLE, "карточки товара больше нет в данных полки"
     counts = {"products": 0, "skipped": 0, "brands_new": 0}
-    shelf.read_product(con, ctx.http, ctx.settings, ctx.settings.magnit_shops[0], urlsplit(url).path,
+    status = shelf.read_product(con, ctx.http, ctx.settings, ctx.settings.magnit_shops[0], urlsplit(item["url"]).path,
                        item["category_id"], counts, max_age_days=0, on_shelf=False, expected_sku=item["sku"])
-    if counts.get("replaced"):
+    if status in ("skipped", "replaced"):
+        with tx(con):
+            con.execute("UPDATE shelf_item SET manufacturer_norm = NULL, manufacturer_raw = NULL "
+                        "WHERE retailer = ? AND sku = ? AND source_id = ?",
+                        (item["retailer"], item["sku"], item["source_id"]))
+        if status == "skipped":
+            return REFUTED, "в карточке больше нет марки"
         return REFUTED, "по адресу карточки теперь опубликован другой товар"
     if not counts["products"]:
         return UNAVAILABLE, "карточка товара не открылась"
@@ -151,7 +160,7 @@ def _resolve_ru(con, ctx):
 def _record_page(con, org, page: owner_pages.OwnerPage, text: str, accepted, ctx) -> str:
     """Доля на странице другая: изменённая страница — новая версия источника, её утверждения вытесняют прежние
     (resolve.current_claims), ночная сборка пересоберёт контроль. Текст прежний — только опровержение."""
-    if _known(con, page.url, text.encode("utf-8")):
+    if _known(con, page.url, gaps.page_content(con, page, text)):
         return "текст страницы прежний — новое утверждение не записано"
     try:
         written = gaps.save(con, org, page, text, accepted, _resolve_ru(con, ctx))
@@ -165,16 +174,28 @@ def _record_page(con, org, page: owner_pages.OwnerPage, text: str, accepted, ctx
 def _page_shares(claim: dict, keys: set[str], accepted, country: str | None = None) -> list[float | None]:
     """Доли записей страницы, которые дали бы то же отношение при сборе (gaps._write); у биржи доли нет."""
     shares = []
-    for x in accepted:
+    for x in gaps.aggregate_ends(accepted):
         if claim["relation"] == "chain_end" and claim["object"] == "end:public_company" and x.relation == "listed":
             shares.append(None)
-        if claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}":
+        elif (x.relation == "owner" and x.object_type in ("state", "fund")
+              and claim["relation"] == "chain_end" and claim["object"] == f"end:{x.object_type}"):
             shares.append(x.share)
         if (claim["relation"] == "owner" and x.relation == "owner" and match_key(org_query(x.object_name)) in keys
                 and (not x.object_country or not country or x.object_country == country)
                 and (not x.date or x.date <= clock.today().isoformat())):
             shares.append(x.share)
     return shares
+
+
+def _clear_mismatch(claim, mismatch, tail, names):
+    if not mismatch or mismatch[0] is None or claim["share_exact"] is None:
+        return False
+    # В другой части отчёта та же компания может фигурировать с другой долей.
+    for match in re.finditer(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:%|percent|процент)", tail, re.I):
+        if not store.same_share(float(match[1].replace(",", ".")), mismatch[0]):
+            if mentions_any(tail[max(0, match.start() - 150):match.end() + 150], names):
+                return False
+    return True
 
 
 def _press(con, claim, ctx):
@@ -206,12 +227,19 @@ def _press(con, claim, ctx):
         if any(store.same_share(s, claim["share_exact"]) for s in shares):
             return CONFIRMED, "страница по-прежнему это подтверждает"
         if shares:
-            mismatch = shares[0], accepted
+            share = store.document_share(shares)
+            if share is None and any(s is not None for s in shares):
+                return UNAVAILABLE, "в одном документе разные доли"
+            if mismatch and not store.same_share(mismatch[0], share):
+                return UNAVAILABLE, "при повторном чтении доли не совпали"
+            mismatch = share, accepted
         elif mismatch is None:
             if rejected and not accepted:
                 return UNAVAILABLE, "извлечённые сведения требуют повторной проверки цитаты"
             break  # отношения на странице нет — перечитывать нечего
-    if len(text) > gaps.MAX_TEXT:
+    if target:
+        names += [target[k] for k in ("name", "name_en") if target[k]]
+    if len(text) > gaps.MAX_TEXT and not _clear_mismatch(claim, mismatch, text[gaps.MAX_TEXT:], names):
         return UNAVAILABLE, "страница прочитана частично"
     if mismatch:  # отношение страница подтверждает, долю — нет: это её слово, а не заглушка без названия
         return REFUTED, (_share_detail("на странице", mismatch[0], claim["share_exact"]) + "; "
@@ -269,7 +297,7 @@ def _girbo(con, claim, ctx):
     mismatch = None  # последнее чтение, где отношение есть, а доля другая: (доля, принятые записи)
     for _ in range(girbo.ATTEMPTS):  # долю LLM то называет, то пропускает — расхождение перечитывается
         try:
-            found = girbo.extract(ctx.llm, org["name"], text)
+            found = girbo.extract(ctx.llm, org["name"], text, as_of=source["published_at"])
         except LlmError as exc:  # в тексте ошибки бывает ответ модели — а в нём имена людей
             return UNAVAILABLE, f"LLM: {type(exc).__name__}"
         if found is None:  # при сборе слова о владельцах в этом документе были: не прочитался текст, а не изменился
@@ -281,10 +309,17 @@ def _girbo(con, claim, ctx):
         if any(store.same_share(s, claim["share_exact"]) for s in shares):
             return CONFIRMED, "пояснения ГИР БО по-прежнему это подтверждают"
         if shares:
-            mismatch = shares[0], accepted
+            share = store.document_share(shares)
+            if share is None and any(s is not None for s in shares):
+                return UNAVAILABLE, "в одном документе разные доли"
+            if mismatch and not store.same_share(mismatch[0], share):
+                return UNAVAILABLE, "при повторном чтении доли не совпали"
+            mismatch = share, accepted
         elif mismatch is None:
             break  # отношения в пояснениях нет — перечитывать нечего
-    if len(girbo.parts(girbo.fragments(text))) > girbo.MAX_PARTS:
+    tail = "\n".join(girbo.parts(girbo.fragments(text))[girbo.MAX_PARTS:])
+    names = [org["name"]] + ([target[k] for k in ("name", "name_en") if target[k]] if target else [])
+    if tail and not _clear_mismatch(claim, mismatch, tail, names):
         return UNAVAILABLE, "пояснения прочитаны частично"
     if mismatch:  # отношение есть, доля другая
         return REFUTED, (_share_detail("в пояснениях ГИР БО", mismatch[0], claim["share_exact"]) + "; "
@@ -323,7 +358,10 @@ def check_edge(con: sqlite3.Connection, key: str, ctx) -> str:
     claim_check и отметка в очереди recheck пишутся одной транзакцией: сбой между ними оставил бы звено в очереди,
     и следующий запуск добавил бы те же строки ещё раз."""
     results = []
-    for c in _edge_claims(con, key):
+    # Сначала обновляем все карточки. Декларация проверяется по уже перечитанным этикеткам.
+    claims = _edge_claims(con, key)
+    claims.sort(key=lambda c: (c["source_kind"] != "retailer", c["publisher"] == fsa.PUBLISHER))
+    for c in claims:
         try:
             results.append((c, *check_claim(con, c, ctx)))
         except EgrulLimit:

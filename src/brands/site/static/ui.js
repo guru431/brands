@@ -39,6 +39,7 @@
     var bar = document.createElement("div");
     bar.className = "tabs";
     bar.setAttribute("role", "tablist");
+    bar.setAttribute("aria-label", box.getAttribute("data-tabs-label") || "Разделы карточки");
     var buttons = [];
     function show(index) {
       for (var i = 0; i < panes.length; i++) {

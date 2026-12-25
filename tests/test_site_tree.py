@@ -110,3 +110,9 @@ def test_fit_truncates_label_and_pill_draws_a_lost_brand():
                         "url": "/brand/pustoy/"})
     assert markup.startswith('<a href="/brand/pustoy/"><g class="n-lost"><title>Пустой</title><rect x="10" y="20"')
     assert f'width="{width}"' in markup and 'rx="14"' in markup
+
+
+def test_highlighted_brand_gets_bold_width():
+    node = {"name": "Шоколадный мир", "kind": "hl", "children": [], "url": None}
+    tree.draw(node)
+    assert node["w"] == tree.fit(node["name"])[1] + len(node["label"]) + tree.TOP_SLACK

@@ -1,7 +1,6 @@
 """Выкладка собранного сайта на сервере сайта: rsync поверх SSH; на сервере сайта ключ ограничен rrsync каталогом сайта."""
 from __future__ import annotations
 
-import shlex
 import hashlib
 import json
 import subprocess
@@ -9,7 +8,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from brands.config import SiteSettings, secret
+from brands.config import SiteSettings, secret, ssh_command, validate_remote
+from brands.persons import find_leaks
 
 MANIFEST = "publish-manifest.json"
 REQUIRED = {".htaccess", "index.html", "404.html", "robots.txt", "sitemap.xml", "search.json", "report.php",
@@ -51,10 +51,17 @@ def verify(site: SiteSettings) -> int:
     if (manifest.get("public") is not site.public or manifest.get("settings") != _build_settings(site)
             or type(manifest.get("build")) is not int):
         raise ValueError("выкладка: паспорт сайта не соответствует текущим настройкам")
+    for name in actual:
+        if name.endswith((".json", ".csv")):
+            with (out / name).open(encoding="utf-8") as stream:
+                if find_leaks(stream):
+                    raise ValueError(f"выкладка остановлена, возможный ИНН физлица в {name}")
     access = set((out / ".htaccess").read_text(encoding="utf-8").splitlines())
+    if not {"Options -Indexes", "Require all denied"} <= access:
+        raise ValueError("выкладка требует новой сборки с защитой служебных файлов")
     private = {"AuthType Basic", f"AuthUserFile {site.htpasswd_path}", "Require valid-user",
-               'Header set X-Robots-Tag "noindex, nofollow"'}
-    if (site.public and any(line.startswith(("AuthType ", "AuthUserFile ", "Require ")) for line in access)
+               'Header always set X-Robots-Tag "noindex, nofollow"'}
+    if (site.public and any(line.startswith(("AuthType ", "AuthUserFile ", "Require valid-user")) for line in access)
             or not site.public and (not site.htpasswd_path or not private <= access)):
         raise ValueError("выкладка: правила доступа не соответствуют текущим настройкам")
     return manifest["build"]
@@ -64,19 +71,17 @@ def command(site: SiteSettings, key_path: str) -> list[str]:
     """Права задаются явно (каталоги 755, файлы 644): Apache на сервере сайта читает файлы как www-data.
     IdentitiesOnly: ключ из ssh-agent не подменяет ключ выкладки, ограниченный на сервере сайта rrsync.
     --delete-delay: лишнее удаляется после переименования новых файлов (--delay-updates), а не до него."""
-    ssh = (f"ssh -i {shlex.quote(key_path)} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes "
-           f"-o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new")
+    ssh = ssh_command(site, key_path)
     return ["rsync", "-rltp", "--chmod=D755,F644", "--delete-delay", "--delay-updates", "-e", ssh,
-            f"{site.out_dir.as_posix()}/", site.publish_target]
+            "--exclude=/publish-manifest.json", "--", f"{site.out_dir.as_posix()}/",
+            validate_remote(site.publish_target, "publish_target")]
 
 
 def run(site: SiteSettings, runner: Callable = subprocess.run) -> dict[str, int]:
     if not site.publish_target:
         print("publish: [site] publish_target пуст — выкладка пропущена", file=sys.stderr)
         return {"published": 0}
-    if not site.publish_target.partition(":")[2].strip("/.~ "):
-        raise ValueError(f"[site] publish_target должен указывать подкаталог (deploy@example.invalid:public/), а не корень: "
-                         f"{site.publish_target!r} — иначе rsync --delete при ключе без rrsync сотрёт домашний каталог")
+    validate_remote(site.publish_target, "publish_target")
     build = verify(site)
     runner(command(site, secret("SITE_SSH_KEY")), check=True, timeout=600)
     return {"published": 1, "build": build}

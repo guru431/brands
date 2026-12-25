@@ -40,7 +40,7 @@ def check(snapshot: Path) -> dict:
     when = dt.datetime.fromisoformat(manifest["captured_at"])
     if when.tzinfo is None or when > clock.now():
         raise ValueError("время копии должно содержать часовой пояс и не может быть в будущем")
-    release = config.load(snapshot / "config" / "brands.toml")
+    release = config.load(snapshot / "config" / "brands.toml", require_remote=False)
     owner_config = snapshot / "config" / "owner-pages.toml"
     if not owner_config.is_file():
         raise FileNotFoundError("в резервной копии нет config/owner-pages.toml")
@@ -140,3 +140,24 @@ def capture(snapshot: Path, settings, config_path: Path) -> dict:
                 "files": {name: _digest(snapshot / name) for name in names}}
     (snapshot / "backup.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest
+
+
+def rotate(settings, config_path: Path, keep: int = 7) -> dict:
+    """Ротация касается только успешно проверенных автоматических снимков."""
+    import uuid
+
+    root = settings.db_path.parent / "backups"
+    root.mkdir(mode=0o700, exist_ok=True)
+    name = "auto-" + clock.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    with tempfile.TemporaryDirectory(dir=root, prefix=".capture-") as work:
+        snapshot = Path(work) / name
+        capture(snapshot, settings, config_path)
+        result = check(snapshot)
+        (snapshot / ".verified").write_text(result["checked_at"], encoding="ascii")
+        snapshot.rename(root / name)
+    previous = sorted((p for p in root.glob("auto-????????T??????-????????") if p.name != name
+                       and not p.is_symlink() and (p / ".verified").is_file() and (p / "backup.json").is_file()),
+                      reverse=True)
+    for old in previous[max(0, keep - 1):]:
+        shutil.rmtree(old)
+    return result

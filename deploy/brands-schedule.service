@@ -1,5 +1,6 @@
 [Unit]
 Description=brands: проверка сроков циклов
+OnFailure=brands-failure@%n.service
 
 [Service]
 Type=oneshot
@@ -10,3 +11,10 @@ WorkingDirectory=/opt/brands
 EnvironmentFile=-/etc/brands/brands.env
 Environment=BRANDS_NO_DOTENV=1
 ExecStart=/bin/bash /opt/brands/current/deploy/run.sh check-schedule
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/opt/brands/data

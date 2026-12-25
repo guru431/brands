@@ -17,7 +17,9 @@ def scan_index(d: Data) -> dict[str, list[dict]]:
         basis = answer_basis(b)
         entry = {"n": b["name"], "u": d.brand_url(b["id"]),
                  "c": [d.categories[c]["name"] for c in b["categories"] if c in d.categories],
-                 "o": [[d.name(top), d.group_url(top) or d.org_url(top)] for top in b["tops"]],
+                 "o": [[d.name(top), d.group_url(top) or d.org_url(top)] for top in b["tops"]
+                       if not any(c["top"] == top and c.get("conflict") for c in b["chains"])],
+                 "cf": basis["conflict"],
                  "a": basis["as_of"], "s": basis["stale"], "m": basis["by_maker"], "j": basis["joint"]}
         for key in b["aliases"]:
             index.setdefault(key, []).append(entry)

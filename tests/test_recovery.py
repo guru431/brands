@@ -8,7 +8,7 @@ from brands import config, recovery
 from sitedata import make_export
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_backup_round_trip_leaves_original_snapshot_intact(con, settings, tmp_path):
     make_export(con, settings)
     settings.owner_pages_path.write_text("page = []\n", encoding="utf-8")
@@ -36,3 +36,17 @@ def test_backup_round_trip_leaves_original_snapshot_intact(con, settings, tmp_pa
         (snapshot / "backup.json").write_text(json.dumps(manifest), encoding="utf-8")
         with pytest.raises(ValueError, match="нет таблиц: recheck"):
             recovery.check(snapshot)
+
+
+@pytest.mark.slow
+def test_rotation_keeps_verified_snapshot_and_manual_files(con, settings, tmp_path, monkeypatch):
+    make_export(con, settings)
+    settings.owner_pages_path.write_text("page = []\n", encoding="utf-8")
+    path = tmp_path / "deploy.toml"
+    monkeypatch.delenv("BRANDS_SITE_HOST", raising=False)
+    path.write_text(config.DEFAULT_CONFIG.read_text(encoding="utf-8").replace('publish_target = ""',
+                                                                            'publish_target = "site/"'), encoding="utf-8")
+    for _ in range(2):
+        result = recovery.rotate(settings, path, keep=1)
+        assert result["pages"] > 0
+    assert len(list((tmp_path / "backups").glob("auto-*/.verified"))) == 1

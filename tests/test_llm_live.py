@@ -7,7 +7,7 @@ from brands.cli import load_env_file
 from brands.http import Http
 
 
-@pytest.mark.integration
+@pytest.mark.live
 def test_gateway_extracts_an_obvious_owner(tmp_path):
     os.environ.pop("BRANDS_NO_DOTENV", None)
     load_env_file(config.ROOT / ".env")

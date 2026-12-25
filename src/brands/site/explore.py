@@ -41,6 +41,7 @@ def explore_data(d: Data) -> dict:
     brands = [{"id": b["id"], "n": b["name"], "u": d.brand_url(b["id"]), "cat": b["categories"],
                "ret": b["retailers"], "pl": b["private_label_of"], "tops": b["tops"], "makers": b["manufacturers"],
                "lvl": chain_level(b), "asof": b["as_of"], "stale": b["stale"], "chg": last_change(b),
+               "conflict": any(c.get("conflict") for c in b["chains"]), "indirect": b.get("indirect", False),
                "shelf": [c for c, count in b["shelf"].items() if count > 0],
                "basis": sorted({c["start"] for c in b["chains"]}), "incomplete": pages.incomplete(b),
                "companies": sorted(set(b["manufacturers"]) |
@@ -84,6 +85,7 @@ def brand_graph(d: Data, brand: dict) -> dict:
             edges[(h["subject"], h["relation"], h["object"])] = h
             orgs.add(h["object"])
     orgs |= {s["ref"] for c in brand["chains"] for s in c["steps"] if s["ref"].startswith("org:")}
+    orgs.update(x["ref"] for c in brand["chains"] for s in c["steps"] for x in s.get("combined", ()))
     for org in sorted(orgs):
         for e in d.by_subject.get(org, []):
             if e["relation"] in UP:
@@ -92,7 +94,11 @@ def brand_graph(d: Data, brand: dict) -> dict:
              for (s, r, o), e in sorted(edges.items())]
     ids = sorted({ref} | {x for link in links for x in (link["s"], link["o"])})
     category = next((c for c in brand["categories"] if c in d.categories), None)
-    return {"brand": brand["id"], "nodes": [_node(d, i) for i in ids], "edges": links,
+    nodes = [_node(d, i) for i in ids]
+    for node in nodes:
+        if node.get("g") in d.orgs:
+            node["gn"] = d.name(node["g"])
+    return {"brand": brand["id"], "nodes": nodes, "edges": links,
             "chains": [[{k: s.get(k) for k in ("ref", "kind", "label", "name", "url", "share", "level", "level_label",
                                                "dashed")} for s in pages.chain_view(d, c, ref)["steps"]]
                        for c in brand["chains"]],
@@ -103,7 +109,7 @@ def brand_graph(d: Data, brand: dict) -> dict:
                           "total": market.whole(d, c), "share": text.share(market.pct(count, market.whole(d, c)))}
                       for c, count in brand["shelf"].items() if c in d.categories and market.whole(d, c)},
             "chain_meta": [{"start": c["start"], "open": pages.open_chain(c), "top": c.get("top"),
-                            "stop_reason": c.get("stop_reason")} for c in brand["chains"]],
+                            "stop_reason": c.get("stop_reason"), "conflict": bool(c.get("conflict"))} for c in brand["chains"]],
             "category": {"name": d.categories[category]["name"], "url": d.category_url(category)} if category else None}
 
 

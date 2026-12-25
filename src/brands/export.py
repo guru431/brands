@@ -6,7 +6,6 @@ import datetime as dt
 import hashlib
 import json
 import re
-import shutil
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
@@ -15,9 +14,9 @@ from pathlib import Path
 
 from brands import clock, owner_pages, resolve, store
 from brands.display import org_display
-from brands.fsutil import replace_dir
+from brands.fsutil import staging
 from brands.norm import is_generic, norm_name, translit
-from brands.persons import mask_person_inns
+from brands.persons import find_leaks, mask_person_inns
 from brands.site.text import END_LABELS, LEVELS
 from brands.sources import fsa, rospatent
 
@@ -27,7 +26,8 @@ INDEX_LEVELS = {"registry", "company_report"}
 # (охват и свежесть полки по итогам обхода), meta.shelf_date, meta.data_build, dataset/manifest.json. Сайт собирается
 # только на своей версии.
 # 9 — основание и названия в истории, конфликты контроля, косвенные сверки и ниши источников.
-CONTRACT = 9
+# 10 — сводка качества, косвенные основания и суммарный контроль.
+CONTRACT = 10
 # Версия схемы открытого датасета (dataset/*.csv, паспорт — dataset/manifest.json). Своя, а не CONTRACT: контракт
 # растёт с каждым полем JSON для сайта, а читателю CSV новый номер нужен только при ломающей правке колонок — удалении,
 # переименовании, смене порядка или смысла. Новая колонка в конце и новое объявленное значение номер не меняют.
@@ -104,7 +104,7 @@ def org_slug(ref: str) -> str:
     if kind == "lei":
         return f"lei-{_slug_part(rest)}"
     country, _, ident = rest.partition(":")
-    return f"{country.lower()}-{_slug_part(ident)}".strip("-")
+    return f"{_slug_part(country)}-{_slug_part(ident)}".strip("-")
 
 
 def org_slugs(refs: Iterable[str]) -> dict[str, str]:
@@ -129,7 +129,7 @@ def _step(kind: str, e: resolve.Edge, used: set[int], ref: str | None = None) ->
 
 
 def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, used: set[int],
-           controlled: frozenset[tuple[str, str]]) -> dict:
+           controlled: frozenset[tuple[str, str]], combined: dict) -> dict:
     steps = []
     own = by_subject.get(brand_ref, [])
     if start_kind == "trademark":
@@ -142,10 +142,19 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     elif start_kind == "manufacturer":
         maker = next(e for e in own if e.relation == "manufacturer" and e.object == start)
         steps.append(_step("manufacturer", maker, used))
-    path, stop_reason = resolve.ownership_path(by_subject, start, controlled)
+    path, stop_reason = resolve.ownership_path(by_subject, start, controlled, combined)
     for a, b in zip(path, path[1:]):
-        edge = next(x for x in by_subject[a] if x.relation == "owner" and x.object == b)
-        steps.append(_step("owner", edge, used))
+        if combined.get(a) == b:
+            _, links = resolve.combined_control(by_subject, a, controlled)
+            sources = sorted({sid for link in links for sid in link.source_ids})
+            used.update(sources)
+            steps.append({"kind": "owner", "ref": b, "share": None, "since": None, "sources": sources,
+                          "level": min((e.level for e in links), key=resolve.LEVEL_RANK.get),
+                          "checked_at": min(e.checked_at for e in links),
+                          "combined": [{"ref": e.object, "share": e.share_exact} for e in links if e.subject == a]})
+        else:
+            edge = next(x for x in by_subject[a] if x.relation == "owner" and x.object == b)
+            steps.append(_step("owner", edge, used))
     top = path[-1]
     steps += [_step("end", e, used) for e in by_subject.get(top, []) if e.relation == "chain_end"]
     owners_of_top = [e for e in by_subject.get(top, []) if e.relation == "owner" and e.level != "unconfirmed"]
@@ -155,7 +164,7 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     stale = any(s["stale"] for s in steps)
     return {"start": start_kind, "start_ref": start, "top": top if stop_reason is None else None,
             "stop_reason": stop_reason, "conflict": resolve.control_conflict(by_subject, top, controlled),
-            "joint": (stop_reason is None and resolve.controlling(by_subject, top, controlled) is None and len(owners_of_top) >= 2
+            "joint": (stop_reason is None and resolve.controlling(by_subject, top, controlled, combined) is None and len(owners_of_top) >= 2
                       and not resolve.control_conflict(by_subject, top, controlled)),
             "steps": steps, "as_of": as_of, "stale": stale}
 
@@ -215,6 +224,10 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     tops = resolve.load_build_tops(con, build_id)
     build = con.execute("SELECT created_at, stats FROM build WHERE id = ?", (build_id,)).fetchone()
     snapshot = json.loads(build["stats"])
+    combined = snapshot.get("combined_control", {})
+    combined_children = defaultdict(set)
+    for child, parent in combined.items():
+        combined_children[parent].add(child)
     controlled = (frozenset(map(tuple, snapshot["consolidated"])) if "consolidated" in snapshot else
                   resolve.consolidated(con, edges, owner_pages.load(settings.owner_pages_path)))
     used: set[int] = set()  # источники звеньев цепочек (_chain); итог — по выгружаемым связям после списка брендов
@@ -245,7 +258,8 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     for brand_id, category_id, n in con.execute(
             "SELECT brand_id, category_id, COUNT(*) FROM shelf_item WHERE observed_at >= ? GROUP BY 1, 2 "
             "ORDER BY 1, 2", (resolve.shelf_cutoff(con),)):
-        shelf[brand_id][category_id] = n
+        if category_id in settings.categories:
+            shelf[brand_id][category_id] = n
 
     brands = []
     for row in con.execute("SELECT * FROM brand ORDER BY id"):
@@ -254,7 +268,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             continue  # псевдобренд, созданный до того, как его слова попали в конфиг, не публикуется
         start_kind, top_refs = tops[ref]
         own = by_subject.get(ref, [])
-        chains = [_chain(by_subject, ref, start_kind, s, settings, used, controlled)
+        chains = [_chain(by_subject, ref, start_kind, s, settings, used, controlled, combined)
                   for s in resolve.brand_starts(by_subject, ref)[1]]
         levels = {s["level"] for c in chains for s in c["steps"]}
         levels |= {e.level for e in own if e.relation == "manufacturer"}
@@ -271,7 +285,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             # ниши бренда — те, где стоят его свежие товары: по ним же считаются доли. brand_category помнит все
             # ниши, где бренд когда-либо видели, — она в ход идёт, только когда свежих товаров у бренда нет вовсе
             "categories": sorted(shelf[row["id"]]) if row["id"] in shelf else [c[0] for c in con.execute(
-                "SELECT category_id FROM brand_category WHERE brand_id = ? ORDER BY 1", (row["id"],))],
+                "SELECT category_id FROM brand_category WHERE brand_id = ? ORDER BY 1", (row["id"],)) if c[0] in settings.categories],
             "retailers": sorted({e.object.split(":", 1)[1] for e in own if e.relation == "sold_in"}),
             "shelf": shelf.get(row["id"], {}),
             "manufacturers": sorted({e.object for e in own if e.relation == "manufacturer"}),
@@ -302,7 +316,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         if row is None:
             continue
         own = by_subject.get(ref, [])
-        path, stop_reason = resolve.ownership_path(by_subject, ref, controlled)
+        path, stop_reason = resolve.ownership_path(by_subject, ref, controlled, combined)
         orgs.append({
             "id": ref, "slug": slugs[ref], "name": row["name"],
             "display": org_display(row["name"], ref[4:], settings.display_names),
@@ -315,15 +329,16 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "conflict": resolve.control_conflict(by_subject, ref, controlled),
             "retailer": retailer_of.get(ref),
             "owners": [{"ref": e.object, "share": e.share_exact, "level": e.level, "sources": list(e.source_ids),
-                        "since": e.valid_from, "control": resolve.controlling(by_subject, ref, controlled) == e.object}
+                        "since": e.valid_from, "control": ref not in combined and resolve.controlling(by_subject, ref, controlled, combined) == e.object}
                        for e in own if e.relation == "owner"],
             "ends": [{"code": e.object[4:], "share": e.share_exact, "level": e.level, "sources": list(e.source_ids)}
                      for e in own if e.relation == "chain_end"],
-            "children": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"
-                                and resolve.controlling(by_subject, e.subject, controlled) == ref}),
+            "combined_parent": combined.get(ref),
+            "children": sorted(combined_children[ref] | {e.subject for e in by_object.get(ref, []) if e.relation == "owner"
+                                and resolve.controlling(by_subject, e.subject, controlled, combined) == ref}),
             "participations": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"
                                       and e.level != "unconfirmed"
-                                      and resolve.controlling(by_subject, e.subject, controlled) != ref}),
+                                      and resolve.controlling(by_subject, e.subject, controlled, combined) != ref}),
             "trademarks": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "holder"}),
             "brands": sorted(brands_of.get(ref, ())),
         })
@@ -335,11 +350,6 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             group["brands"].append(b["id"])
             for category in b["categories"]:
                 group["by_category"][category].append(b["id"])
-
-    counts_by_category: dict[str, int] = defaultdict(int)
-    for b in brands:
-        for category in b["categories"]:
-            counts_by_category[category] += 1
 
     trademarks = []
     for ref in sorted({e.object for e in edges if e.relation == "uses_trademark"}
@@ -354,6 +364,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                            "card_url": row["card_url"] if row else None,
                            "status": snapshot.get("mark_status", {}).get(ref, _tm_status(row))})
 
+    published_edges = {e.key: e for e in edges}
     transfers = defaultdict(list)
     for brand, org, origin, section, number, roles, sid, archive in con.execute(
             "SELECT t.brand_id, m.org_id, t.origin, t.section, t.decl_no, t.roles, t.source_id, r.archive "
@@ -362,10 +373,13 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "WHERE m.outcome = 'new_section' AND m.org_id IS NOT NULL ORDER BY t.brand_id, t.name_norm"):
         if number and len(number) <= 64 and mask_person_inns(number) == number and re.fullmatch(r"[A-ZА-ЯЁ0-9. /-]+", number):
             key = f"brand:{brand}|manufacturer|org:{org}"
+            edge = published_edges.get(key)
+            if not edge or edge.level == "registry":
+                continue
             transfers[key].append({"origin": origin, "section": section, "number": number,
                                    "roles": json.loads(roles), "source": sid, "archive": archive})
             used.add(sid)
-    niches = dict(con.execute("SELECT source_id, category_id FROM shelf_item"))
+    niches = {sid: c for sid, c in con.execute("SELECT source_id, category_id FROM shelf_item") if c in settings.categories}
     ids = sorted(used)
     sources = [] if not ids else [
         {"id": r["id"], "url": r["url"], "kind": r["kind"], "publisher": r["publisher"],
@@ -373,7 +387,6 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
          "link_status": r["link_status"], "category": niches.get(r["id"])}
         for r in con.execute(f"SELECT * FROM source WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids)]
 
-    published_edges = {e.key: e for e in edges}
     rechecked = {}
     for s, r, o, sid, share, at in con.execute(RECHECKED_SQL):
         key = f"{s}|{r}|{o}"
@@ -410,22 +423,26 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
                                            "AND json_extract(stats, '$.edge_keys_sha256') = ?",
                                            (data_build, build_id, snapshot["edge_keys_sha256"])).fetchone()[0] or build_id
     crawls = _crawl_runs(con)
+    categories = []
+    for c in settings.categories.values():
+        ids = {c.id} | {child.id for child in settings.categories.values() if child.parent == c.id}
+        categories.append({"id": c.id, "name": c.name, "parent": c.parent,
+                           "brands": sum(not ids.isdisjoint(b["categories"]) for b in brands),
+                           "coverage": _coverage(ids, crawls, brands, settings)})
+    quality = _quality(brands, categories, transfers, edges, settings.stale_days)
     return {
         # data_build — сборка, на которой данные последний раз менялись (от неё data_date): ночная сборка без изменений
         # её не сдвигает, поэтому паспорт датасета с ней — те же байты
         "meta": {"build_id": build_id, "built_at": build["created_at"], "generated_at": clock.now_iso(),
                  "data_build": data_build, "report_build": report_build,
-                 "contract": CONTRACT, "data_date": max(data_date, latest[:10]) if latest else data_date,
+                 "quality": quality, "contract": CONTRACT, "data_date": max(data_date, latest[:10]) if latest else data_date,
                  "shelf_date": latest[:10] if latest else None,  # самое свежее наблюдение полки
                  "stale_days": settings.stale_days, "shelf_fresh_days": SHELF_FRESH_DAYS,
                  "license": "CC BY 4.0", "attribution": ATTRIBUTION, "retailers": settings.retailer_names,
                  "counts": {"brands": len(brands), "orgs": len(orgs), "edges": len(edges)}},
         "brands": brands, "orgs": orgs,
         "groups": [{**g, "by_category": dict(g["by_category"])} for _, g in sorted(groups.items())],
-        "categories": [{"id": c.id, "name": c.name, "parent": c.parent, "brands": counts_by_category.get(c.id, 0),
-                        "coverage": _coverage({c.id} | {s.id for s in settings.categories.values() if s.parent == c.id},
-                                              crawls, brands, settings)}
-                       for c in settings.categories.values()],
+        "categories": categories,
         "trademarks": trademarks,
         "edges": [{"subject": e.subject, "relation": e.relation, "object": e.object, "share": e.share_exact,
                    "level": e.level, "valid_from": e.valid_from, "checked_at": e.checked_at,
@@ -434,6 +451,31 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         "sources": sources,
         "changes": [change(r) for r in con.execute(CHANGES_SQL + "ORDER BY c.id DESC LIMIT 500", (build_id,))],
     }
+
+
+def _quality(brands, categories, transfers, edges, stale_days):
+    basis = {key: {"brands": 0, "items": 0} for key in ("trademark", "manufacturer", "new_section", "none")}
+    ends = defaultdict(int)
+    for brand in brands:
+        kind = next((c["start"] for c in brand["chains"]), "none")
+        brand["indirect"] = any(f"brand:{brand['id']}|manufacturer|{c['start_ref']}" in transfers
+                                for c in brand["chains"] if c["start"] == "manufacturer")
+        if brand["indirect"]:
+            kind = "new_section"
+        basis[kind]["brands"] += 1
+        basis[kind]["items"] += sum(brand["shelf"].values())
+    cutoff = (clock.today() - dt.timedelta(days=stale_days)).isoformat()
+    links = [e for e in edges if e.relation != "sold_in"]
+    for e in links:
+        if e.relation == "chain_end":
+            ends[e.object[4:]] += 1
+    stale = sum(e.checked_at[:10] < cutoff for e in links)
+    niches = [c["coverage"] for c in categories if c["parent"]]
+    return {"basis": basis, "ends": dict(sorted(ends.items())), "links": len(links), "stale": stale,
+            "stale_ratio": round(stale / len(links), 5) if links else 0,
+            "stale_days": stale_days, "conflicts": sum(any(c.get("conflict") for c in b["chains"]) for b in brands),
+            "niches": len(niches), "complete": sum(bool(c["crawled_at"]) and not c["partial"] for c in niches),
+            "partial": sum(c["partial"] for c in niches)}
 
 
 def _write_json(path: Path, data) -> None:
@@ -541,6 +583,21 @@ def dataset_columns(settings=None) -> dict[str, list[dict]]:
             _col("publisher", "издатель", required=True),
             _col("retrieved_at", "когда получен, ISO 8601", required=True),
         ],
+        "categories.csv": [
+            _col("id", "код ниши или раздела", required=True), _col("name", "название", required=True),
+            _col("parent_id", "раздел верхнего уровня"), _col("crawled_at", "последний обход"),
+            _col("full_at", "последний полный обход"), _col("partial", "1 при неполном обходе", required=True),
+            _col("listed", "товары по спискам магазинов"), _col("fresh_items", "свежие товары", required=True),
+            _col("owned_items", "из них с установленной группой", required=True),
+        ],
+        "changes.csv": [
+            _col("build", "номер сборки", required=True), _col("date", "дата", required=True),
+            _col("kind", "top или edge", required=True), _col("change", "тип изменения", required=True),
+            _col("brand", "марка для top"), _col("subject", "субъект звена"), _col("relation", "отношение"),
+            _col("object", "объект звена"), _col("before", "предыдущее значение в JSON"),
+            _col("after", "новое значение в JSON"), _col("before_basis", "прежнее основание"),
+            _col("after_basis", "новое основание"), _col("names", "названия юрлиц в JSON"),
+        ],
         "shelf.csv": [
             _col("shelf_date", f"дата последнего наблюдения полки, {dates}", required=True),
             _col("category_id", "ниша каталога", required=True),
@@ -571,6 +628,11 @@ def _write_dataset(path: Path, data: dict, settings) -> None:
                         e["valid_from"] or "", e["checked_at"], ";".join(map(str, e["sources"])),
                         ";".join(dict.fromkeys(decl["number"] for decl in e["declarations"]))] for e in data["edges"]],
         "sources.csv": [[s["id"], s["url"], s["kind"], s["publisher"], s["retrieved_at"]] for s in data["sources"]],
+        "categories.csv": [[c["id"], c["name"], c["parent"], cov["crawled_at"], cov["full_at"],
+                            int(cov["partial"]), cov["listed"], cov["fresh_items"], cov["owned_items"]]
+                           for c in data["categories"] for cov in [c["coverage"]]],
+        "changes.csv": [[json.dumps(c[k], ensure_ascii=False, sort_keys=True) if k in ("before", "after", "names")
+                         else c.get(k) for k in header("changes.csv")] for c in data["changes"]],
         "shelf.csv": [[data["meta"]["shelf_date"], c, b["id"], n] for b in data["brands"]
                       for c, n in sorted(b["shelf"].items())],
     }
@@ -586,7 +648,7 @@ def _write_dataset(path: Path, data: dict, settings) -> None:
     # без времени выгрузки (generated_at, built_at): паспорт копируется на сайт, а сайт на тех же данных — те же байты
     _write_json(path / MANIFEST, {
         "schema": DATASET_SCHEMA, "build_id": meta["data_build"], "data_date": meta["data_date"],
-        "dataset_id": _dataset_id(files),
+        "dataset_id": _dataset_id(files), "quality": meta["quality"],
         "shelf_date": meta["shelf_date"],
         "chains_checked": {"from": checked[0] if checked else None, "to": checked[-1] if checked else None},
         "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/",
@@ -714,7 +776,17 @@ def verify(export_dir: Path) -> None:
     meta, trademarks = load("meta"), load("trademarks")
     known = {"brand": {b["id"] for b in brands}, "org": {o["id"][4:] for o in orgs},
              "tm": {t["id"][3:] for t in trademarks}, "end": set(store.END_CODES), "retailer": set(meta["retailers"])}
+    for file in export_dir.rglob("*"):
+        if file.is_symlink():
+            raise ExportError("символическая ссылка в выгрузке")
+        if file.suffix in (".json", ".csv") and file.is_file():
+            with file.open(encoding="utf-8") as stream:
+                if find_leaks(stream):
+                    raise ExportError("обнаружен возможный ИНН физлица в " + file.name)
     source_ids = {s["id"] for s in sources}
+    references = set()
+    categories = load("categories")
+    category_ids = {c["id"] for c in categories}
     errors: list[str] = []
 
     def required(where: str, item: dict, fields: tuple[str, ...]) -> None:
@@ -733,8 +805,18 @@ def verify(export_dir: Path) -> None:
                 errors.append(f"{where}: неизвестный {'субъект' if side == 'subject' else 'объект'} {e[side]}")
         if e["relation"] not in store.RELATIONS or e["level"] and e["level"] not in LEVELS:
             errors.append(f"{where}: неизвестное отношение или уровень")
-        cited(where, e["sources"])
+        refs = [*e["sources"], *(x["source"] for x in e.get("transfers", []))]
+        cited(where, refs)
+        references.update(refs)
+    if source_ids - references:
+        errors.append("sources.json: источники без опубликованных звеньев")
+    if any(c["parent"] and c["parent"] not in category_ids for c in categories):
+        errors.append("categories.json: неизвестный родитель")
     for b in brands:
+        if not re.fullmatch(r"[a-z0-9-]+", b.get("id") or ""):
+            errors.append("недопустимый id марки")
+        if (set(b["categories"]) | set(b["shelf"])) - category_ids:
+            errors.append("brands.json: неизвестная категория")
         required("бренд", b, ("id", "name", "kind"))
         if {c["top"] for c in b["chains"] if c["top"]} != set(b["tops"]):
             errors.append(f"бренд {b['id']}: вершины цепочек не совпадают с tops")
@@ -742,6 +824,8 @@ def verify(export_dir: Path) -> None:
             for s in c["steps"]:
                 cited(f"бренд {b['id']}, звено {s['kind']} {s['ref']}", s["sources"])
     for o in orgs:
+        if not re.fullmatch(r"[a-z0-9-]+", o.get("slug") or ""):
+            errors.append("недопустимый адрес юрлица")
         required("юрлицо", o, ("id", "slug", "name", "kind"))
         for link in o["owners"] + o["ends"]:
             cited(f"юрлицо {o['id']}", link["sources"])
@@ -749,7 +833,7 @@ def verify(export_dir: Path) -> None:
         required("источник", s, ("id", "url", "kind", "publisher", "retrieved_at"))
     errors += _check_dataset(export_dir / "dataset")
     if not errors:
-        errors += _check_shelf(export_dir / "dataset", brands, load("categories"), meta["shelf_date"])
+        errors += _check_shelf(export_dir / "dataset", brands, categories, meta["shelf_date"])
     if errors:
         more = f" (показаны первые {MAX_ERRORS} ошибок)" if len(errors) > MAX_ERRORS else ""
         raise ExportError(f"выгрузка не прошла проверку: {'; '.join(errors[:MAX_ERRORS])}{more}")
@@ -761,11 +845,9 @@ def run(con: sqlite3.Connection, settings, out_dir: Path | None = None) -> dict[
         raise RuntimeError("нет принятой сборки: сначала python -m brands resolve")
     data = collect(con, settings, build_id)
     out = out_dir or settings.export_dir
-    tmp = out.with_name(out.name + ".new")
-    shutil.rmtree(tmp, ignore_errors=True)
-    for name in JSON_FILES:
-        _write_json(tmp / f"{name}.json", data[name])
-    _write_dataset(tmp / "dataset", data, settings)
-    replace_dir(tmp, out)
+    with staging(out) as tmp:
+        for name in JSON_FILES:
+            _write_json(tmp / f"{name}.json", data[name])
+        _write_dataset(tmp / "dataset", data, settings)
     return {"build": build_id, "brands": len(data["brands"]), "orgs": len(data["orgs"]),
             "sources": len(data["sources"])}

@@ -101,8 +101,69 @@ def frame_section(page, selector: str) -> None:
     }""")
 
 
-def capture(site: Path, output: Path) -> None:
+def check_mobile(browser, serve) -> None:
+    errors = []
+    page = browser.new_page(viewport={"width": 320, "height": 740}, has_touch=True, is_mobile=True,
+                            locale="ru-RU", reduced_motion="reduce")
+    page.route("**/*", partial(serve, errors))
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(10000)
+
+    def dialog(selector, button):
+        page.locator(button).first.click()
+        layer = page.locator(selector)
+        layer.wait_for()
+        if selector == ".graph-layer":
+            layer.locator("canvas").first.wait_for()
+        for key in ("Tab", "Shift+Tab"):
+            page.locator(".logo").focus()
+            page.keyboard.press(key)
+            if not layer.evaluate("el => el.contains(document.activeElement)"):
+                raise RuntimeError(f"{key} left {selector}")
+        page.keyboard.press("Escape")
+        layer.wait_for(state="hidden")
+        if page.locator(button).first.get_attribute("aria-expanded") != "false":
+            raise RuntimeError(f"{button} still expanded")
+
+    measured = set()
+    for path in dict.fromkeys([s[1] for s in SCREENS] + ["/about/", "/methodology/"]):
+        page.set_viewport_size({"width": 320, "height": 740})
+        page.goto(ORIGIN + path)
+        page.evaluate("document.fonts.ready")
+        if path == "/":
+            page.locator(".menu > summary").click()
+            page.locator(".menu-about > summary").click()
+            if not page.locator(".menu-about").evaluate("""el => {
+                const boxes = Array.from(el.querySelectorAll('summary, a'), a => a.getBoundingClientRect());
+                return boxes.length > 1 && boxes.every((r,i) => r.height >= 44 && (!i || r.top >= boxes[i-1].bottom));
+            }"""):
+                raise RuntimeError("Mobile menu targets overlap or are too small")
+        elif path == "/brand/letosad/":
+            dialog(".graph-layer", ".chain-actions button")
+        elif path.startswith("/explore/"):
+            dialog(".facets.open", ".facets-open")
+        if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+            raise RuntimeError(f"Horizontal overflow at 320px on {path}")
+        # Карточки на телефоне заменяют SVG списком. Измеряем плашки в видимом дереве.
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.evaluate("document.fonts.ready")
+        for kind, fits in page.locator(".n-top, .n-hl").evaluate_all("""nodes => nodes.map(n => {
+            const t = n.querySelector('text').getBBox(), r = n.querySelector('rect').getBBox();
+            return [n.getAttribute('class'), t.width > 0 && t.x >= r.x && t.x+t.width <= r.x+r.width &&
+                    t.y >= r.y && t.y+t.height <= r.y+r.height];
+        })"""):
+            if not fits:
+                raise RuntimeError(f"{kind} text exceeds its pill on {path}")
+            measured.add(kind)
+    if errors or not {"n-hl", "n-top"} <= measured:
+        raise RuntimeError(f"Browser errors {errors}, measured {measured}")
+    page.close()
+
+
+def capture(site: Path, output: Path, *, check=False) -> None:
     from playwright.sync_api import sync_playwright
+
+    site = site.resolve()
 
     def serve(errors, route):
         url = urlsplit(route.request.url)
@@ -121,9 +182,15 @@ def capture(site: Path, output: Path) -> None:
             route.abort()
 
     manifest = []
-    output.mkdir(parents=True, exist_ok=True)
+    if not check:
+        output.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        if check:
+            check_mobile(browser, serve)
+            browser.close()
+            print("Mobile layout, menu, SVG and keyboard checks passed")
+            return
         for name, url, ready in SCREENS:
             errors = []
             mobile = name.endswith("-mobile")
@@ -170,6 +237,7 @@ def capture(site: Path, output: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="Check mobile layout and keyboard access without writing images")
     mode.add_argument("--demo", action="store_true", help="Build data/readme-demo only, without Playwright")
     mode.add_argument("--output", type=Path, default=ROOT / "docs" / "screenshots", help="Gallery directory")
     args = parser.parse_args()
@@ -177,7 +245,7 @@ def main() -> None:
         site = ROOT / "data" / "readme-demo" if args.demo else Path(temp) / "site"
         build_demo(Path(temp), site)
         if not args.demo:
-            capture(site, args.output)
+            capture(site, args.output, check=args.check)
 
 
 if __name__ == "__main__":

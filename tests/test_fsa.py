@@ -129,7 +129,7 @@ def test_period_and_archive_names():
     assert fsa.archive_date("data-20260831-structure-20260907.7z") == "2026-08-31"
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_members_and_open_member_read_a_real_7z(tmp_path):
     """Нужен 7z: архив из фикстуры — список файлов и чтение без распаковки на диск."""
     archive = tmp_path / "data-20260831-structure-20260907.7z"
@@ -141,3 +141,16 @@ def test_members_and_open_member_read_a_real_7z(tmp_path):
     with fsa.open_member(archive, member.name) as fh:
         assert len(list(fsa.parse_rows(fh))) == 3
     assert fh.closed
+
+
+def test_active_and_revoked_numbers_filtered_before_storage():
+    rows = HEADER + "123456789012;;Действует;;;;;ООО Завод;5045016560;Марка;Товар\n" + (
+        "ИП Тест;;Недействительна;;;;;;;;\nДС-1;;Недействительна;;;;;;;;\n")
+    result = list(fsa.parse_rows(io.StringIO(rows), include_revoked=True))
+    assert [(r.number, r.revoked) for r in result] == [("ДС-1", True)]
+
+
+@pytest.mark.parametrize("name", ["-x", "@list", "../r.csv", "a\\b.csv", "?.csv", "x\n.csv"])
+def test_unsafe_7z_member_fails_before_launch(tmp_path, name):
+    with pytest.raises(fsa.FormatError), fsa.open_member(tmp_path / "x.7z", name):
+        pytest.fail("unreachable")

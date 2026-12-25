@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import os
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from brands import clock
+from brands.fsutil import parser_env
 
 MIN_LAYER = 50       # текстовый слой короче — страница считается сканом
 # секунд на отрисовку и на распознавание страницы: плотная таблица распознаётся ~100 с даже без соседних процессов
@@ -47,9 +47,9 @@ def _recognize(path: Path, number: int, run) -> str:
     stem = path.with_name(f"p{number}")
     try:
         run(["pdftoppm", "-r", "300", "-gray", "-png", "-singlefile", "-f", str(number), "-l", str(number),
-             str(path), str(stem)], check=True, capture_output=True, timeout=PAGE_TIMEOUT)
-        done = run(["tesseract", f"{stem}.png", "stdout", "-l", "rus", "--psm", "1"], check=True,
-                   capture_output=True, timeout=PAGE_TIMEOUT, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+             str(path), str(stem)], env=parser_env(), check=True, capture_output=True, timeout=PAGE_TIMEOUT)
+        done = run(["tesseract", f"{stem}.png", "stdout", "-l", "rus+eng", "--psm", "1"], check=True,
+                   capture_output=True, timeout=PAGE_TIMEOUT, env=parser_env())
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
         raise OcrError(f"страница {number}: {type(exc).__name__}") from exc
     finally:
@@ -97,12 +97,14 @@ def tools_missing(run=None) -> list[str]:
     missing = [tool for tool in ("tesseract", "pdftoppm") if shutil.which(tool) is None]
     if "tesseract" not in missing:
         try:
-            done = run(["tesseract", "--list-langs"], capture_output=True, timeout=30)
+            done = run(["tesseract", "--list-langs"], env=parser_env(), capture_output=True, timeout=30)
             langs = (done.stdout + done.stderr).decode("utf-8", errors="replace").split()
         except (OSError, subprocess.TimeoutExpired):
             langs = []
         if "rus" not in langs:
             missing.append("язык rus для tesseract")
+        if "eng" not in langs:
+            missing.append("язык eng для tesseract")
         if "osd" not in langs:
             missing.append("данные osd для tesseract (автоповорот)")
     return missing

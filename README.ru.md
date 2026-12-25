@@ -83,7 +83,7 @@
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pip install -c constraints.txt -e ".[dev]"
 .venv\Scripts\python tools\capture_screenshots.py --demo
 .venv\Scripts\python -m http.server 8765 --bind 127.0.0.1 --directory data\readme-demo
 ```
@@ -104,7 +104,7 @@ python -m venv .venv
 .venv\Scripts\python -m pytest -q
 ```
 
-Быстрые тесты исключают `integration` и `manual`. Для проверок JavaScript нужен Node.js, для формы жалоб — PHP CLI. В [руководстве по тестам](docs/operations.ru.md#тесты) описаны зависимости и полный прогон. Для [съёмки галереи](docs/screenshots/README.md#reproduce--повторить-съёмку) дополнительно нужен Playwright.
+Быстрые тесты исключают долгие, сетевые и ручные проверки. Локальный прогон с долгими тестами — `python -m pytest -q -m "not live and not manual" --timeout=300`. Для проверок JavaScript нужен Node.js, для формы жалоб — PHP CLI. В [руководстве по тестам](docs/operations.ru.md#тесты) описаны зависимости и полный прогон. Для [съёмки галереи](docs/screenshots/README.md#reproduce--повторить-съёмку) дополнительно нужен Playwright.
 
 ## Архитектура
 

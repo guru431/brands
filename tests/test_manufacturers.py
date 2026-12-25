@@ -61,7 +61,7 @@ def test_private_label_of_the_retailer_is_linked_without_registry(con, settings)
 def test_foreign_pair_needs_a_single_gleif_record(con, settings, records, linked):
     brand = shelf_pair(con, "Zuegg", "Zuegg", "jam-honey")
     declare_pair(con, brand, "Zuegg", outcome="foreign", foreign_name="ZUEGG S.P.A.")
-    found = [record(f"LEI{i}", "ZUEGG S.P.A.", "IT", f"0138786021{i}") for i in range(records)]  # действующие
+    found = [record(f"LEI{i:017d}", "ZUEGG S.P.A.", "IT", f"0138786021{i}") for i in range(records)]  # действующие
     counts = manufacturers.run(con, FakeEgrul(), settings, gleif=FakeGleif(searches={"ZUEGG S.P.A.": found}))
     assert (counts["foreign"], counts["rejected"]) == ((1, 0) if linked else (0, 1))
 
@@ -170,3 +170,9 @@ def test_exact_org_refuses_a_listing_that_does_not_fit_the_page(con):
     assert manufacturers.exact_org(con, fake, "ООО «Мултон Партнерс»") is None  # и с формой не уместилась
     assert fake.calls == [("exact", "мултон партнерс"), ("exact", "ООО «Мултон Партнерс»")]
     assert manufacturers.exact_org(con, FakeEgrul(searches={"мултон партнерс": rows}), "Мултон Партнерс") is None
+
+
+def test_complete_search_is_filtered_without_asking_again(con):
+    fake = FakeEgrul(searches={"афк система": [{**PAO_SISTEMA, "tot": "2"}, OOO_SISTEMA]})
+    assert manufacturers.exact_org(con, fake, "Публичное акционерное общество АФК «Система»") == "ru:7703104630"
+    assert fake.calls == [("exact", "афк система")]

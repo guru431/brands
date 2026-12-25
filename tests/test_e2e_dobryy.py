@@ -19,7 +19,7 @@ AG_ID = "org:xx:CH:CHE-000.000.001"
 REPORT = "https://www.coca-colahellenic.com/en/investors/"
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_dobryy_chain_end_to_end(con, settings, tmp_path):
     routes = magnit_routes({"/product/1-dobryy": dict(sku="1", name="Сок Добрый яблоко 1 л", brand="Добрый",
                                                       manufacturer="ООО «Мултон Партнерс»")})

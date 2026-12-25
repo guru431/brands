@@ -77,7 +77,7 @@ test("строки: бренды, компании цепочек, группы;
   const rows = core.brandRows(ix, DATA.brands);
   assert.deepEqual(rows[0], { id: "dobryy", name: "Добрый", url: "/brand/dobryy/", cat: "Соки", maker: "Мултон",
                               owner: "Coca-Cola HBC AG", country: "Швейцария", asof: "2026-10-01", lvl: "press",
-                              stale: false, pl: false, bymaker: true, basis: "Цепочки нет", freshness: "" });
+                              stale: false, pl: false, basis: "Цепочки нет", freshness: "" });
   assert.deepEqual(core.sortRows(rows, "-asof").map((r) => r.id), ["rich", "dobryy", "moya", "pustoy"]);
   const companies = core.companyRows(ix, DATA.brands);
   assert.deepEqual(companies.map((r) => [r.id, r.count, r.group]),
@@ -190,4 +190,19 @@ test("переход из доли ниши ограничивает списо�
   const csv = core.csv([{key:"name", title:"Марка"}], core.brandRows(ix, recent));
   assert.match(csv, /Добрый/);
   assert.doesNotMatch(csv, /Rich/);
+});
+
+
+test("спорная вершина остаётся промежуточным совпадением", () => {
+  const a = [{ ref: "org:ag" }], b = [{ ref: "org:ag" }];
+  const meta = new Map([[a, { top: "org:ag", conflict: true }], [b, { top: "org:ag" }]]);
+  assert.deepEqual(core.commonOwner([a], [b], meta), { kind: "nearest", ref: "org:ag" });
+});
+
+test("фильтры качества выбирают соответствующие марки", () => {
+  const ix = core.index({ ...DATA, brands: DATA.brands.map((b, i) => ({...b, conflict: i === 0, indirect: i === 1})) });
+  for (const [quality, name] of [["conflict", "dobryy"], ["indirect", "rich"], ["stale", "moya"]]) {
+    const state = core.cleanState(ix, core.parseState("#quality=" + quality));
+    assert.deepEqual(core.select(ix, state).map((b) => b.id), [name]);
+  }
 });

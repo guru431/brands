@@ -176,6 +176,10 @@ default = 1.0
 
 [rules]
 breaker_ratio = 0.05
+breaker_shelf_ratio = 0.10
+breaker_assignment_ratio = 0.10
+shelf_drop_ratio = 0.30
+cache_ttl_days = 35
 breaker_min_brands = 20
 # Поисков и выписок egrul.nalog.ru за один запуск — отдельного шага или всего цикла: шаги ночного цикла делят лимит,
 # manufacturers тратит не больше 2/3 (остаток — owners); по пробе с debian.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from brands.norm import match_key, org_query
+from brands.store import namesake_key
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = ROOT / "config" / "brands.toml"
@@ -36,6 +38,8 @@ class SiteSettings:
     publish_port: int
     htpasswd_path: str
     reports_source: str
+    known_hosts: str = "/etc/brands/known_hosts"
+    remote_configured: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,10 @@ class Settings:
     host_intervals: dict[str, float]
     breaker_ratio: float
     breaker_min_brands: int
+    breaker_shelf_ratio: float
+    breaker_assignment_ratio: float
+    shelf_drop_ratio: float
+    cache_ttl_days: int
     egrul_daily_limit: int
     recheck_max: int
     stale_days: int
@@ -105,16 +113,41 @@ def db_path(default: str = "data/brands.sqlite") -> Path:
     return _path("BRANDS_DB", default)
 
 
-def _remote(site: dict, key: str) -> str:
-    directory = site.get(key, "")
-    if not directory or ":" in directory:  # отключено или полный адрес из прежней конфигурации
-        return directory
-    host = os.environ.get("BRANDS_SITE_HOST", site.get("ssh_host", ""))
+def validate_remote(address: str, key: str) -> str:
+    host, _, directory = address.partition(":")
     if not re.fullmatch(r"(?:\w[\w.-]*@)?\w[\w.-]*", host, re.ASCII):
         raise ValueError("[site] ssh_host или BRANDS_SITE_HOST должен содержать хост SSH без пути")
-    if not re.fullmatch(r"[\w-][\w.-]*(?:/[\w-][\w.-]*)*/?", directory):
+    if not re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*/?", directory):
         raise ValueError(f"[site] {key} должен указывать подкаталог")
-    return f"{host}:{directory}"
+    return address
+
+
+def _remote(site: dict, key: str, required: bool) -> str:
+    directory = site.get(key, "")
+    if not directory:
+        return ""
+    if ":" in directory:
+        return validate_remote(directory, key)
+    host = os.environ.get("BRANDS_SITE_HOST", site.get("ssh_host", ""))
+    if ":" in host:
+        raise ValueError("[site] ssh_host должен содержать хост SSH без пути")
+    if not required and not host:
+        validate_remote(f"offline:{directory}", key)
+        return ""
+    return validate_remote(f"{host}:{directory}", key)
+
+
+def ssh_command(site: SiteSettings, key_path: str) -> str:
+    return (f"ssh -i {shlex.quote(key_path)} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes "
+            f"-o ConnectTimeout=30 -o StrictHostKeyChecking=yes -o UserKnownHostsFile={shlex.quote(site.known_hosts)}")
+
+
+def failure_db_path() -> Path:
+    try:
+        path = Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
+        return db_path(tomllib.loads(path.read_text(encoding="utf-8"))["paths"]["db"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return db_path()
 
 
 def _check_tree(categories: dict[str, Category]) -> None:
@@ -196,7 +229,7 @@ def _brand_namesakes(raw: dict, categories: dict[str, Category],
     return MappingProxyType(out)
 
 
-def load(path: Path | None = None) -> Settings:
+def load(path: Path | None = None, *, require_remote: bool = True) -> Settings:
     cfg_path = path or Path(os.environ.get("BRANDS_CONFIG", DEFAULT_CONFIG))
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     paths, magnit, rules, site = data["paths"], data["magnit"], data["rules"], data["site"]
@@ -208,9 +241,23 @@ def load(path: Path | None = None) -> Settings:
         raise ValueError(f"magnit.categories ссылается на неизвестные категории: {unknown}")
     _check_tree(categories)
     variants = _brand_variants(data.get("brand_variants", {}))
-    ratio = rules["breaker_ratio"]
-    if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
-        raise ValueError("rules.breaker_ratio: ожидается число от 0 до 1")
+    namesakes = _brand_namesakes(data.get("brand_namesakes", {}), categories, variants)
+    errors = set()
+    for entry in magnit.get("label_errors", []):
+        if not isinstance(entry, list) or len(entry) not in (2, 3) or not all(isinstance(s, str) and s for s in entry):
+            raise ValueError("magnit.label_errors: нужны изготовитель, марка и необязательный раздел тёзки")
+        maker, brand = entry[:2]
+        key = match_key(brand)
+        section = entry[2] if len(entry) == 3 else None
+        if section and section not in namesakes.get(key, ()):
+            raise ValueError("magnit.label_errors: неизвестный раздел тёзки")
+        errors.add((org_query(maker), namesake_key(key, section)))
+    def ratio(key, default):
+        value = rules.get(key, default)
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError(f"rules.{key}: ожидается число от 0 до 1")
+        return value
+
     return Settings(
         db_path=db_path(paths["db"]),
         cache_dir=_path("BRANDS_CACHE", paths["cache"]),
@@ -224,15 +271,19 @@ def load(path: Path | None = None) -> Settings:
         magnit_categories=dict(magnit["categories"]),
         magnit_shop_names=_shop_names(magnit.get("shop_names", {})),
         generic_brand_names=frozenset(magnit["generic_brand_names"]),
-        label_errors=frozenset((org_query(maker), match_key(brand)) for maker, brand in magnit.get("label_errors", [])),
+        label_errors=frozenset(errors),
         brand_variants=variants,
-        brand_namesakes=_brand_namesakes(data.get("brand_namesakes", {}), categories, variants),
+        brand_namesakes=namesakes,
         categories=categories,
         display_names=_display_names(data.get("display_names", {})),
         retailer_inns={k: tuple(v["inns"]) for k, v in data["retailers"].items()},
         retailer_names={k: v["name"] for k, v in data["retailers"].items()},
         host_intervals={k: float(v) for k, v in data["intervals"].items()},
-        breaker_ratio=float(ratio),
+        breaker_ratio=ratio("breaker_ratio", 0.05),
+        breaker_shelf_ratio=ratio("breaker_shelf_ratio", 0.1),
+        breaker_assignment_ratio=ratio("breaker_assignment_ratio", 0.1),
+        shelf_drop_ratio=ratio("shelf_drop_ratio", 0.3),
+        cache_ttl_days=_count("rules.cache_ttl_days", rules.get("cache_ttl_days", 35)),
         breaker_min_brands=_count("rules.breaker_min_brands", rules["breaker_min_brands"]),
         egrul_daily_limit=_count("rules.egrul_daily_limit", rules["egrul_daily_limit"]),
         recheck_max=_count("rules.recheck_max", rules["recheck_max"]),
@@ -245,10 +296,12 @@ def load(path: Path | None = None) -> Settings:
             public=_flag("site.public", site["public"]),
             contact_email=site.get("contact_email", ""),
             out_dir=_path("BRANDS_SITE", site["out"]),
-            publish_target=_remote(site, "publish_target"),
+            publish_target=_remote(site, "publish_target", require_remote),
+            remote_configured=bool(site.get("publish_target") or site.get("reports_source")),
+            known_hosts=os.environ.get("BRANDS_KNOWN_HOSTS", site.get("known_hosts", "/etc/brands/known_hosts")),
             publish_port=int(site.get("publish_port", 22)),
             htpasswd_path=site.get("htpasswd_path", ""),
-            reports_source=_remote(site, "reports_source"),
+            reports_source=_remote(site, "reports_source", require_remote),
         ),
     )
 

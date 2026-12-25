@@ -13,7 +13,7 @@ from brands import clock, makers, store
 from brands.db import tx
 from brands.http import FetchError, remove_legacy_downloads, temporary_download
 from brands.norm import ascii_key, ascii_words, inn_ok, match_key, org_match
-from brands.persons import mask_person_inns
+from brands.persons import is_individual, mask_person_inns
 from brands.sources import fsa
 
 OUTCOMES = ("confirmed", "replaced", "removed", "new", "new_section", "foreign", "none")
@@ -129,7 +129,7 @@ def _sources(con: sqlite3.Connection, names: set[str]) -> dict[str, int]:
     return found
 
 
-def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Candidate]]:
+def _candidates(dcon: sqlite3.Connection, keys: set[str], revoked: set[str] = frozenset()) -> dict[str, list[Candidate]]:
     """Один проход по зеркалу: ключ бренда → юрлица деклараций, где ключ совпал со склейкой 1–MAX_WORDS подряд
     идущих слов текста. Склейка обрывается, как только она уже не начало ни одного ключа. Номер с неверной
     контрольной цифрой — не ИНН (опечатка реестра или зарубежный налоговый номер): юрлицо считается зарубежным."""
@@ -140,6 +140,8 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
     best: dict[tuple[str, int, frozenset[str] | None], tuple[str, str, str, tuple[str, ...]]] = {}
     for text, maker_id, applicant_id, reg_date, number, period, codes in dcon.execute(
             "SELECT text, maker_id, applicant_id, reg_date, number, period, codes FROM decl"):
+        if number in revoked or mask_person_inns(number) != number or is_individual(number):
+            continue
         found = set()
         for field in text.split(" ; "):
             words = ascii_words(field)
@@ -158,7 +160,7 @@ def _candidates(dcon: sqlite3.Connection, keys: set[str]) -> dict[str, list[Cand
             for org in {maker_id, applicant_id}:
                 if org is None:
                     continue
-                numbers[key, org, area].add(mask_person_inns(number))
+                numbers[key, org, area].add(number)
                 if decl[:2] > best.get((key, org, area), ("", ""))[:2]:
                     roles = tuple(role for oid, role in ((maker_id, "изготовитель"), (applicant_id, "заявитель"))
                                   if org == oid)
@@ -221,7 +223,7 @@ def explain(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, brand_i
                 "direct_reason": "ключ марки слишком короткий" if not keys else "нет прямого подтверждения"}
     if not keys:
         return {"reason": "ключ марки слишком короткий"}
-    found = _candidates(dcon, keys)
+    found = _candidates(dcon, keys, {r[0] for r in dcon.execute("SELECT number FROM decl_revoked")})
     hits = {c for key in keys for c in found.get(key, ())}
     area = [c for c in hits if c.fits(sections)]
     named = [c for c in area if org_match(norm, c.name) in STRICT]
@@ -260,12 +262,12 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
         "SELECT brand_id, name_norm, outcome, inn, foreign_name, decl_no, source_id, org_id FROM maker_check")}
     sources = _sources(con, fsa.loaded_archives(dcon) | {r[0] for r in dcon.execute("SELECT DISTINCT archive FROM decl_file")})
     banned = store.label_error_brands(con, settings.label_errors)
-    cands = _candidates(dcon, set().union(*(keys for keys, _, _ in pairs.values())))
+    revoked = {r[0] for r in dcon.execute("SELECT number FROM decl_revoked")}
+    cands = _candidates(dcon, set().union(*(keys for keys, _, _ in pairs.values())), revoked)
     corroborated = defaultdict(list)
     selected = {}
     transfers = []
     support = set()
-    revoked = {r[0] for r in dcon.execute("SELECT DISTINCT number FROM decl_revoked")}
 
     def outcome(name: str, inn: str | None = None, decl: Candidate | None = None, *, foreign: str | None = None,
                 prior: str | None = None) -> tuple:
@@ -303,8 +305,9 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
         old = previous.get((brand_id, norm))
         # звено реестра с декларацией самой пары без противоречия остаётся, как было; new_section держится на соседях
         # и пересчитывается каждый раз — соседа сняли (противоречие, label_errors), уходит и оно
-        if old and old[0] in makers.OWN_ORG and old[0] != "new_section" and old[5] and (brand_id, old[5]) in claimed:
-            prior, kept = old[5], outcome("none") if old[3] in revoked else (*old[:5], None)
+        if (old and old[3] not in revoked and old[0] in makers.OWN_ORG and old[0] != "new_section"
+                and old[5] and (brand_id, old[5]) in claimed):
+            prior, kept = old[5], (*old[:5], None)
         else:
             prior = resolved.get(norm)
             prior, kept = (prior, outcome("none")) if prior and (brand_id, prior) in claimed else (None, None)
@@ -344,16 +347,22 @@ def check(con: sqlite3.Connection, dcon: sqlite3.Connection, settings, *, comple
     with tx(con):
         _save(con, results)
         if revoked:
+            rows = con.execute(
+                "SELECT c.id, c.quote, (SELECT k.result FROM claim_check k WHERE k.claim_id = c.id "
+                "AND k.checked_at >= s.retrieved_at ORDER BY k.id DESC LIMIT 1) "
+                "FROM claim c JOIN source s ON s.id = c.source_id WHERE s.publisher = ? AND c.quote IS NOT NULL",
+                (fsa.PUBLISHER,))
+            changed = [cid for cid, number, last in rows if number in revoked and last != "refuted"]
+            now = clock.now_iso()
             con.executemany("INSERT INTO claim_check(claim_id, checked_at, result, detail) "
-                            "SELECT c.id, ?, 'refuted', 'декларация недействительна' FROM claim c "
-                            "JOIN source s ON s.id = c.source_id WHERE s.publisher = ? AND c.quote = ? "
-                            "AND NOT EXISTS (SELECT 1 FROM claim_check k WHERE k.claim_id = c.id "
-                            "AND k.result = 'refuted' AND k.checked_at >= s.retrieved_at)",
-                            [(clock.now_iso(), fsa.PUBLISHER, n) for n in sorted(revoked)])
+                            "VALUES (?, ?, 'refuted', 'декларация недействительна')", ((cid, now) for cid in changed))
         con.execute("DELETE FROM declaration_support")
         con.executemany("INSERT INTO declaration_support VALUES (?, ?, ?, ?)", sorted(support))
         con.execute("DELETE FROM declaration_transfer")
         con.executemany("INSERT INTO declaration_transfer VALUES (?, ?, ?, ?, ?, ?, ?)", transfers)
+        con.execute("DELETE FROM declaration_role AS d WHERE NOT EXISTS (SELECT 1 FROM maker_check m "
+                    "WHERE m.brand_id = d.brand_id AND m.name_norm = d.name_norm AND m.decl_no = d.number "
+                    "AND m.source_id = d.source_id)")
         con.execute("DELETE FROM declaration_match")
         for (brand, norm), candidate in selected.items():
             match = org_match(norm, candidate.name)

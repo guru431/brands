@@ -17,6 +17,7 @@ from typing import TextIO
 
 from brands import clock
 from brands.db import tx
+from brands.fsutil import parser_env
 from brands.persons import foreign_holder_is_org, is_individual, is_person_inn, mask_person_inns
 
 PASSPORT_URL = "https://fsa.gov.ru/opendata/7736638268-rds/"
@@ -123,15 +124,21 @@ def require_7z() -> None:
         raise RuntimeError("нет 7z: apt install p7zip-full")
 
 
+def _validate_member(name: str):
+    if ".." in name or not re.fullmatch(r"\w[\w .()-]*(?:/\w[\w .()-]*)*", name):
+        raise FormatError("небезопасное имя файла в архиве")
+
+
 def members(path: Path) -> list[Member]:
     """CSV-файлы архива по `7z l -slt`; файлы без периода в имени (описание структуры) не берутся."""
-    out = subprocess.run(["7z", "l", "-slt", str(path)], capture_output=True, text=True, encoding="utf-8",
+    out = subprocess.run(["7z", "l", "-slt", "--", str(path)], env=parser_env(), capture_output=True, text=True, encoding="utf-8",
                          errors="replace", check=True).stdout
     found = []
     for block in out.split("----------", 1)[-1].split("\n\n"):
         fields = dict(line.split(" = ", 1) for line in block.strip().splitlines() if " = " in line)
         name = fields.get("Path", "")
         if _PERIOD_RE.search(name) and "D" not in fields.get("Attributes", "").split(" ")[0]:
+            _validate_member(name)
             found.append(Member(name, period_of(name), fields.get("Modified", "")))
     return found
 
@@ -156,7 +163,9 @@ class _Checked(io.RawIOBase):
 @contextmanager
 def open_member(path: Path, member: str) -> Iterator[TextIO]:
     """Файл архива потоком из `7z x -so` — на диск не распаковывается."""
-    proc = subprocess.Popen(["7z", "x", "-so", "-bd", str(path), member], stdout=subprocess.PIPE,
+    _validate_member(member)
+    proc = subprocess.Popen(["7z", "x", "-so", "-bd", "--", str(path), member], env=parser_env(),
+                            stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
     try:
         with io.TextIOWrapper(io.BufferedReader(_Checked(proc, member)), encoding="utf-8-sig", errors="replace",
@@ -182,7 +191,7 @@ def _side(kind, name, inn) -> tuple[str | None, str | None]:
     kind, name, inn = _clean(kind).lower(), _clean(name), _clean(inn)
     if not name or is_person_inn(inn) or "индивидуальн" in kind or "физическ" in kind or is_individual(name):
         return None, None
-    inn = inn if len(inn) == 10 and inn.isdigit() else None
+    inn = inn if len(inn) == 10 and inn.isascii() and inn.isdigit() else None
     if inn is None and "юридическ" not in kind and not foreign_holder_is_org(name):
         return None, None
     return mask_person_inns(name), inn  # казахстанский БИН в названии — 12 цифр, как ИИН человека
@@ -246,9 +255,11 @@ def parse_rows(fh: TextIO, *, include_revoked: bool = False) -> Iterator[Decl]:
     12-значные числа в нём замаскированы; текст, где упомянут ИП, не берётся вместе с декларацией (в нём ФИО)."""
     csv.field_size_limit(max(csv.field_size_limit(), 1 << 24))  # бывает наименование в сотни тысяч знаков
     for raw in _records(fh):
+        number = mask_person_inns(_clean(raw.get("Номер ДС")))
+        if "<ИНН>" in number or is_individual(number):
+            continue
         if "недействител" in _clean(raw.get("Статус")).lower():
-            number = mask_person_inns(_clean(raw.get("Номер ДС")))
-            if include_revoked and number and "<ИНН>" not in number:
+            if include_revoked and number:
                 yield Decl(number, None, "", None, None, None, None, revoked=True)
             continue
         maker = _side(raw.get("Тип изготовителя"), raw.get("Изготовитель"), raw.get("ИНН производителя"))
@@ -256,7 +267,7 @@ def parse_rows(fh: TextIO, *, include_revoked: bool = False) -> Iterator[Decl]:
         text = f"{_clean(raw.get('Торговая марка'))} ; {_clean(raw.get('Полное наименование'))[:TEXT_LIMIT]}"
         if maker[0] is None and applicant[0] is None or is_individual(text):
             continue
-        yield Decl(number=_clean(raw.get("Номер ДС")), reg_date=_reg_date(raw.get("Дата рег")),
+        yield Decl(number=number, reg_date=_reg_date(raw.get("Дата рег")),
                    text=mask_person_inns(text), maker_inn=maker[1], maker_name=maker[0],
                    applicant_inn=applicant[1], applicant_name=applicant[0], codes=_codes(raw.get(CODES)))
 
@@ -273,7 +284,7 @@ def _codes(value) -> str | None:
 
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    dcon = sqlite3.connect(path, isolation_level=None)
+    dcon = sqlite3.connect(path, timeout=60, isolation_level=None)
     dcon.row_factory = sqlite3.Row
     dcon.execute("PRAGMA journal_mode = WAL")
     dcon.execute("PRAGMA synchronous = NORMAL")  # зеркало пересобирается из выпусков: потерю последней записи переживёт

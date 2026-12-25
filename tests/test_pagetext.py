@@ -98,3 +98,11 @@ def test_broken_pdf_and_other_types_are_errors():
         pagetext.text_of(b"%PDF-1.4 broken", "application/pdf")
     with pytest.raises(pagetext.PageTextError, match="не HTML и не PDF"):
         pagetext.text_of(b"\x89PNG", "image/png")
+
+
+def test_hidden_elements_are_not_evidence():
+    from brands.pagetext import html_text
+
+    text = html_text(b'<div hidden><div>no</div></div><input hidden><p style="display: None !important">no</p>'
+                     b'<span style="color:red;visibility:hidden">no</span><p>visible</p>')
+    assert "no" not in text and "visible" in text

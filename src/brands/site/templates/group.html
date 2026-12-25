@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import tie, link, links, bar, kpis, scheme_view, share_note, share_box %}
+{% from "_macros.html" import tie, link, bar, kpis, scheme_view, share_note, share_box %}
 {% block main %}
 <article class="wide">
   <p class="crumbs"><a href="/companies/">Компании</a> / {{ card.name }}</p>
@@ -45,7 +45,7 @@
           </div>
           {% endfor %}
         </div>
-        {% if off_shelf %}<h3>Марки без свежих наблюдений</h3><p class="chips">{{ links(off_shelf) }}</p>{% endif %}
+        {% if off_shelf %}<h3>Марки без свежих наблюдений</h3><p class="chips">{% for b in off_shelf %}<a class="chip" href="{{ b.url }}">{{ b.name }}</a>{% endfor %}</p>{% endif %}
         {{ share_note() }}
       </section>
       {% else %}

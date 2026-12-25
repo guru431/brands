@@ -191,3 +191,11 @@ def test_group_rows_go_by_brand_count_then_name(d):
     ag = next(r for r in rows if r["slug"] == "ch-che-000-000-001")
     assert (ag["url"], ag["brands"]) == ("/group/ch-che-000-000-001/", "2 бренда")
     assert len(rows) == 4 + 3
+
+
+def test_two_factories_in_same_group_give_one_map_target(d):
+    sheet = ownermap.sheet(d)
+    top = next(t for t in sheet["trees"] if t["ref"] == AG)
+    top["root"]["children"].append({**top["root"]["children"][0], "name": "Второй завод"})
+    entry, = [e for e in ownermap.index(sheet) if e["k"] == "rich"]
+    assert entry["g"] == top["slug"] and "groups" not in entry

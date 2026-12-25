@@ -352,3 +352,21 @@ def test_new_sections_are_read_into_their_categories(con, settings, tmp_path):
                     ("Belle Papielle", "Архбум Тиссью Групп", "paper-napkins"),
                     ("Бархатные ручки", INDIVIDUAL, "face-body-care")}
     assert find_leaks(db.dump_text(con), PERSON_STRINGS) == []
+
+
+def test_scrub_cache_removes_old_catalog_and_unsafe_card_paths(settings, tmp_path):
+    url = magnit.BASE + "/catalog/old"
+    client = mock_http(tmp_path, {url: (200, REVIEWER.encode(), _HTML)})
+    client.get(url, max_age_days=1)
+    assert cli.main(["scrub-cache"]) == 0 and not cache_bodies(tmp_path)
+    assert magnit.unsafe_path("/product/1-770000000001-x")
+    assert magnit.unsafe_path("/product/1-%D0%98%D0%9F_foods")
+
+
+def test_complete_crawl_alerts_on_decline(con, settings, tmp_path):
+    from brands import problems
+
+    store.meta_set(con, "shelf:coverage", '{"products":2000,"maker_ratio":1}')
+    settings = magnit_catalog(settings)
+    shelf.run(con, mock_http(tmp_path, review_routes()), settings)
+    assert "source:shelf:coverage" in problems.load(settings)

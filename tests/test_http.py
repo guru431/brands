@@ -363,7 +363,7 @@ def test_extra_ca_rejects_wrong_fingerprint(tmp_path, monkeypatch):
     assert not list(tmp_path.rglob("*.der"))
 
 
-@pytest.mark.integration
+@pytest.mark.live
 def test_trusts_intermediate_that_rospatent_omits(tmp_path):
     # rospatent.gov.ru отдаёт только свой сертификат без промежуточного GlobalSign (проверено 2026-10-08);
     # в git его нет — качается с адреса AIA.
@@ -390,3 +390,71 @@ def test_ca_outage_is_local_to_rospatent(tmp_path, monkeypatch):
             http._client_for("https://rospatent.gov.ru/")
     finally:
         http.close()
+
+
+@pytest.mark.parametrize("target", ["http://example.com/plain", "https://127.0.0.1/", "https://[::1]/",
+                                    "https://10.1.1.1/", "https://169.254.169.254/", "https://x.example:8443/"])
+def test_redirect_policy_covers_robots_and_downloads(tmp_path, target):
+    for start in ["/robots.txt", "/file"]:
+        def handler(req):
+            assert req.url.host == "example.com" and req.url.scheme == "https"
+            return httpx.Response(302, headers={"location": target}) if req.url.path == start else httpx.Response(404)
+
+        client, _ = make(tmp_path, handler)
+        for fetch in [client.get, client.head, lambda url: client.download(url, tmp_path / "output")]:
+            with pytest.raises(FetchError):
+                fetch("https://example.com/file")
+
+
+def test_robots_per_origin_and_head_fallback(tmp_path):
+    methods = []
+
+    def handler(req):
+        methods.append((req.url.scheme, req.url.path, req.method))
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /" if req.url.scheme == "http" else "")
+        return httpx.Response(405 if req.method == "HEAD" else 200)
+
+    client, _ = make(tmp_path, handler)
+    with pytest.raises(RobotsDenied):
+        client.head("http://site.example/report")
+    assert client.head("https://site.example/report") == 200
+    assert [r[2] for r in methods] == ["GET", "GET", "HEAD", "GET"]
+
+
+def test_read_limits_and_empty_filtered_refresh(tmp_path, monkeypatch):
+    client, _ = make(tmp_path, ok(b"12345"))
+    url = "https://example.com/page"
+    client.get(url, max_age_days=1)
+    assert not client.get(url, max_age_days=0, keep=lambda body: b"").content
+    assert client.get(url, max_age_days=1).content == b"12345"
+    monkeypatch.setattr(bhttp, "MAX_PAGE", 4)
+    with pytest.raises(FetchError, match="размер"):
+        client.get(url)
+
+
+def test_ttl_removes_expired_cache_and_reports_only_counts(tmp_path):
+    import os
+
+    client, _ = make(tmp_path, ok(b"123456789012"))
+    for name in ("old", "new"):
+        url = f"https://example.com/{name}"
+        client.get(url, max_age_days=1)
+        at = clock.now().timestamp() - (36 * 86400 if name == "old" else 0)
+        for file in client._cache_paths(url):
+            os.utime(file, (at, at))
+    assert client.maintain(35) == {"removed": 2, "leaks": 1, "errors": 0}
+
+
+def test_compressed_response_is_limited_after_decoding(tmp_path, monkeypatch):
+    import gzip
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self):
+            yield gzip.compress(b"x" * 2048)
+
+    client, _ = make(tmp_path, lambda req: httpx.Response(200, stream=Body(), headers={"Content-Encoding": "gzip"}))
+    assert len(client.get("https://example.com/doc", robots=False).content) == 2048
+    monkeypatch.setattr(bhttp, "MAX_PAGE", 128)
+    with pytest.raises(FetchError):
+        client.get("https://example.com/doc", robots=False)

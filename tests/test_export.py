@@ -189,7 +189,7 @@ def test_dataset_manifest_describes_files(graph, settings):
     assert m["license"]["name"] == "CC BY 4.0" and m["license"]["sources"] == export.ATTRIBUTION
     dataset = settings.export_dir / "dataset"
     files = {f["name"]: f for f in m["files"]}
-    assert set(files) == {"brands.csv", "orgs.csv", "edges.csv", "sources.csv", "shelf.csv", "LICENSE.txt"}
+    assert set(files) == {"brands.csv", "orgs.csv", "edges.csv", "sources.csv", "shelf.csv", "categories.csv", "changes.csv", "LICENSE.txt"}
     for name, f in files.items():
         body = (dataset / name).read_bytes()
         assert (f["sha256"], f["bytes"]) == (hashlib.sha256(body).hexdigest(), len(body)), name
@@ -271,3 +271,32 @@ def test_verify_rejects_dataset_that_does_not_match_manifest(graph, settings):
     (dataset / "extra.csv").write_text("a\n", encoding="utf-8")
     with pytest.raises(export.ExportError, match="extra.csv: файла нет в manifest.json"):
         export.verify(settings.export_dir)
+
+
+def test_privacy_gate_covers_flat_files_and_json(graph, settings):
+    export.run(graph, settings)
+    for name in ("changes.json", "dataset/sources.csv"):
+        path = settings.export_dir / name
+        before = path.read_bytes()
+        path.write_bytes(before + b"\n123456789012")
+        with pytest.raises(export.ExportError, match="ИНН физлица"):
+            export.verify(settings.export_dir)
+        path.write_bytes(before)
+
+
+@pytest.mark.slow
+def test_combined_control_in_the_export_and_site(con, settings):
+    from brands.site import build
+
+    store.upsert_brand(con, "Тест", "juice")
+    for n in "1234":
+        store.upsert_org(con, store.Org(f"xx:CH:{n}", f"Group {n}", "foreign", country="CH"))
+    add(con, "brand:test", "manufacturer", "org:xx:CH:1", "retailer", "magnit.ru", "test")
+    for child, parent, share in [(1, 2, 30), (1, 3, 25), (2, 4, 80), (3, 4, 100)]:
+        add(con, f"org:xx:CH:{child}", "owner", f"org:xx:CH:{parent}", "registry", "gleif", str(child), share_exact=share)
+    assert resolve.run(con, settings).stats["combined_control"] == {"org:xx:CH:1": "org:xx:CH:4"}
+    export.run(con, settings)
+    brand = load(settings, "brands.json")[0]
+    assert brand["tops"] == ["org:xx:CH:4"] and len(brand["chains"][0]["steps"][1]["combined"]) == 2
+    assert build.build(settings.export_dir, settings.site)["map_missing"] == 0
+    assert "Суммарный контроль" in (settings.site.out_dir / "brand/test/index.html").read_text(encoding="utf-8")

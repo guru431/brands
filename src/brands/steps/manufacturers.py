@@ -47,7 +47,7 @@ def _same_name(candidates, query: str) -> list[OrgCandidate]:
 def exact_org(con: sqlite3.Connection, egrul, name: str) -> str | None:
     """Владелец со страницы (шаг gaps) или из пояснений ГИР БО (шаг girbo): только дословное совпадение названия без
     ОПФ — так его сверяет recheck — и только единственное во всей выдаче поиска по точному наименованию: выдача,
-    не уместившаяся на странице, совпадением не считается. Если совпадение не единственное или выдача не уместилась, а
+    не уместившаяся на странице, совпадением не считается. Если выдача не уместилась, а
     в названии одна ОПФ (вызывающий оставляет её, только если она есть в цитате, — norm.searchable_name), поиск
     повторяется с формой и берутся совпадения той же формы — опять только единственное (решение владельца 2026-10-15:
     «ПАО АФК «Система»» и действующее ООО «АФК «Система»»)."""
@@ -55,7 +55,7 @@ def exact_org(con: sqlite3.Connection, egrul, name: str) -> str | None:
     found = egrul.search_exact(query)
     exact = _same_name(found, query)
     forms = org_forms(name)
-    if (found is None or len(exact) > 1) and len(forms) == 1:
+    if found is None and len(forms) == 1:
         exact = _same_name(egrul.search_exact(name), query)
     if len(forms) == 1:
         exact = [c for c in exact if forms & (org_forms(c.name_short or "") | org_forms(c.name_full or ""))]

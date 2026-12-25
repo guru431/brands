@@ -77,7 +77,7 @@ def load_claims(con: sqlite3.Connection, *, subject: str | None = None) -> list[
         "SELECT 1 FROM owner_page_version v JOIN owner_page_check p ON p.org_id = v.org_id AND p.url = v.url "
         "WHERE 'org:' || v.org_id = c.subject AND v.url = s.url AND v.sha != s.content_sha256 "
         "AND v.checked_at >= s.retrieved_at AND v.checked_at = p.checked_at AND p.outcome = 'no_claims' "
-        "AND p.detail = 'принято 0, записано 0, отвергнуто 0' AND p.truncated = 0)) "
+        "AND v.empty = 1 AND p.truncated = 0)) "
         "AND NOT (c.relation = 'owner' AND s.kind IN ('company_report', 'press') AND EXISTS ("
         "SELECT 1 FROM page_withdrawal w JOIN source ws ON ws.id = w.source_id "
         "LEFT JOIN source_observation wo ON wo.source_id = ws.id "
@@ -239,24 +239,21 @@ def build_edges(claims: list[dict], *, retailer_refs: frozenset[str] = frozenset
         groups[(c["subject"], c["relation"], c["object"])].append(c)
     edges = []
     for (subject, relation, obj), evidence in groups.items():
-        versions = defaultdict(list)
-        for item in evidence:
-            versions[(item["share_exact"], item["share_min"], item["share_max"])].append(item)
-        by_strength = defaultdict(list)
-        for agreeing in versions.values():
-            by_strength[LEVEL_RANK[_level(agreeing)]].append(agreeing)
-        strongest = by_strength[max(by_strength)]
-        if relation in OWNERSHIP and len(strongest) > 1:
-            best = max((item for agreeing in strongest for item in agreeing), key=_source_version)
-            edges.append(Edge(subject, relation, obj, None, None, None, best["valid_from"], "unconfirmed",
-                              tuple(sorted({item["source_id"] for agreeing in strongest for item in agreeing})),
-                              max(item["retrieved_at"] for agreeing in strongest for item in agreeing)))
-            continue
-        evidence = strongest[0]
-        best = max(evidence, key=lambda e: (LEVEL_RANK[KIND_LEVEL[e["source_kind"]]], _source_version(e)))
-        edges.append(Edge(subject, relation, obj, best["share_exact"], best["share_min"], best["share_max"],
-                          best["valid_from"], _level(evidence), tuple(sorted({e["source_id"] for e in evidence})),
-                          max(e["retrieved_at"] for e in evidence)))
+        rank = max(LEVEL_RANK[KIND_LEVEL[c["source_kind"]]] for c in evidence)
+        strongest = [c for c in evidence if LEVEL_RANK[KIND_LEVEL[c["source_kind"]]] == rank]
+        level = _level(strongest)
+        numeric = [c for c in strongest if c["share_exact"] is not None]
+        share = store.document_share(c["share_exact"] for c in numeric)
+        if numeric and share is None and relation in OWNERSHIP:
+            level = "unconfirmed"
+        elif level == "press" and len({c["publisher"] for c in numeric}) < 2:
+            share = None
+        best = max(strongest, key=_source_version)
+        strongest += [c for c in evidence if LEVEL_RANK[KIND_LEVEL[c["source_kind"]]] < rank
+                      and store.same_share(c["share_exact"], share)]
+        edges.append(Edge(subject, relation, obj, share, best["share_min"], best["share_max"],
+                          best["valid_from"], level, tuple(sorted({e["source_id"] for e in strongest})),
+                          max(e["retrieved_at"] for e in strongest)))
     edges = _apply_precedence(edges)
     active = [e for e in edges if e.relation != "uses_trademark" or e.object not in inactive_marks]
     historic = [replace(e, level="unconfirmed") for e in edges
@@ -275,18 +272,18 @@ def consolidated(con: sqlite3.Connection, edges: list[Edge],
     if not declarations:
         return frozenset()
     urls = dict(con.execute("SELECT id, url FROM source WHERE kind = 'company_report'").fetchall())
-    names = defaultdict(set)
-    for oid, name, name_en, country in con.execute("SELECT id, name, name_en, country FROM org WHERE kind = 'foreign'"):
-        for n in (name, name_en):
-            if n:
-                names[(match_key(org_query(n)), country)].add(f"org:{oid}")
     listed = {}
     for page in declarations:
         name, country = page.subsidiary_of
-        candidates = names[(match_key(org_query(name)), country)]
-        if len(candidates) <= 1:
-            expected = next(iter(candidates), None) or "org:" + store.foreign_org_id(country=country, name=name)
-            listed[(f"org:{page.org}", page.url)] = expected
+        if country == "RU":
+            candidates = [oid for oid, registered in con.execute("SELECT id, name FROM org WHERE kind = 'ru'")
+                          if match_key(org_query(registered)) == match_key(org_query(name))]
+        else:
+            candidates = store.foreign_org_matches(con, name, country)
+            if not candidates:
+                candidates = [store.foreign_org_id(country=country, name=name)]
+        if len(candidates) == 1:
+            listed[(f"org:{page.org}", page.url)] = f"org:{candidates[0]}"
     return frozenset((e.subject, e.object) for e in edges if e.relation == "owner"
                      and any(listed.get((e.subject, urls.get(sid))) == e.object for sid in e.source_ids))
 
@@ -311,8 +308,8 @@ def _other_holder(e: Edge) -> bool:
     return e.share_exact > 0 if e.share_exact is not None else e.object not in FILLABLE
 
 
-def controlling(by_subject: dict[str, list[Edge]], ref: str,
-                controlled: Collection[tuple[str, str]] = ()) -> str | None:
+def _direct(by_subject: dict[str, list[Edge]], ref: str,
+            controlled: Collection[tuple[str, str]] = ()) -> str | None:
     """Владелец, который контролирует ref: доля больше половины или звено consolidated() (controlled — контроль по
     отчёту группы, а не по доле). Два разных таких владельца — противоречие источников: None, цепочка здесь
     останавливается, порядок строк ничего не решает. Без доли контролирует только единственный подтверждённый
@@ -327,16 +324,69 @@ def controlling(by_subject: dict[str, list[Edge]], ref: str,
     return None
 
 
+def combined_control(by_subject, ref, controlled=()) -> tuple[str | None, list[Edge]]:
+    """Сумма голосов прямых участников под общим контролем. Каждая ветвь учитывается один раз."""
+    memo = {}
+    visiting = set()
+
+    def route(node):
+        if node in visiting or len(visiting) > MAX_DEPTH or control_conflict(by_subject, node, controlled):
+            return None
+        if node in memo:
+            return memo[node]
+        visiting.add(node)
+        parent = _direct(by_subject, node, controlled)
+        if parent:
+            links = [e for e in by_subject[node] if e.relation == "owner" and e.object == parent]
+        else:
+            parent, links = combine(node)
+        tail = route(parent) if parent else []
+        visiting.remove(node)
+        memo[node] = [(node, links), *tail] if tail is not None else None
+        return memo[node]
+
+    def combine(node):
+        stakes = [e for e in by_subject.get(node, []) if e.relation == "owner" and e.level != "unconfirmed"
+                  and e.share_exact and e.share_exact > 0]
+        if len(stakes) < 2 or not 50 < sum(e.share_exact for e in stakes) <= 100:
+            return None, []
+        votes, paths = defaultdict(float), defaultdict(list)
+        for stake in stakes:
+            links = [stake]
+            for group, parents in route(stake.object) or []:
+                votes[group] += stake.share_exact
+                paths[group].extend(links)
+                links.extend(parents)
+        winners = [group for group, share in votes.items() if share > 50]
+        if not winners:
+            return None, []
+        group = min(winners, key=lambda g: (len(paths[g]), g))
+        return group, list(dict.fromkeys(paths[group]))
+
+    if control_conflict(by_subject, ref, controlled) or _direct(by_subject, ref, controlled):
+        return None, []
+    visiting.add(ref)
+    return combine(ref)
+
+
+def controlling(by_subject: dict[str, list[Edge]], ref: str,
+                controlled: Collection[tuple[str, str]] = (), combined: dict | None = None) -> str | None:
+    parent = _direct(by_subject, ref, controlled)
+    if parent:
+        return parent
+    return combined.get(ref) if combined is not None else combined_control(by_subject, ref, controlled)[0]
+
+
 def walk_up(by_subject: dict[str, list[Edge]], start: str,
             controlled: Collection[tuple[str, str]] = ()) -> list[str]:
     return ownership_path(by_subject, start, controlled)[0]
 
 
 def ownership_path(by_subject: dict[str, list[Edge]], start: str,
-                   controlled: Collection[tuple[str, str]] = ()) -> tuple[list[str], str | None]:
+                   controlled: Collection[tuple[str, str]] = (), combined: dict | None = None) -> tuple[list[str], str | None]:
     path, seen = [start], {start}
     while len(path) <= MAX_DEPTH:
-        nxt = controlling(by_subject, path[-1], controlled)
+        nxt = controlling(by_subject, path[-1], controlled, combined)
         if nxt is None:
             return path, None
         if nxt in seen:
@@ -440,8 +490,10 @@ def _run(con: sqlite3.Connection, settings, accept_held: bool, reviewed_build: i
     tops = top_owners(edges, controlled)
     # юрлица, где источники называют разных контролирующих владельцев: цепочка на них остановлена
     by_subject = index(edges)
+    combined = {ref: group for ref in by_subject if (group := combined_control(by_subject, ref, controlled)[0])}
     conflicts = sum(1 for ref in by_subject if control_conflict(by_subject, ref, controlled))
     new_edges = {e.key: e for e in edges}
+    ratio_shelf = ratio_assignment = 0.0
     changes, ratio_top, ratio_removed, held = [], 0.0, 0.0, False
     prev_id = latest_ok_build(con)
     if prev_id is not None:
@@ -458,22 +510,36 @@ def _run(con: sqlite3.Connection, settings, accept_held: bool, reviewed_build: i
         ratio_top = len(changed) / len(common) if common else 0.0
         removed = [k for k in prev_edges.keys() - new_edges.keys() if k.split("|")[0] not in fixed]
         ratio_removed = len(removed) / len(prev_edges) if prev_edges else 0.0
+        weights = dict(con.execute("SELECT 'brand:' || brand_id, count(*) FROM shelf_item "
+                                   "WHERE observed_at >= ? GROUP BY brand_id", (shelf_cutoff(con),)))
+        total = sum(weights.get(b, 0) for b in common)
+        ratio_shelf = sum(weights.get(b, 0) for b in changed) / total if total else 0.0
+        assigned = defaultdict(int)
+        for brand, (_, before) in prev_tops.items():
+            if not before and brand not in fixed:
+                for top in tops.get(brand, ("none", []))[1]:
+                    assigned[top] += 1
+        ratio_assignment = max(assigned.values(), default=0) / max(1, len(prev_tops))
         big_enough = len(prev_tops) >= settings.breaker_min_brands
         held = (big_enough and not accept_held
-                and (ratio_top > settings.breaker_ratio or ratio_removed > settings.breaker_ratio))
+                and (ratio_top > settings.breaker_ratio or ratio_removed > settings.breaker_ratio
+                     or ratio_shelf > settings.breaker_shelf_ratio
+                     or ratio_assignment > settings.breaker_assignment_ratio))
     if reviewed_build is not None:
         reviewed = {e.key: e for e in load_build_edges(con, reviewed_build)}
         original_tops = load_build_tops(con, reviewed_build)
         saved = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (reviewed_build,)).fetchone()[0])
         held = (reviewed != new_edges or original_tops != tops
+                or saved.get("combined_control", {}) != combined
                 or saved.get("consolidated") != [list(pair) for pair in sorted(controlled)]
                 or saved.get("mark_status") != mark_status)
     status = "held" if held else "ok"
     stats = {"brands": len(tops), "with_owner": sum(1 for _, t in tops.values() if t), "edges": len(edges),
              "edge_keys_sha256": hashlib.sha256("\n".join(sorted(new_edges)).encode("utf-8")).hexdigest(),
+             "ratio_shelf": round(ratio_shelf, 4), "ratio_assignment": round(ratio_assignment, 4),
              "ratio_top": round(ratio_top, 4), "ratio_removed": round(ratio_removed, 4), "changes": len(changes),
              "brands_merged": len(merged), "brands_split": len(split), "control_conflicts": conflicts,
-             "consolidated": sorted(controlled), "mark_status": mark_status}
+             "combined_control": combined, "consolidated": sorted(controlled), "mark_status": mark_status}
     if held:
         con.execute("ROLLBACK TO brand_changes")
     con.execute("RELEASE brand_changes")

@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -16,7 +15,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from brands import clock, notify, problems, resolve, store
-from brands.config import MissingSecret, SiteSettings, secret
+from brands.config import MissingSecret, SiteSettings, secret, ssh_command, validate_remote
 from brands.db import tx
 from brands.site.text import END_LABELS
 
@@ -31,9 +30,9 @@ EDGE_ID = re.compile(r"[0-9a-f]{16}")
 
 def pull_command(site: SiteSettings, key_path: str, inbox: Path) -> list[str]:
     """--remove-source-files: забранное удаляется на сервере сайта; --exclude='.*' — соль, счётчики и недописанные файлы."""
-    ssh = (f"ssh -i {shlex.quote(key_path)} -p {site.publish_port} -o BatchMode=yes -o IdentitiesOnly=yes "
-           f"-o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new")
-    return ["rsync", "-rt", "--remove-source-files", "--exclude=.*", "-e", ssh, site.reports_source,
+    ssh = ssh_command(site, key_path)
+    return ["rsync", "-rt", "--remove-source-files", "--exclude=.*", "-e", ssh, "--",
+            validate_remote(site.reports_source, "reports_source").rstrip("/") + "/",
             f"{inbox.as_posix()}/"]
 
 
@@ -169,8 +168,7 @@ def _run(con, settings, runner, send) -> dict[str, int]:
     outbox.mkdir(parents=True, exist_ok=True)
     try:
         if source:
-            if not source.partition(":")[2].strip("/.~ "):
-                raise ValueError("reports_source должен указывать подкаталог (deploy@example.invalid:new/)")
+            validate_remote(source, "reports_source")
             runner(pull_command(settings.site, secret("REPORTS_SSH_KEY"), inbox), check=True, timeout=300)
     except (subprocess.SubprocessError, OSError, MissingSecret, ValueError) as exc:
         # сервер сайта недоступен: забранное раньше и строки в outbox всё равно разбираются и уходят владельцу
@@ -218,16 +216,15 @@ def _run(con, settings, runner, send) -> dict[str, int]:
             tmp.replace(outbox / f"{path.stem}.txt")
         path.unlink()
         counts["reports" if key else "stale"] += 1
-    remaining = list(outbox.glob("*.txt"))
-    if remaining:
-        oldest = dt.datetime.fromtimestamp(min(p.stat().st_mtime for p in remaining), dt.timezone.utc)
-        age = max(0, (clock.now() - oldest).days)
-        if age >= 1:
-            problems.report(settings, "reports:delivery", "Жалобы ожидают доставки",
-                            f"В очереди {len(remaining)} сообщений, старейшее ждёт {age} суток.",
-                            "Проверить отправку в Telegram и Matrix.")
     counts["unsent"] = _send_outbox(outbox, send) if send is not None else _deliver_private(outbox)
-    if not counts["unsent"]:
+    remaining = list(outbox.glob("*.txt"))
+    now = clock.now()
+    oldest = min((dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc) for p in remaining), default=now)
+    if now - oldest >= dt.timedelta(hours=23):
+        problems.report(settings, "reports:delivery", "Жалобы ожидают доставки",
+                        f"В очереди {len(remaining)} сообщений, старейшее ждёт {(now-oldest).total_seconds()/3600:.1f} ч.",
+                        "Проверить отправку в Telegram и Matrix.")
+    else:
         problems.clear(settings, "reports:delivery")
     return counts
 

@@ -330,3 +330,20 @@ def test_date_of_shareholder_table_outside_quote(header):
     old, new = (header.format(year) + " " + row for year in (2024, 2025))
     for text, expected in [(old, False), (new, True), (old + " " + new, True), (new + " " + old, True)]:
         assert girbo.accept(holder(quote=row), text, as_of="2025-12-31") is expected
+
+
+@pytest.mark.parametrize("form", ["МКПАО", "МКАО", "МКООО", "ФГУП", "СООО", "ИООО"])
+def test_additional_company_forms(form):
+    name = f"{form} Север"
+    quote = f"Акционером общества является {name} с долей 100%"
+    assert girbo.accept(holder(object_name=name, quote=quote), quote)
+
+
+def test_duplicate_mentions_prefer_documented_share(con):
+    ao(con)
+    mentions = [holder(share=None), holder()]
+    assert girbo.write(con, AO, mentions, source(con), None, counts()) == 1
+    assert con.execute("SELECT share_exact FROM claim").fetchone()[0] == 100
+    for name in ["ИП Иванов Foods", "ТОО Фудс 123456789012"]:
+        quote = f"Акционером общества является {name} с долей 100%"
+        assert not girbo.accept(holder(object_name=name, object_country="KZ", quote=quote), quote)

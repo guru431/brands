@@ -61,3 +61,11 @@ def test_find_leaks_ignores_uuid_tail_but_not_inn_after_dash():
 def test_mask_person_inns():
     assert persons.mask_person_inns("артикул 770000000001, ГОСТ 31981-2013") == "артикул <ИНН>, ГОСТ 31981-2013"
     assert persons.find_leaks([persons.mask_person_inns("ИНН 500000000001")]) == []
+
+
+def test_individual_forms_do_not_become_foreign_companies():
+    for name in ("ИП_Иванов Foods", "И.П.Иванов Group", "К.Ф.Х. Иванов", "Индивидуального   предпринимателя",
+                 "крестьянское (фермерское) хозяйство"):
+        assert is_individual(name) and not foreign_holder_is_org(name)
+    assert not is_individual("Типография Чипсы")
+    assert not is_person_inn("²" * 12)

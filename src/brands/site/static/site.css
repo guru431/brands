@@ -93,6 +93,9 @@ p { margin: 0; }
 input::placeholder { color: var(--muted); opacity: 1; }
 .share-menu { position: relative; }
 .share-options { display: grid; gap: 6px; background: var(--surface); padding: 8px; }
+.skip:focus { clip: auto; width: auto; height: auto; padding: 12px; z-index: 100; background: var(--surface); }
+.menu-list a { display: block; }
+.map-brand-groups { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 .menu-about > summary { cursor: pointer; padding: 8px 10px; }
 .print-sources { display: none; }
 .matrix-mobile { display: none; }
@@ -153,7 +156,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .nav summary::-webkit-details-marker, .menu summary::-webkit-details-marker { display: none; }
 .nav summary::after, .menu summary::after { content: ""; display: inline-block; width: 0.42em; height: 0.42em;
   margin: 0 2px 0 7px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; rotate: 45deg; translate: 0 -0.2em; }
-.nav-more[open] > summary::after, .menu[open] > summary::after { rotate: -135deg; translate: 0 0.1em; }
+.nav-more[open] > summary::after, .menu[open] > summary::after, .menu-about[open] > summary::after { rotate: -135deg; translate: 0 0.1em; }
 .nav-drop { position: absolute; z-index: 40; left: 0; top: calc(100% + 6px); display: grid; min-width: 200px;
   padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
   box-shadow: var(--shadow-lift); }
@@ -541,7 +544,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-
   .btn, .tab { padding-top: 10px; padding-bottom: 10px; }
   .seg span { padding: 10px 14px; }
   .theme { width: 44px; height: 44px; }
-  .nav a, .nav summary, .menu-list a, .overview > summary { padding-top: 12px; padding-bottom: 12px; }
+  .nav a, .nav summary, .menu-list a, .menu-about > summary, .overview > summary { padding-top: 12px; padding-bottom: 12px; }
   /* текстовое действие стоит в строке: зона касания растёт отступами, строка — нет */
   button.link, summary.link { padding: 12px 0; margin: -12px 0; }
   .search input, .picker input, .facet-q, .scan-form input, .copy-field, .report-form select { min-height: 44px; }

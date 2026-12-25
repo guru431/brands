@@ -431,3 +431,11 @@ def test_captcha_in_the_middle_of_an_extract(tmp_path):
                                       status={"captchaRequired": True}))
     with pytest.raises(egrul.EgrulLimit):
         egrul.Egrul(http).company("7701215046")
+
+
+@pytest.mark.parametrize("role", ["Субъект РФ", "Муниципальное образование"])
+def test_state_role_and_name_before_registration_number(role):
+    text = _two_participants([]).replace("ГРН и дата внесения в ЕГРЮЛ сведений о данном лице 1000000000003",
+        f"Участник / учредитель {role}\n90 Наименование региона Тест\n91 ГРН и дата внесения в ЕГРЮЛ сведений о данном лице 1000000000003")
+    card = egrul.parse_extract(text, "7700000001")
+    assert card.has_state and card.state_share == 50 and len(card.founders_ru) == 1

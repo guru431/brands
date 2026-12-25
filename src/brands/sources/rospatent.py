@@ -12,7 +12,7 @@ from pathlib import Path
 from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError, remove_legacy_downloads, temporary_download
-from brands.persons import foreign_holder_is_org, is_person_inn
+from brands.persons import find_leaks, foreign_holder_is_org, is_individual, is_person_inn, mask_person_inns
 
 PASSPORT_URL = "https://rospatent.gov.ru/opendata/7730176088-tz"
 CARD_URL = "https://www1.fips.ru/fips_servl/fips_servlet?DB=RUTM&DocNumber={}"
@@ -70,24 +70,28 @@ def _date(value) -> str | None:
 def parse_row(raw: dict) -> TmRow | None:
     d = {_clean(k): _clean(v) for k, v in raw.items() if k is not None}
     reg_no = d.get("registration number", "")
-    if not reg_no:
+    if not reg_no or find_leaks([reg_no]) or is_individual(reg_no):
         return None
     inn = d.get("right holder inn") or None
     company_inn = inn if inn and len(inn) == 10 and inn.isascii() and inn.isdigit() else None
-    country = d.get("right holder country code") or None
+    country = d.get("right holder country code", "").upper() or None
     name = d.get("right holder name") or d.get("foreign right holder name") or None
-    if is_person_inn(inn):
+    if is_person_inn(inn) or find_leaks([inn or ""]) or is_individual(name):
         person = True
     elif country in (None, "RU"):
         person = company_inn is None
     else:
         person = not foreign_holder_is_org(name)
     url = (d.get("publication URL") or card_url(reg_no)).replace("http://", "https://", 1)
+    if find_leaks([url]) or is_individual(url):
+        url = card_url(reg_no)
+    if country and (len(country) != 2 or not country.isascii() or not country.isalpha()):
+        return None
     ogrn = d.get("right holder ogrn", "")
     ogrn = ogrn if len(ogrn) == 13 and ogrn.isdigit() else None  # опечатки в CSV бывают похожи на ИНН физлица
     return TmRow(
         reg_no=reg_no, reg_date=_date(d.get("registration date")), expiry_date=_date(d.get("expiration date")),
-        holder_name=None if person else name, holder_country=country,
+        holder_name=None if person or not name else mask_person_inns(name), holder_country=country,
         holder_ogrn=None if person else ogrn,
         holder_inn=None if person else company_inn,
         holder_is_person=person,
@@ -96,6 +100,7 @@ def parse_row(raw: dict) -> TmRow | None:
 
 
 def iter_rows(path: Path) -> Iterator[TmRow]:
+    csv.field_size_limit(max(csv.field_size_limit(), 1 << 24))
     with path.open(encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh, strict=True)
         required = {"registration number", "expiration date", "actual", "right holder name",
@@ -129,7 +134,7 @@ def _read_stage(con: sqlite3.Connection, path: Path, version: str, batch: int) -
     buf: list[tuple] = []
 
     def flush() -> None:
-        with tx(con):
+        with tx(con, immediate=False):
             con.executemany(_INSERT.replace("INTO tm_registry", "INTO temp.tm_staging"), buf)
         buf.clear()
 
@@ -185,6 +190,24 @@ def update(con: sqlite3.Connection, http, cache_dir: Path) -> dict:
             store.meta_set(con, "rospatent_version", version)
             store.meta_set(con, "rospatent_source_url", url)
     return {"version": version, **counts}
+
+
+def scrub_holders(con: sqlite3.Connection) -> int:
+    """Применить фильтр к старому зеркалу, сохраняя знак и даты и не выводя имён."""
+    with tx(con):
+        con.create_function("individual", 1, is_individual)
+        con.create_function("masked", 1, mask_person_inns)
+        try:
+            people = con.execute(
+                "UPDATE tm_registry SET holder_name=NULL, holder_ogrn=NULL, holder_inn=NULL, holder_is_person=1 "
+                "WHERE holder_name IS NOT NULL AND individual(holder_name)").rowcount
+            masked = con.execute(
+                "UPDATE tm_registry SET holder_name=masked(holder_name) "
+                "WHERE holder_name IS NOT NULL AND holder_name != masked(holder_name)").rowcount
+            return people + masked
+        finally:
+            con.create_function("individual", 1, None)
+            con.create_function("masked", 1, None)
 
 
 def dataset_source_id(con: sqlite3.Connection) -> int:

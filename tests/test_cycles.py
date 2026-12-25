@@ -220,10 +220,19 @@ def test_sigterm_unwinds_the_command(settings):
     # временный каталог с PDF пояснений ГИР БО остался бы на диске
     import signal
 
-    cli.main(["notify-failure", "brands-weekly.service"])
-    with pytest.raises(SystemExit) as stopped:
-        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
-    assert stopped.value.code == 128 + signal.SIGTERM
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        for argv in (["notify-failure", "brands-weekly.service"], ["restore-check", "absent"], ["init"]):
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            try:
+                cli.main(argv)
+            except FileNotFoundError:
+                assert argv[0] == "restore-check"
+            with pytest.raises(SystemExit) as stopped:
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            assert stopped.value.code == 128 + signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 @pytest.mark.parametrize("relative", [None, "other/db.sqlite"])
@@ -246,9 +255,9 @@ def test_monthly_completion_expires_when_the_next_window_closes(con, settings):
 
     from brands import clock, store
 
-    store.meta_set(con, "cycle_completed:monthly", "2026-12-03T02:00:00+00:00")
-    for now, overdue in [("2027-01-02T19:00", False), ("2027-01-03T16:24", False),
-                         ("2027-01-03T16:25", True), ("2027-01-04T19:00", True)]:
+    store.meta_set(con, "cycle_completed:monthly", "2026-12-03T10:00:00+00:00")
+    for now, overdue in [("2027-01-02T19:00", False), ("2027-01-04T00:39", False),
+                         ("2027-01-04T00:40", True), ("2027-01-04T19:00", True)]:
         clock.set_now(dt.datetime.fromisoformat(now + "+03:00"))
         assert cli.main(["check-schedule"]) == 0
         assert ("schedule:monthly" in problems.load(settings)) is overdue
@@ -301,7 +310,7 @@ def test_week_of_source_errors_raises_alert(shared_con, settings, monkeypatch, s
 
 
 def test_monthly_cycle_checks_declarations_after_the_shelf():
-    assert cli.CYCLES["monthly"] == ("rospatent", "shelf", "declarations")
+    assert cli.CYCLES["monthly"] == ("rospatent", "shelf", "declarations", "cache-maintenance")
 
 
 def test_egrul_problem_clears_only_after_a_completed_check(shared_con, settings, monkeypatch, sent):
@@ -437,3 +446,21 @@ def test_notify_duplicates_to_matrix_without_leaking_text(monkeypatch, capsys):
     assert json.loads(mx.data) == {"msgtype": "m.text", "body": "Иванов Иван пишет: владелец другой"}
     err = capsys.readouterr().err
     assert "Иванов" not in err and "Matrix" in err
+
+
+def test_read_only_health_and_closing_stale_runs(con, settings, capsys):
+    from brands import clock, health, store
+
+    old = store.start_step(con, "shelf")
+    store.start_step(con, "owners")
+    con.execute("UPDATE step_run SET started_at=? WHERE id=?", (clock.days_ago_iso(1), old))
+    before = db.dump_text(con)
+    assert cli.main(["health"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["steps"]) == 2
+    assert cli.main(["check-db"]) == 0 and before == db.dump_text(con)
+    assert health.close_stale(con) == 1 and health.close_stale(con) == 0
+    assert json.loads(con.execute("SELECT message FROM step_run WHERE id=?", (old,)).fetchone()[0]) == {"aborted": True}
+    sid = store.add_source(con, url="https://example.com", kind="registry", publisher="test", content=b"x")
+    store.add_claim(con, subject="org:missing", relation="owner", obj="org:missing", source_id=sid, method="parser")
+    assert cli.main(["check-db"]) == 1
+    assert health.check_db(con, settings)["self_owner"] == 1

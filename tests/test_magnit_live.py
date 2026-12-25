@@ -4,7 +4,7 @@ from brands.http import Http
 from brands.sources import magnit
 
 
-@pytest.mark.integration
+@pytest.mark.live
 @pytest.mark.parametrize("shop", ["996307", "992301"])
 def test_live_category_and_product(tmp_path, shop):
     http = Http(tmp_path / "c", {"default": 3.0})

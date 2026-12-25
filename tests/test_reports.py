@@ -36,6 +36,8 @@ def live(settings, monkeypatch):
 
 def test_pull_command(live):
     cmd = reports.pull_command(live.site, "/k", Path("/x/inbox"))
+    assert reports.pull_command(dataclasses.replace(live.site, reports_source="host:new"), "/k", Path("/in"))[-2] == "host:new/"
+    assert "StrictHostKeyChecking=yes" in cmd[5] and "UserKnownHostsFile=" in cmd[5] and cmd[6] == "--"
     assert cmd[:4] == ["rsync", "-rt", "--remove-source-files", "--exclude=.*"]
     assert cmd[-2:] == ["deploy@example.invalid:new/", "/x/inbox/"]
     assert "-i /k -p 22" in cmd[5] and "IdentitiesOnly=yes" in cmd[5]
@@ -43,7 +45,7 @@ def test_pull_command(live):
     assert "-i '/home/u c/key' -p" in reports.pull_command(live.site, "/home/u c/key", Path("/x/inbox"))[5]
 
 
-@pytest.mark.parametrize("source", ["deploy@example.invalid:", "deploy@example.invalid:./", "deploy@example.invalid:~/"])
+@pytest.mark.parametrize("source", ["-e:public/", "host:/var", "host:new/..", "deploy@example.invalid:", "deploy@example.invalid:./", "deploy@example.invalid:~/"])
 def test_source_must_be_a_subdirectory(con, live, source):
     # ключ без rrsync и --remove-source-files из корня забрали бы и удалили домашний каталог на сервере сайта
     def boom(*args, **kwargs):
@@ -273,3 +275,19 @@ def test_merged_report_reaches_original_claim_even_if_collected_late(con, live, 
     status = reports.status(con, live.reports_dir)
     assert (status["attempts_last_7_days"], status["verified_last_7_days"], status["unavailable_last_7_days"]) == (2, 1, 1)
     assert con.execute("SELECT count(*) FROM claim_check").fetchone()[0] == 2
+
+
+def test_delivery_alarm_uses_only_remaining_outbox(con, live):
+    import os
+    from brands import clock, problems
+
+    folder = live.reports_dir / "outbox"
+    folder.mkdir(parents=True, exist_ok=True)
+    file = folder / "old.txt"
+    file.write_text("test", encoding="utf-8")
+    then = clock.now().timestamp() - 23 * 3600
+    os.utime(file, (then, then))
+    reports.run(con, live, runner=pull({}), send=lambda text: False)
+    assert "reports:delivery" in problems.load(live)
+    reports.run(con, live, runner=pull({}), send=lambda text: True)
+    assert "reports:delivery" not in problems.load(live)

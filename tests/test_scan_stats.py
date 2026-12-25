@@ -31,3 +31,16 @@ def test_weekly_scan_stats_counts_only_allowed_events(tmp_path):
             "counts": {"found&via=manual": 1, "open&cam=yes": 1},
         }
     assert list(output.iterdir()) == [target]
+
+
+def test_standalone_without_current_log(tmp_path):
+    import subprocess
+    import sys
+
+    log = tmp_path / "log[1]"
+    old = tmp_path / "log[1].1"
+    old.write_text('ip - - [07/Dec/2026:12:00:00 +0300] "GET /scan/hit.txt?o=open&cam=no HTTP/1.1" 200 0\n')
+    (tmp_path / "log[1].2").hardlink_to(old)
+    assert json.loads(SAVE_WEEK(log, tmp_path, date(2026, 12, 14)).read_text())["total"] == 1
+    subprocess.run([sys.executable, "-I", "-B", "-S", SAVE_WEEK.__code__.co_filename, str(log), str(tmp_path)],
+                   check=True, timeout=10)

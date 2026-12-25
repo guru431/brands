@@ -46,11 +46,21 @@ function kv_rename(string $tmp, string $file): bool
     return false;
 }
 
+function kv_private_write(string $tmp, string $value): bool
+{
+    $mask = umask(0077);
+    try {
+        return @file_put_contents($tmp, $value) === strlen($value) && @chmod($tmp, 0660);
+    } finally {
+        umask($mask);
+    }
+}
+
 function kv_write_count(string $file, int $count): bool
 {
     $tmp = dirname($file) . '/.count-' . bin2hex(random_bytes(8));
     $value = (string)$count;
-    if (@file_put_contents($tmp, $value) === strlen($value) && kv_rename($tmp, $file)) {
+    if (kv_private_write($tmp, $value) && kv_rename($tmp, $file)) {
         return true;
     }
     @unlink($tmp);
@@ -89,7 +99,18 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
     if (($server['REQUEST_METHOD'] ?? '') !== 'POST') {
         return [405, 'Принимается только отправка формы.'];
     }
-    if ((string)($post['website'] ?? '') !== '') {
+    foreach (['website', 'e', 'what', 'note', 'build'] as $field) {
+        if (array_key_exists($field, $post) && !is_string($post[$field])) {
+            return [400, 'Неверный формат поля.'];
+        }
+    }
+    $origin = $server['HTTP_ORIGIN'] ?? '';
+    $host = strtolower($server['HTTP_HOST'] ?? '');
+    if (($server['HTTP_SEC_FETCH_SITE'] ?? '') === 'cross-site'
+        || ($origin !== '' && !in_array(strtolower($origin), ["https://$host", "http://$host"], true))) {
+        return [403, 'Отправьте форму со страницы сайта.'];
+    }
+    if (($post['website'] ?? '') !== '') {
         return [400, 'Сообщение не принято.'];
     }
     $edge = (string)($post['e'] ?? '');
@@ -138,7 +159,12 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
     }
     $day = gmdate('Ymd', $now);
     $totalFile = $rate . '/' . $day . '-all';
-    $ipFile = $rate . '/' . $day . '-' . hash('sha256', $salt . ($server['REMOTE_ADDR'] ?? ''));
+    $ip = $server['REMOTE_ADDR'] ?? '';
+    $packed = @inet_pton($ip);
+    if ($packed !== false && strlen($packed) === 16) {
+        $ip = substr($packed, 0, 8) . str_repeat("\0", 8);
+    }
+    $ipFile = $rate . '/' . $day . '-' . hash('sha256', $salt . $ip);
     // У дня отдельный файл блокировки: оба счётчика заменяются целиком, не меняя inode блокировки.
     $lock = @fopen($rate . '/' . $day . '.lock', 'c+');
     if ($lock === false) {
@@ -164,13 +190,12 @@ function kv_handle(array $server, array $post, string $reports, string $ids, int
         $body = json_encode($report, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $tmp = $inbox . '/.tmp-' . $name;  // точка в начале: rsync --exclude='.*' недописанный файл не заберёт
         // Готовая жалоба становится видна rsync после успешной записи обоих счётчиков.
-        if ($body === false || @file_put_contents($tmp, $body) !== strlen($body)
+        if ($body === false || !kv_private_write($tmp, $body)
             || !kv_write_count($ipFile, $perIp + 1) || !kv_write_count($totalFile, $total + 1)
             || !kv_rename($tmp, $inbox . '/' . $name)) {
             @unlink($tmp);
             return [503, 'Приём сообщений временно недоступен.'];
         }
-        @chmod($inbox . '/' . $name, 0660);
         return [303, '/report/thanks/'];
     } finally {
         flock($lock, LOCK_UN);

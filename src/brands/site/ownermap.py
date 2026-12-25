@@ -182,6 +182,8 @@ def index(sheet: dict) -> list[dict]:
                                     "x": t["x"] + n["x"], "y": t["y"] + n["y"], "w": n["w"], "h": tree.HEIGHT})
             if root["name"] not in owners.setdefault(key, []):
                 owners[key].append(root["name"])
+            if any(p["g"] == t["slug"] for p in places.get(key, ())):
+                continue
             places.setdefault(key, []).append({"g": t["slug"], "name": root["name"], "u": root["url"],
                                                "x": t["x"] + n["x"], "y": t["y"] + n["y"],
                                                "w": n["w"], "h": tree.HEIGHT})

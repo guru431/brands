@@ -23,10 +23,10 @@ if [[ ! $ACCOUNT =~ ^[a-z_][a-z0-9_-]*$ ]]; then
   echo 'Некорректное имя BRANDS_DEPLOY_ACCOUNT' >&2
   exit 1
 fi
-SSH=(ssh -o BatchMode=yes -i "$KEY" -p "$PORT" -- "$HOST")
+SSH=(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 -i "$KEY" -p "$PORT" -- "$HOST")
 
 REVISION="$(git rev-parse --verify HEAD)"
-.venv/Scripts/python -m pytest -q
+.venv/Scripts/python -m pytest -q -m "not live and not manual" --timeout=300
 if [ "$(git rev-parse --verify HEAD)" != "$REVISION" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "рабочая копия изменилась — выкладывается только проверенный коммит" >&2
   exit 1
@@ -38,41 +38,56 @@ if [[ $suffix == "$RELEASE" || ! $suffix =~ ^[a-zA-Z0-9]{8}$ ]]; then
   echo 'Сервер вернул неожиданный путь выпуска' >&2
   exit 1
 fi
-git archive "$REVISION" src config deploy pyproject.toml | "${SSH[@]}" "tar -x -C '$RELEASE'"
+if ! git archive "$REVISION" src config deploy pyproject.toml constraints.txt | "${SSH[@]}" "cat > '$RELEASE/input.tar'"; then
+  "${SSH[@]}" "rm -f -- '$RELEASE/input.tar' && rmdir -- '$RELEASE'"
+  exit 1
+fi
 "${SSH[@]}" "bash -s -- '$DEST' '$RELEASE' '$ACCOUNT' '$CONFIG'" <<'EOF'
 set -euo pipefail
 dest=$1
 release=$2
 account=$3
 config=$4
-cd "$release"
-# mktemp закрывает каталог. Выпуск остаётся доступен только пользователю конвейера и root.
-ln -s "$dest/data" data
-python3 -m venv .venv
-.venv/bin/python -m pip install -q -e .
 exec 9>"$dest/.deploy.lock"
 flock -x 9
 previous="$(readlink -- "$dest/current" || true)"
 history="$dest/data/deploy-history.tsv"
+schema=unknown
+next="$dest/.current.${release##*/}"
 record() {
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "${release##*/}" "$previous" "$1" "$2" >> "$history"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "${release##*/}" "$previous" "$1" "$2 $schema" >> "$history"
 }
+cleanup() {
+  rm -f -- "$next"
+  if [ "$(readlink -f -- "$dest/current" || true)" != "$release" ]; then
+    record check_failed ""
+    rm -rf -- "$release"
+  fi
+}
+trap cleanup EXIT
+cd "$release"
+tar -xf input.tar
+rm -- input.tar
+ln -s "$dest/data" data
+python3 -m venv .venv
+.venv/bin/python -m pip install -q -c constraints.txt -e .
 if [ -n "$config" ]; then
   export BRANDS_CONFIG="$config"
 fi
-if ! BRANDS_NO_DOTENV=1 .venv/bin/python -m brands check-config --strict; then
-  record check_failed ""
+check="$(BRANDS_NO_DOTENV=1 .venv/bin/python -m brands check-config --strict --offline)" || {
+  printf '%s\n' "$check" >&2
   exit 1
-fi
+}
+printf '%s\n' "$check"
+schema="$(printf '%s\n' "$check" | sed -n '/^schema_actual=/p')"
 mkdir .systemd
 for f in deploy/*.service deploy/*.timer; do
   sed -e "s|^User=brands\$|User=$account|" -e "s|^Group=brands\$|Group=$account|" \
       -e "s|^WorkingDirectory=/opt/brands\$|WorkingDirectory=$dest|" \
       -e "s|^ExecStart=/bin/bash /opt/brands/current/|ExecStart=/bin/bash $dest/current/|" \
+      -e "s|^ReadWritePaths=/opt/brands/|ReadWritePaths=$dest/|" \
       "$f" > ".systemd/${f##*/}"
 done
-next="$dest/.current.${release##*/}"
-trap 'rm -f -- "$next"' EXIT
 ln -s "$release" "$next"
 mv -Tf -- "$next" "$dest/current"
 printf 'выложено: %s\n' "${release##*/}"
@@ -95,5 +110,7 @@ if [ -n "$previous" ]; then
   printf 'для возврата под блокировкой %s/.deploy.lock замените current ссылкой на %s и сверяйте юниты с прежним выпуском\n' \
     "$dest" "$previous"
 fi
+trap - EXIT
+python3 deploy/prune-releases.py "$dest" "$previous"
 exit "$DIFF"
 EOF

@@ -586,3 +586,55 @@ def test_held_report_lists_removed_ends_even_when_tops_are_unchanged(con, settin
     report = review_build(con, settings, held.build_id)
     assert report.count("снято") == 4 and "https://egrul/c3" in report and "- b3 " in report
     assert "- b4 " not in report
+
+
+@pytest.mark.parametrize("kind,second,expected,level", [
+    ("company_report", None, 60, "company_report"), ("press", None, None, "press"),
+    ("press", 60.001, 60, "press"), ("company_report", 40, None, "unconfirmed")])
+def test_share_agreement(con, kind, second, expected, level):
+    for publisher, share in [("a.ru", 60), ("b.ru", second)]:
+        add(con, "org:x", "owner", "org:y", src(con, kind, publisher), llm=True, share_exact=share)
+    link = build(con)["org:x|owner|org:y"]
+    assert link.level == level and link.share_exact == expected and len(link.source_ids) == 2
+
+
+def test_combined_control_excludes_conflicting_and_cyclic_votes():
+    edges = [edge("a", "b", 30), edge("a", "c", 30), edge("b", "d", 80), edge("c", "d", 60)]
+    assert resolve.walk_up(resolve.index(edges), "a") == ["a", "d"]
+    for bad in [edge("b", "e", 70), edge("d", "b", 100), edge("d", "a", 100)]:
+        assert resolve.controlling(resolve.index(edges + [bad]), "a") is None
+
+
+def test_assignment_of_one_group_to_previously_unknown_brands_is_held(con, settings):
+    for i in range(25):
+        add(con, f"brand:b{i}", "sold_in", "retailer:magnit", src(con, "retailer", "magnit.ru", str(i)))
+    assert resolve.run(con, settings).status == "ok"
+    for i in range(3):
+        add(con, f"brand:b{i}", "manufacturer", "org:a", src(con, "retailer", "magnit.ru", str(i)))
+    result = resolve.run(con, settings)
+    assert result.status == "held" and result.stats["ratio_assignment"] == 0.12
+
+
+def test_shelf_breaker_counts_fresh_items_not_just_brands(con, settings):
+    for sku in range(25):
+        shelf_label(con, str(sku), "Завод", "3400000011", f"Марка{sku}")
+    for sku in range(25, 50):
+        shelf_label(con, str(sku), "Завод", "3400000011", "Марка0")
+    assert resolve.run(con, settings).status == "ok"
+    clock.set_now(clock.now() + dt.timedelta(days=1))
+    for sku in (0, *range(25, 50)):
+        shelf_label(con, str(sku), "Фабрика", "3400000029", "Марка0")
+    result = resolve.run(con, settings)
+    assert result.stats["ratio_top"] == 0.04 and result.stats["ratio_shelf"] == 0.52 and result.status == "held"
+
+
+def test_consolidation_of_russian_group(con):
+    from brands.owner_pages import OwnerPage
+
+    store.upsert_org(con, store.Org("ru:5000000001", "МКАО Группа", "ru", inn="5000000001"))
+    sid = src(con, "company_report", "group.example", "list")
+    page = OwnerPage("ru:5000000002", "https://group.example/list", "company_report", None, "",
+                     subsidiary_of=("Группа", "RU"))
+    child, group = "org:ru:5000000002", "org:ru:5000000001"
+    edges = [dataclasses.replace(edge(child, group, 50), source_ids=(sid,))]
+    assert resolve.consolidated(con, edges, [page]) == {(child, group)}

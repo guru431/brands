@@ -115,7 +115,7 @@ window.KvGraph = (function () {
     opts = opts || {};
     box.textContent = "";
     var bar = el("div", "graph-bar"), canvas = el("div", "graph-canvas"), legend = el("div", "graph-legend");
-    var panel = el("div", "graph-panel");
+    var panel = el("div", "graph-panel"), destroyed = false, groupNames = Object.create(null);
     panel.hidden = true;
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", opts.label || "Граф связей");
@@ -128,7 +128,7 @@ window.KvGraph = (function () {
     // смена темы (ui.js): только новая таблица стилей — масштаб, раскладка и раскрытые узлы остаются
     function retheme() { cy.style(themed()); }
     document.addEventListener("kv-theme", retheme);
-    bar.appendChild(button("Вписать", function () { panel.hidden = true; fit(); }));
+    bar.appendChild(button("Вписать", function () { panel.hidden = true; picker.value = ""; fit(); }));
     var observer = window.ResizeObserver && new window.ResizeObserver(fit);
     if (observer) observer.observe(canvas);
     var picker = el("select"), label = el("label", "", "Узел графа ");
@@ -144,6 +144,10 @@ window.KvGraph = (function () {
 
     function render() {
       var color = colors(current);
+      current.nodes.forEach(function (n) {
+        if (n.g && n.gn) groupNames[n.g] = n.gn;
+        if (n.t === "org") groupNames[n.id] = n.n;
+      });
       picker.textContent = "";
       var hint = el("option", "", "Выберите узел");
       hint.value = "";
@@ -156,10 +160,9 @@ window.KvGraph = (function () {
       // легенда — до раскладки: она меняет высоту холста, а «вписать» считается по его размеру
       legend.textContent = "";
       Object.keys(color).forEach(function (g) {
-        var node = current.nodes.filter(function (n) { return n.id === g; })[0];
         var item = el("span", "lg"), sw = el("span", "sw");
         sw.style.borderColor = color[g];
-        item.append(sw, document.createTextNode(node ? node.n : g));
+        item.append(sw, document.createTextNode(groupNames[g] || "Группа"));
         legend.appendChild(item);
       });
       legend.append(el("span", "lg", "— подтверждено"), el("span", "lg", "- - не подтверждено"),
@@ -174,6 +177,7 @@ window.KvGraph = (function () {
       fit();
     }
     function fit() {
+      if (destroyed) return;
       cy.resize();
       var bounds = cy.elements().boundingBox();
       cy.minZoom(Math.max(0.00001, Math.min(0.2, (canvas.clientWidth - 32) / bounds.w,
@@ -210,7 +214,8 @@ window.KvGraph = (function () {
       trigger.setAttribute("aria-busy", "true");
       trigger.classList.remove("is-error");
       exploreIndex().then(function (ix) {
-        if (!nodeOf(id)) return;
+        if (destroyed || panel.hidden || !panel.contains(trigger) || !nodeOf(id)) return;
+        Object.keys(ix.orgs || {}).forEach(function (ref) { groupNames[ref] = ix.orgs[ref].n; });
         var selected = picker.value, focused = document.activeElement === trigger || panel.contains(document.activeElement);
         added[id] = window.ExploreCore.neighbors(ix, id);
         added[id].nodes.forEach(function (n) { hidden.delete(n.id); });
@@ -219,6 +224,7 @@ window.KvGraph = (function () {
         if (selected) show(selected);
         if (focused) picker.focus();
       }).catch(function () {
+        if (destroyed || panel.hidden || !panel.contains(trigger)) return;
         trigger.disabled = false;
         trigger.removeAttribute("aria-busy");
         trigger.classList.add("is-error");
@@ -251,6 +257,7 @@ window.KvGraph = (function () {
     }
     function hide(id) { hidden.add(id); delete added[id]; resetPanel(); }
     return { destroy: function () {
+      destroyed = true;
       if (observer) observer.disconnect();
       document.removeEventListener("kv-theme", retheme);
       cy.destroy();

@@ -9,16 +9,16 @@ from brands import fsutil
 def test_write_atomic_syncs_content_before_replace_and_directory_after(tmp_path, monkeypatch):
     path = tmp_path / "problems.json"
     path.write_bytes(b"previous")
-    part = path.with_name(path.name + ".part")
+    parts = lambda: list(tmp_path.glob("*.part"))
     events = []
     replace = Path.replace
 
     def sync(fd):
         if fd == -1:
-            assert path.read_bytes() == b"next" and not part.exists()
+            assert path.read_bytes() == b"next" and not parts()
             events.append("directory")
         else:
-            assert path.read_bytes() == b"previous" and part.read_bytes() == b"next"
+            assert path.read_bytes() == b"previous" and parts()[0].read_bytes() == b"next"
             events.append("content")
 
     def rename(self, target):

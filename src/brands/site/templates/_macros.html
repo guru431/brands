@@ -75,7 +75,7 @@
   <label class="sr" for="q">Поиск бренда, компании или ИНН</label>
   <input id="q" name="q" type="search" placeholder="{{ placeholder }}" role="combobox"
          aria-expanded="false" aria-controls="q-results" aria-autocomplete="list">
-  <ul id="q-results" class="results" role="listbox" hidden></ul>
+  <ul id="q-results" class="results" role="listbox" aria-label="Результаты поиска" hidden></ul>
   <noscript><p class="hint">Поиск работает с JavaScript. Без него — <a href="/explore/">все бренды</a> и <a href="/companies/">компании</a>.</p></noscript>
 </form>
 {% endmacro %}

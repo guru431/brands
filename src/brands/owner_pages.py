@@ -11,7 +11,7 @@ from brands.pagetext import PageTextError, page_range
 KINDS = ("company_report", "press")
 # nm: и lei: — зарубежные юрлица без рег. номера (store.foreign_org_id): их создают gaps и GLEIF
 _ORG = re.compile(r"^(ru:\d{10}|(xx|nm):[A-Z]{2}:\S+|lei:[A-Z0-9]{20})$")
-_KEYS = {"org", "url", "kind", "pdf_pages", "note", "own_site", "text_from", "subsidiary_of"}
+_KEYS = {"org", "url", "kind", "pdf_pages", "note", "own_site", "text_from", "subsidiary_of", "report_year"}
 _COUNTRY = re.compile(r"^[A-Z]{2}$")
 
 
@@ -35,6 +35,7 @@ class OwnerPage:
     # списка не называет — им записывается группа; такое звено — контроль и при доле не больше половины
     # (resolve.consolidated; решение владельца 2026-10-13)
     subsidiary_of: tuple[str, str] | None = None
+    report_year: int | None = None
 
 
 def parse(data: dict) -> list[OwnerPage]:
@@ -59,6 +60,9 @@ def parse(data: dict) -> list[OwnerPage]:
             raise OwnerPagesError(f"{where}: url должен начинаться с https://")
         if kind not in KINDS:
             raise OwnerPagesError(f"{where}: kind {kind!r} — нужен один из {list(KINDS)}")
+        year = item.get("report_year")
+        if year is not None and (kind != "company_report" or type(year) is not int or not 1900 <= year <= 9999):
+            raise OwnerPagesError(f"{where}: report_year — год отчёта только для company_report")
         if not isinstance(own_site, bool):
             raise OwnerPagesError(f"{where}: own_site — true или false, а не {own_site!r}")
         if own_site and kind != "company_report":
@@ -85,7 +89,7 @@ def parse(data: dict) -> list[OwnerPage]:
             raise OwnerPagesError(f"{where}: страница {url} для {org} уже есть")
         seen.add((org, url))
         pages.append(OwnerPage(org, url, kind, str(pdf_pages) if pdf_pages is not None else None,
-                               str(item.get("note", "")), own_site, text_from.strip() if text_from else None, group))
+                               str(item.get("note", "")), own_site, text_from.strip() if text_from else None, group, year))
     return pages
 
 

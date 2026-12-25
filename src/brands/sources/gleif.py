@@ -8,9 +8,12 @@ from urllib.parse import urljoin, urlsplit
 
 from brands.http import FetchError, Http
 from brands.norm import latin_lookalikes
+from brands.persons import find_leaks, is_individual
 
 API = "https://api.gleif.org/api/v1"
 PERSON_REASONS = {"NATURAL_PERSONS"}  # NO_KNOWN_PERSON — контролирующего лица нет, это не «физлица»
+MAX_PAGES = 10
+PAGE_SIZE = 50
 VALID_LEI = ("ISSUED", "PENDING_TRANSFER", "PENDING_ARCHIVAL")
 
 
@@ -33,14 +36,23 @@ class Parent:
     exception: str | None
 
 
+def _check_lei(lei):
+    if not isinstance(lei, str) or not re.fullmatch("[A-Z0-9]{20}", lei):
+        raise FetchError("GLEIF: неверный LEI")
+
+
 def _record(item: dict) -> LeiRecord:
     attrs = item.get("attributes") or {}
     entity = attrs.get("entity") or {}
     legal = (entity.get("legalName") or {}).get("name") or ""
     others = [n.get("name") for key in ("otherNames", "transliteratedOtherNames") for n in entity.get(key) or []
               if isinstance(n, dict) and n.get("name")]
-    return LeiRecord(lei=attrs.get("lei") or item.get("id") or "", name=legal,
-                     country=(entity.get("legalAddress") or {}).get("country"),
+    lei = attrs.get("lei") or item.get("id")
+    country = (entity.get("legalAddress") or {}).get("country")
+    _check_lei(lei)
+    if country is not None and (not isinstance(country, str) or not re.fullmatch("[A-Z]{2}", country)):
+        raise FetchError("GLEIF: неверный код страны")
+    return LeiRecord(lei=lei, name=legal, country=country,
                      registered_as=entity.get("registeredAs"),
                      names=tuple(dict.fromkeys(n for n in (legal, *others) if n)),
                      entity_status=entity.get("status"),
@@ -50,14 +62,18 @@ def _record(item: dict) -> LeiRecord:
 
 def is_person(record: LeiRecord) -> bool:
     """LEI предпринимателя: юридическое название — имя человека, в базу и на сайт его не пишут."""
-    return record.category == "SOLE_PROPRIETOR"
+    return (record.category == "SOLE_PROPRIETOR" or any(is_individual(n) for n in (record.name, *record.names))
+            or bool(find_leaks([record.name, *record.names, record.registered_as or ""])))
 
 
 def parse_records(data: dict) -> list[LeiRecord]:
     items = data.get("data") or []
     if isinstance(items, dict):
         items = [items]
-    return [_record(i) for i in items if isinstance(i, dict)]
+    try:
+        return [_record(i) for i in items if isinstance(i, dict)]
+    except (AttributeError, TypeError) as exc:
+        raise FetchError("GLEIF: неверный формат записи") from exc
 
 
 # Юридические формы и служебные слова — не часть имени: «SANPELLEGRINO S.P.A» = «Sanpellegrino» с этикетки.
@@ -120,6 +136,7 @@ class Gleif:
                 params["filter[entity.legalAddress.country]"] = country
         else:
             raise ValueError("нужен рег. номер или название")
+        params["page[size]"] = PAGE_SIZE
         fetched = self.http.get(f"{API}/lei-records", params=params, robots=False)
         records = self._records(fetched, f"поиск записи «{reg_no or name}»")
         if reg_no:
@@ -138,10 +155,23 @@ class Gleif:
         records: dict[str, LeiRecord] = {}
         while True:
             data = _data(fetched, what)
+            meta = data.get("meta") or {}
+            pagination = meta.get("pagination", {}) if isinstance(meta, dict) else None
+            if not isinstance(pagination, dict):
+                raise FetchError("GLEIF: неверная пагинация")
+            for key, limit in (("lastPage", MAX_PAGES), ("total", MAX_PAGES * PAGE_SIZE)):
+                value = pagination.get(key)
+                if value is not None:
+                    if not re.fullmatch(r"[0-9]{1,12}", str(value)):
+                        raise FetchError("GLEIF: неверный размер выдачи")
+                    if int(value) > limit:
+                        return []  # неполная выдача не доказывает уникальность
             for record in parse_records(data):
                 if not record.lei or not record.name:
                     raise FetchError(f"GLEIF: неполная запись на {what}")
                 records.setdefault(record.lei, record)
+                if len(records) > MAX_PAGES * PAGE_SIZE:
+                    return []
             links = data.get("links") or {}
             if not isinstance(links, dict):
                 raise FetchError(f"GLEIF: неверный список ссылок на {what}")
@@ -150,6 +180,8 @@ class Gleif:
                 return list(records.values())
             if not isinstance(following, str) or not following:
                 raise FetchError(f"GLEIF: неверная ссылка на следующую страницу на {what}")
+            if len(seen) >= MAX_PAGES:
+                return []
             url = urljoin(fetched.url, following)
             target, expected = urlsplit(url), urlsplit(f"{API}/lei-records")
             if (target.scheme, target.netloc, target.path) != (expected.scheme, expected.netloc, expected.path) or url in seen:
@@ -162,7 +194,7 @@ class Gleif:
         Ответ не 200 — FetchError: название уходит на повтор."""
         found: dict[str, LeiRecord] = {}
         for key in ("filter[entity.legalName]", "filter[fulltext]"):
-            fetched = self.http.get(f"{API}/lei-records", params={key: name, "page[size]": 50}, robots=False)
+            fetched = self.http.get(f"{API}/lei-records", params={key: name, "page[size]": PAGE_SIZE}, robots=False)
             for record in self._records(fetched, f"поиск «{name}»"):
                 found.setdefault(record.lei, record)
         return list(found.values())
@@ -170,6 +202,7 @@ class Gleif:
     def parent(self, lei: str) -> tuple[Parent, bytes, str]:
         """Родитель или причина, по которой его нет. 404 на оба запроса — у записи нет ни того, ни другого;
         любой другой не-200 — FetchError, а не «дальше не прослежено»."""
+        _check_lei(lei)
         url = f"{API}/lei-records/{lei}/direct-parent"
         fetched = self.http.get(url, robots=False)
         data = _data(fetched, f"родителя {lei}", missing_ok=True)

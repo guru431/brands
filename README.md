@@ -83,7 +83,7 @@ Clone the repository with `git clone https://github.com/guru431/brands.git`. Run
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pip install -c constraints.txt -e ".[dev]"
 .venv\Scripts\python tools\capture_screenshots.py --demo
 .venv\Scripts\python -m http.server 8765 --bind 127.0.0.1 --directory data\readme-demo
 ```
@@ -104,7 +104,7 @@ Stop the server with **Ctrl+C**. The static preview cannot accept correction rep
 .venv\Scripts\python -m pytest -q
 ```
 
-The fast suite excludes `integration` and `manual` tests. JavaScript checks use Node.js and the correction form tests use PHP CLI. See the [testing guide](docs/operations.ru.md#тесты) for dependencies and the full suite. [Capturing the gallery](docs/screenshots/README.md#reproduce--повторить-съёмку) also requires Playwright.
+The fast suite skips slow, live and manual tests. Run `python -m pytest -q -m "not live and not manual" --timeout=300` for the full offline suite. JavaScript checks use Node.js and the correction form tests use PHP CLI. See the [testing guide](docs/operations.ru.md#тесты) for dependencies and the full suite. [Capturing the gallery](docs/screenshots/README.md#reproduce--повторить-съёмку) also requires Playwright.
 
 ## Architecture
 

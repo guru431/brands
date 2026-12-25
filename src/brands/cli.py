@@ -129,6 +129,7 @@ def _terminate(signum, frame) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    signal.signal(signal.SIGTERM, _terminate)
     args = build_parser().parse_args(argv)
     if args.cmd == "notify-failure":
         return cmd_notify_failure(None, args)
@@ -136,17 +137,42 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_restore_check(None, args)
     if not os.environ.get("BRANDS_NO_DOTENV"):
         load_env_file(config.ROOT / ".env")
-    signal.signal(signal.SIGTERM, _terminate)
     fn = _COMMANDS[args.cmd][0]
-    ctx = Ctx(config.load())
+    ctx = Ctx(config.load(require_remote=not getattr(args, "offline", False)))
     try:
         return int(fn(ctx, args) or 0)
     finally:
         ctx.close()
 
 
+@command("health", "показать состояние конвейера в JSON")
+def cmd_health(ctx, args):
+    import json
+    from brands.health import status
+
+    print(json.dumps(status(ctx.read_con, ctx.settings), ensure_ascii=False, indent=2))
+
+
+@command("check-db", "проверить ссылки, декларации и очередь без изменения базы")
+def cmd_check_db(ctx, args):
+    import json
+    from brands.health import check_db
+
+    errors = check_db(ctx.read_con, ctx.settings)
+    print(json.dumps(errors, ensure_ascii=False, indent=2))
+    return int(bool(errors))
+
+
+@command("close-stale-runs", "закрыть незавершённые запуски старше 13 часов")
+def cmd_close_stale_runs(ctx, args):
+    from brands.health import close_stale
+
+    print(f"closed={close_stale(ctx.con)}")
+
+
 @command("check-config", "проверить конфиг и показать пути",
-         configure=lambda p: p.add_argument("--strict", action="store_true", help="проверить зависимости Debian"))
+         configure=lambda p: (p.add_argument("--strict", action="store_true", help="проверить зависимости Debian"),
+                              p.add_argument("--offline", action="store_true", help="без адреса SSH из окружения")))
 def cmd_check_config(ctx: Ctx, args) -> int:
     import sys
 
@@ -173,7 +199,17 @@ def cmd_check_config(ctx: Ctx, args) -> int:
         print(f"{s.owner_pages_path}: {exc}", file=sys.stderr)
         return 1
     print(f"owner_pages={len(pages)}")
-    return int(getattr(args, "strict", False) and (bool(missing) or not seven_zip))
+    from brands import migrations
+
+    version = migrations.version(ctx.read_con) if s.db_path.is_file() else 0
+    print(f"schema_actual={version} schema_required={migrations.VERSION}")
+    if not s.site.public and not s.site.htpasswd_path:
+        missing.append("htpasswd_path")
+    if s.site.publish_target or s.site.reports_source or s.site.remote_configured:
+        missing.extend(tool for tool in ("ssh", "rsync") if not shutil.which(tool))
+    if missing:
+        print("Недостающие зависимости: " + ", ".join(missing), file=sys.stderr)
+    return int(args.strict and (bool(missing) or not seven_zip or version > migrations.VERSION))
 
 
 def _egrul_card_args(p: argparse.ArgumentParser) -> None:
@@ -204,6 +240,13 @@ def cmd_egrul_search(ctx: Ctx, args) -> int:
     for c in candidates:
         print(f"{c.inn}\t{'действует' if c.active else 'прекращено'}\t{c.region or '-'}\t{c.name_short or c.name_full}")
     return 0
+
+
+@command("scrub-registry", "обезличить прежние записи правообладателей в зеркале Роспатента")
+def cmd_scrub_registry(ctx, args):
+    from brands.sources import rospatent
+
+    print(f"redacted={rospatent.scrub_holders(ctx.con)}")
 
 
 @command("scrub-cache", "одноразово: оставить в кеше карточек magnit.ru только поля товара, проверить кеш на утечки")
@@ -239,6 +282,12 @@ def cmd_scrub_cache(ctx: Ctx, args) -> int:
         url = meta["url"]
         body = body_path.read_bytes()
         size["before"] += len(body)
+        if url.startswith(magnit.BASE + "/catalog/") or (url.startswith(magnit.BASE + "/product/")
+                                                        and magnit.unsafe_path(url)):
+            meta_path.unlink()
+            body_path.unlink()
+            counts["rewritten"] += 1
+            continue
         if url.startswith(magnit.BASE + "/product/"):
             counts["cards"] += 1
             clean = magnit.product_only(body)
@@ -304,6 +353,19 @@ def cmd_init(ctx: Ctx, args) -> int:
     tables = ctx.con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]
     print(f"db={ctx.settings.db_path} tables={tables}")
     return 0
+
+
+@step("cache-maintenance", "проверить оставшиеся файлы HTTP и удалить устаревшие")
+def step_cache_maintenance(ctx):
+    from brands import problems
+
+    counts = ctx.http.maintain(ctx.settings.cache_ttl_days)
+    if counts["leaks"] or counts["errors"]:
+        problems.report(ctx.settings, "cache:audit", "Нужна проверка кеша HTTP", str(counts),
+                        "Проверить настройки фильтров и выполнить scrub-cache.")
+    else:
+        problems.clear(ctx.settings, "cache:audit")
+    return counts
 
 
 @step("rospatent", "загрузить свежий CSV реестра товарных знаков Роспатента")
@@ -583,6 +645,16 @@ def cmd_restore_check(ctx: Ctx, args) -> int:
     return 0
 
 
+@command("backup-verified", "сделать и проверить резервную копию с ротацией")
+def cmd_backup_verified(ctx, args):
+    from brands import problems, recovery, store
+
+    result = recovery.rotate(ctx.settings, Path(os.environ.get("BRANDS_CONFIG", config.DEFAULT_CONFIG)))
+    store.meta_set(ctx.con, "backup_verified_at", result["checked_at"])
+    problems.clear(ctx.settings, "unit:brands-backup.service", "schedule:backup")
+    print(f"build={result['build']} checked_at={result['checked_at']}")
+
+
 @command("backup", "создать согласованную локальную резервную копию",
          configure=lambda p: p.add_argument("snapshot", type=Path))
 def cmd_backup(ctx: Ctx, args) -> int:
@@ -590,33 +662,6 @@ def cmd_backup(ctx: Ctx, args) -> int:
 
     snapshot = capture(args.snapshot, ctx.settings, Path(os.environ.get("BRANDS_CONFIG", config.DEFAULT_CONFIG)))
     print(f"Сборка {snapshot['build_id']}. Проверка: python -m brands restore-check \"{args.snapshot}\"")
-    return 0
-
-
-def _research_reference_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("metadata", type=Path, help="временный meta.json загрузчика")
-    parser.add_argument("--out", type=Path, required=True, help="куда записать обезличенный meta.json")
-
-
-@command("research-video-reference", "сохранить реквизиты видео для исследования",
-         configure=_research_reference_args)
-def cmd_research_video_reference(ctx: Ctx, args) -> int:
-    import datetime as dt
-    import json
-
-    from brands.fsutil import write_atomic
-
-    metadata = json.loads(args.metadata.read_text(encoding="utf-8-sig"))
-    video_id = metadata.get("video_id")
-    if not isinstance(video_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
-        raise ValueError("ожидается идентификатор видео YouTube")
-    date = dt.date.fromisoformat(metadata["upload_date"]).strftime("%Y%m%d")
-    duration = metadata.get("duration_sec")
-    safe = {"url": f"https://youtu.be/{video_id}", "video_id": video_id, "upload_date": date}
-    if type(duration) is int and duration > 0:
-        safe["duration_sec"] = duration
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(args.out, (json.dumps(safe, indent=2) + "\n").encode())
     return 0
 
 
@@ -667,7 +712,7 @@ def step_recheck(ctx: Ctx) -> dict:
 CYCLES = {
     "nightly": ("reports", "recheck", "manufacturers", "owners", "foreign", "resolve", "export", "site", "publish"),
     "weekly": ("girbo", "gaps", "linkcheck"),
-    "monthly": ("rospatent", "shelf", "declarations"),
+    "monthly": ("rospatent", "shelf", "declarations", "cache-maintenance"),
 }
 # Шаг → шаг, без успеха которого он в цикле не запускается: упавшая сборка не выгружается и не выкладывается.
 # Сборка held — успех resolve (код 0): выгрузка идёт с последней принятой. Остальные шаги друг от друга не зависят.
@@ -751,7 +796,7 @@ def _record_egrul_health(ctx: Ctx) -> None:
 def cmd_check_schedule(ctx: Ctx, args) -> int:
     import datetime as dt
 
-    from brands import clock, problems, store
+    from brands import clock, health, problems, store
 
     now = clock.now().astimezone(dt.timezone(dt.timedelta(hours=3)))
     day = now.date()
@@ -760,9 +805,10 @@ def cmd_check_schedule(ctx: Ctx, args) -> int:
     if third > day:
         third = (third - dt.timedelta(days=3)).replace(day=3)
     checks = [
+        ("backup", day, 0, 45, 2, dt.timedelta(days=1), store.meta_get(ctx.read_con, "backup_verified_at")),
         ("nightly", day, 3, 40, 4, dt.timedelta(days=1), store.meta_get(ctx.read_con, "cycle_completed:nightly")),
-        ("weekly", sunday, 5, 10, 4, dt.timedelta(days=7), store.meta_get(ctx.read_con, "cycle_completed:weekly")),
-        ("monthly", third, 4, 20, 12, None, store.meta_get(ctx.read_con, "cycle_completed:monthly")),
+        ("weekly", sunday, 8, 0, 4, dt.timedelta(days=7), store.meta_get(ctx.read_con, "cycle_completed:weekly")),
+        ("monthly", third, 12, 20, 12, None, store.meta_get(ctx.read_con, "cycle_completed:monthly")),
     ]
     latest = ctx.read_con.execute("SELECT MAX(created_at) FROM build WHERE status = 'ok'").fetchone()[0]
     checks.append(("build", day, 3, 40, 4, dt.timedelta(days=1), latest))
@@ -771,7 +817,7 @@ def cmd_check_schedule(ctx: Ctx, args) -> int:
                        store.meta_get(ctx.read_con, "published_site_at")))
     for name, date, hour, minute, hours, interval, observed in checks:
         start = dt.datetime.combine(date, dt.time(hour, minute), now.tzinfo)
-        if now < start + dt.timedelta(hours=hours, minutes=5):
+        if now < start + dt.timedelta(hours=hours, minutes=20):
             older = date - interval if interval else (date.replace(day=1) - dt.timedelta(days=1)).replace(day=3)
             start = dt.datetime.combine(older, start.timetz())
         key = f"schedule:{name}"
@@ -782,13 +828,14 @@ def cmd_check_schedule(ctx: Ctx, args) -> int:
                             f"Ожидался запуск {start:%d.%m.%Y %H:%M} МСК. Последнее завершение: {observed or 'нет записи'}.",
                             "Проверить таймеры, журнал systemd и последний принятый выпуск.")
     unfinished = ctx.read_con.execute("SELECT COUNT(*) FROM step_run WHERE status IS NULL AND started_at < ?",
-                                      (clock.days_ago_iso(0.5),)).fetchone()[0]
+                                      (clock.days_ago_iso(health.STALE_HOURS / 24),)).fetchone()[0]
     if unfinished:
         problems.report(ctx.settings, "schedule:unfinished", "brands: остались незакрытые запуски шагов",
-                        f"Шагов без итога старше 12 часов: {unfinished}.",
+                        f"Шагов без итога старше {health.STALE_HOURS} часов: {unfinished}.",
                         "Сверить step_run с журналом systemd и временем остановки процесса.")
     else:
         problems.clear(ctx.settings, "schedule:unfinished")
+    problems.clear(ctx.settings, "unit:brands-schedule.service")
     return 0
 
 
@@ -837,7 +884,7 @@ def cmd_notify_failure(ctx: Ctx, args) -> int:
 
     from brands import problems
 
-    settings = ctx.settings if ctx else SimpleNamespace(db_path=config.db_path())
+    settings = ctx.settings if ctx else SimpleNamespace(db_path=config.failure_db_path())
     problems.report(settings, f"unit:{args.unit}", f"brands: юнит {args.unit} завершился с ошибкой",
                     f"Юнит {args.unit} завершился с ошибкой: упал шаг цикла, сам процесс или вышло время.",
                     f"Смотреть на debian: `journalctl -u {args.unit} -n 100`.")

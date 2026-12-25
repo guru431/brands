@@ -7,7 +7,7 @@
     <h1>{{ title }}</h1>
     <p class="sub">{{ total_label }} брендов с полки{% if market %} — по доле товаров в каталоге «Магнита»{% endif %}.</p>
   </div>
-  <section class="block tight" data-tabs>
+  <section class="block tight" data-tabs data-tabs-label="Подборки компаний">
     {% for name, items in (("Все", rows), ("Международные группы", rows|selectattr("foreign")|list), ("Российские компании", rows|rejectattr("foreign")|list)) %}
     {% if items %}
     <div data-pane>

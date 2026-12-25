@@ -139,3 +139,26 @@ test("graph: destroy снимает подписку на смену темы", 
   assert.equal(made[0].styles.length, before, "закрытый граф не перекрашивается");
   assert.equal(colors(made[1]).fg, "#eceef1");
 });
+
+
+test("graph: отложенный ответ не меняет чужую или закрытую панель", async () => {
+  for (const close of [false, true]) {
+    const { w, made } = page();
+    let fail;
+    w.fetch = () => new Promise((_, reject) => { fail = reject; });
+    const box = w.document.body.appendChild(w.document.createElement("div"));
+    const graph = w.KvGraph.mount(box, GRAPH, {});
+    const tap = (id) => made[0].handlers["tap:node"]({ target: { id: () => id } });
+    tap("brand:d");
+    const panel = box.querySelector("div.graph-panel");
+    panel.querySelectorAll("button.btn").find((b) => b.textContent === "Раскрыть").click();
+    if (close) graph.destroy(); else tap("org:m");
+    fail(new Error("сеть"));
+    await flush();
+    assert.equal(panel.querySelectorAll("p.error").length, 0);
+    if (!close) {
+      box.querySelectorAll("button.btn").find((b) => b.textContent === "Вписать").click();
+      assert.equal(box.querySelector("select").value, "");
+    }
+  }
+});

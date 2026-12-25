@@ -39,10 +39,19 @@ class _Text(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.skip = 0
+        self.hidden: list[str] = []
         self.content = 0                 # глубина article/main
         self.headers: list[bool] = []    # открытые header: True — шапка сайта (отброшена)
 
     def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        hidden = "hidden" in attributes or re.search(
+            r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", attributes.get("style") or "", re.I)
+        if hidden or self.hidden:
+            if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                           "param", "source", "track", "wbr"}:
+                self.hidden.append(tag)
+            return
         if tag in _CONTENT:
             self.content += 1
         if tag == "header":
@@ -57,6 +66,10 @@ class _Text(html.parser.HTMLParser):
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if self.hidden:
+            if tag in self.hidden:
+                del self.hidden[len(self.hidden) - 1 - self.hidden[::-1].index(tag):]
+            return
         if tag in _CONTENT:
             self.content = max(0, self.content - 1)
         if tag == "header":
@@ -70,7 +83,7 @@ class _Text(html.parser.HTMLParser):
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if not self.skip:
+        if not self.skip and not self.hidden:
             self.parts.append(data)
 
 
@@ -131,7 +144,13 @@ def esef_text(content: bytes) -> str:
             report = max(reports, key=lambda i: i.file_size)
             if report.file_size > MAX_REPORT:
                 raise PageTextError(f"отчёт в архиве больше {MAX_REPORT >> 20} МБ")
-            return html_text(z.read(report))
+            if report.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise PageTextError("неподдерживаемое сжатие отчёта")
+            with z.open(report) as fh:
+                body = fh.read(MAX_REPORT + 1)
+            if len(body) > MAX_REPORT:
+                raise PageTextError("превышен размер отчёта")
+            return html_text(body)
     except PageTextError:
         raise
     except Exception as exc:  # BadZipFile, а на испорченных сжатых данных — zlib.error, EOFError, RuntimeError

@@ -590,3 +590,36 @@ def test_pages_leave_no_copies_or_cache_and_no_persons(con, settings, tmp_path):
                     [page("https://news-one.example/a")])["claims"] == 1
     assert not (settings.cache_dir / "copies").exists() and not (settings.cache_dir / "http").exists()
     assert find_leaks(db.dump_text(con), ["Ivan Ivanov"]) == []
+
+
+def test_page_evidence_needs_an_organisation_or_specific_marker():
+    def accepted(name, kind="company", relation="owner", country="RU", extra=""):
+        quote = f"АО Закрытое сообщает о владельце {name} {extra}"
+        claim = gaps.ExtractedClaim(relation, name, kind, country, None, None, quote)
+        return gaps.accept(claim, quote, ["АО Закрытое"], own_site=True)
+
+    for name, country in [("Иванов Иван Иванович", "RU"), ("ИП Иванов Foods", "BY"),
+                          ("ТОО Фудс 123456789012", "KZ")]:
+        assert not accepted(name, country=country)
+        assert not accepted(name, relation="owner_ended", country=country, extra="перестал владеть")
+    assert accepted("МКПАО ЭН+", country=None)
+    assert not accepted("", relation="listed")
+    assert accepted("", relation="listed", extra="listed on MOEX")
+    for kind, marker in [("state", "государство"), ("fund", "ПИФ")]:
+        assert not accepted("", kind)
+        assert not accepted("", kind, extra=marker + " перестало владеть")
+        assert accepted("", kind, extra=marker)
+
+
+def test_missing_country_routes_to_egrul_and_page_kind_has_one_digest(con, settings, tmp_path):
+    original = closed_ao(con)
+    target = lambda name: store.upsert_org(con, store.Org("ru:5000000002", name, "ru", inn="5000000002"))
+    for kind in ("press", "company_report", "company_report"):
+        p = page(original.url, org=original.org, kind=kind)
+        con.execute("UPDATE org SET gaps_checked_at=NULL")
+        http = mock_http(tmp_path, {p.url: (200, html(CLOSED_QUOTE), HTML)})
+        gaps.run(con, http, FakeLlm(claims=[{**CLOSED_ANSWER, "object_country": None}]), settings, [p], resolve_ru=target)
+        row = con.execute("SELECT s.kind, p.outcome FROM owner_page_version v JOIN owner_page_check p "
+                          "USING(org_id, url, checked_at) JOIN source s ON s.url=v.url AND s.content_sha256=v.sha").fetchone()
+        assert tuple(row) == (kind, "claims")
+    assert {r[0] for r in con.execute("SELECT object FROM claim WHERE relation='owner'")} == {"org:ru:5000000002"}

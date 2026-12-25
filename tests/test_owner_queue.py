@@ -193,3 +193,12 @@ def test_try_command_builds_the_record_from_options(con, settings, tmp_path, mon
     assert cli.main(["owner-page-try", AG, TRY_URL, "--kind", "press", "--own-site"]) == 1
     assert "own_site" in capsys.readouterr().err
     assert find_leaks(db.dump_text(con), ["Ivan Ivanov"]) == []
+
+
+def test_rank_impact_and_expired_reports(con, settings):
+    fixture_db(con, settings)
+    path = settings.owner_pages_path
+    path.write_text(path.read_text(encoding="utf-8") + "report_year = 2023\n", encoding="utf-8")
+    rows = owner_queue.queue(con, settings)
+    assert [r.rank_impact for r in rows] == [1, 1, 0]
+    assert "2023" in owner_queue.render(con, settings, rows, limit=1)

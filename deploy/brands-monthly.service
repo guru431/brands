@@ -1,6 +1,6 @@
 [Unit]
 Description=brands: ежемесячный цикл (реестр знаков, полка, декларации)
-After=network-online.target
+After=network-online.target brands-weekly.service
 OnFailure=brands-failure@%n.service
 
 [Service]
@@ -12,4 +12,11 @@ PrivateTmp=yes
 WorkingDirectory=/opt/brands
 EnvironmentFile=/etc/brands/brands.env
 ExecStart=/bin/bash /opt/brands/current/deploy/run.sh monthly
-TimeoutStartSec=12h
+TimeoutStartSec=12h15min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/opt/brands/data
+MemoryMax=6G

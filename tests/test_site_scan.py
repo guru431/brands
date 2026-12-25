@@ -24,7 +24,7 @@ def test_index_maps_every_spelling_key_to_the_brand_and_its_owners(d):
     assert index["dobryy"] == index["dobry"] == [{
         "n": "Добрый", "u": "/brand/dobryy/", "c": ["Соки, нектары, морсы"],
         "o": [["Coca-Cola HBC AG", "/group/ch-che-000-000-001/"]],
-        "a": text.ru_date(d.brands["dobryy"]["as_of"]), "s": False, "m": False, "j": False}]
+        "a": text.ru_date(d.brands["dobryy"]["as_of"]), "s": False, "m": False, "j": False, "cf": False}]
     assert index["pustoy"][0]["o"] == []  # владелец не установлен
     assert set(index) == {key for b in d.brands.values() for key in b["aliases"]}
 

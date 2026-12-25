@@ -13,11 +13,12 @@ OWN_ORG = ("confirmed", "replaced", "new", "new_section", "foreign")
 
 def legacy_links(con: sqlite3.Connection) -> set[tuple[str, str]]:
     return {(s.removeprefix("brand:"), o.removeprefix("org:")) for s, o in con.execute(
-        "SELECT c.subject, c.object FROM claim c LEFT JOIN manufacturer_inferred i ON i.claim_id = c.id "
+        "SELECT c.subject, c.object FROM claim c JOIN source s ON s.id = c.source_id "
+        "LEFT JOIN manufacturer_inferred i ON i.claim_id = c.id "
         "WHERE c.relation = 'manufacturer' AND i.claim_id IS NULL AND NOT EXISTS ("
-        "SELECT 1 FROM claim_check k WHERE k.claim_id = c.id "
+        "SELECT 1 FROM claim_check k WHERE k.claim_id = c.id AND k.checked_at >= s.retrieved_at "
         "AND k.id = (SELECT MAX(last.id) FROM claim_check last WHERE last.claim_id = c.id "
-        "AND last.result IN ('confirmed', 'refuted')) AND k.result = 'refuted')")}
+        "AND last.checked_at >= s.retrieved_at AND last.result IN ('confirmed', 'refuted')) AND k.result = 'refuted')")}
 
 
 def label_orgs(con: sqlite3.Connection, retailer_inns: Collection[str]) -> dict[tuple[str, str], str | None]:

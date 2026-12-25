@@ -4,7 +4,7 @@ from brands.http import Http
 from brands.sources import gleif
 
 
-@pytest.mark.integration
+@pytest.mark.live
 def test_live_multon_parent(tmp_path):
     client = gleif.Gleif(Http(tmp_path / "c", {"default": 1.1}))
     record, _, _ = client.find(reg_no="58229906", country="NL")

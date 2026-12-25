@@ -5,10 +5,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }} — Кто владеет</title>
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:site_name" content="Кто владеет">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:url" content="{{ canonical }}">
 {% if robots %}
 <meta name="robots" content="{{ robots }}">
 {% endif %}
 {% if description %}
+<meta property="og:description" content="{{ description }}">
 <meta name="description" content="{{ description }}">
 {% endif %}
 <link rel="canonical" href="{{ canonical }}">
@@ -21,6 +27,7 @@
 {% endfor %}
 </head>
 <body>
+<a class="skip sr" href="#main">Перейти к содержимому</a>
 {% set here = path|default("") %}
 {# меню: пять разделов и «О проекте» списком; группа и категория отмечают свой раздел. Широкая шапка и меню телефона
    (до 700 px, details.menu) — из одних списков; видна одна из них (site.css, «Шапка») #}
@@ -69,13 +76,13 @@
     </button>
   </div>
 </header>
-<main>
+<main id="main" tabindex="-1">
 {% block main %}{% endblock %}
 </main>
 <footer class="foot">
   <div class="wrap">
     <div><b>Кто владеет</b>
-      <p>Некоммерческий справочник: кому принадлежат бренды с полок российских сетей.</p>
+      <p>Некоммерческий справочник: кому принадлежат бренды из каталога «Магнита».</p>
       <p>Данные обновлены {{ data_date }}</p></div>
     <div><b>Разделы</b>
       <a href="/companies/">Компании</a>

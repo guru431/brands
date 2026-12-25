@@ -19,6 +19,7 @@
   function width() {
     return view.classList.contains("zoomed") ? svg.getBoundingClientRect().width : fitWidth();
   }
+  if (narrow.addEventListener) narrow.addEventListener("change", function (ev) { if (ev.matches) fit(); });
   function fit() {
     view.classList.remove("zoomed");
     svg.style.width = "";

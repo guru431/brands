@@ -1,4 +1,14 @@
 # Сгенерировано brands.site при сборке — ручные правки затрутся следующей выкладкой.
+Options -Indexes
+<FilesMatch "^\.|^publish-manifest\.json$">
+Require all denied
+</FilesMatch>
+<IfModule mod_headers.c>
+Header always set X-Content-Type-Options "nosniff"
+Header always set X-Frame-Options "DENY"
+Header always set Referrer-Policy "strict-origin-when-cross-origin"
+Header always set Content-Security-Policy "connect-src 'self' https://world.openfoodfacts.org; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+</IfModule>
 AddDefaultCharset utf-8
 AddType text/javascript .js
 AddCharset utf-8 .css .csv .js .json .txt .xml
@@ -8,7 +18,7 @@ AuthType Basic
 AuthName "ktovladeet"
 AuthUserFile {{ site.htpasswd_path }}
 Require valid-user
-Header set X-Robots-Tag "noindex, nofollow"
+Header always set X-Robots-Tag "noindex, nofollow"
 {% endif %}
 <IfModule mod_expires.c>
 ExpiresActive On

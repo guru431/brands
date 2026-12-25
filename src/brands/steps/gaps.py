@@ -14,9 +14,9 @@ from brands.evidence import (mention_tokens, mentions_any, names_every_word, nam
                              quote_ref, registrable_domain, verify_quote)
 from brands.http import FetchError, RobotsDenied
 from brands.llm import MAX_TEXT, ExtractedClaim, LlmBadOutput, LlmError, extract_ownership
-from brands.norm import searchable_name
+from brands.norm import org_forms, searchable_name
 from brands.owner_pages import OwnerPage, by_org
-from brands.persons import foreign_holder_is_org
+from brands.persons import find_leaks, foreign_holder_is_org, is_individual
 from brands.sources.egrul import EgrulError, EgrulLimit
 
 GAP_ENDS = ("end:foreign_untraced", "end:ao_not_disclosed", "end:not_researched")
@@ -114,14 +114,38 @@ def by_group(claim: ExtractedClaim, page: OwnerPage) -> ExtractedClaim:
     return replace(claim, object_name=name, object_country=country)
 
 
+_LISTING = re.compile(r"\b(?:бирж\w*|торгу\w*|обраща\w*|листинг\w*|listed|exchange|ticker|ipo|lse|moex|nyse|nasdaq)\b", re.I)
+_MARKERS = {
+    "state": re.compile(r"\b(?:государств\w*|рф|росимуществ\w*|муницип\w*|state-owned|government)\b", re.I),
+    "fund": re.compile(r"\b(?:\w*пиф|паев\w*|фонд\w*|fund)\b", re.I),
+}
+
+
+def _is_ru(claim: ExtractedClaim) -> bool:
+    if claim.object_country:
+        return claim.object_country == "RU"
+    if org_forms(claim.object_name):
+        return True
+    return bool(re.search("[а-яё]", claim.object_name, re.I)) and not foreign_holder_is_org(claim.object_name)
+
+
 def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_site: bool = False,
            group: str | None = None) -> bool:
     """Правила приёма утверждения LLM (цитата, физлица, признак юрлица); те же — при перепроверке (recheck).
     own_site — страница на собственном сайте юрлица: его называет сам сайт, цитата может его не называть.
     group — группа, чей отчёт перечисляет юрлицо среди дочерних (после by_group): владельца называет сам документ,
     цитата — строка списка — может его не называть."""
-    if claim.object_type == "person":
+    if claim.object_type == "person" or is_individual(claim.object_name) or find_leaks([claim.object_name]):
         return False
+    if claim.relation != "listed" and claim.object_type == "company" and not claim.object_name:
+        return False
+    if claim.relation != "listed" and claim.object_type == "company" and claim.object_name != group:
+        if _is_ru(claim):
+            marker = r"\b(?:компани[яиюе]|групп[ауые])\s+[«\"]?" if own_site else r"\bкомпани[яиюе]\s+[«\"]?"
+            if not org_forms(claim.object_name) and not re.search(marker + re.escape(claim.object_name), claim.quote, re.I):
+                return False
+        elif not foreign_holder_is_org(claim.object_name):
+            return False
     percentage = r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:%|процент\w*|percent\b)"
     if claim.share is not None:
         clauses = _CLAUSES.split(claim.quote)
@@ -139,7 +163,8 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
     elif not any(verify_quote(claim.quote, text, mentions=[n]) for n in subject_names):
         return False
     if claim.relation == "listed":  # биржа материнской компании не переходит к дочке с общим словом в названии
-        return names_in_full(claim.quote, subject_names)
+        return (names_in_full(claim.quote, subject_names) and bool(_LISTING.search(claim.quote))
+                and not _WITHDRAWAL.search(claim.quote))
     if claim.relation == "owner_ended":
         return (claim.object_type == "company" and bool(_WITHDRAWAL.search(claim.quote))
                 and names_in_full(claim.quote, subject_names) and names_in_full(claim.quote, [claim.object_name]))
@@ -149,10 +174,9 @@ def accept(claim: ExtractedClaim, text: str, subject_names: list[str], *, own_si
             return False
         if group and claim.object_name == group:
             return True
-        if claim.object_country != "RU" and not foreign_holder_is_org(claim.object_name):
-            return False  # нет признака юрлица — возможно, человек (спецификация, 3.6)
         return bool(claim.object_name) and names_every_word(claim.quote, claim.object_name)
-    return True
+    marker = _MARKERS.get(claim.object_type)
+    return bool(marker and marker.search(claim.quote) and not _WITHDRAWAL.search(claim.quote))
 
 
 def extract(llm, org: sqlite3.Row, page: OwnerPage, text: str, names: list[str]) -> tuple[list[ExtractedClaim], int]:
@@ -172,7 +196,7 @@ def extract(llm, org: sqlite3.Row, page: OwnerPage, text: str, names: list[str])
 
 
 def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, source_id: int, ru_target: str | None,
-           stated: dict) -> bool:
+           stated: dict, companies: dict) -> bool:
     """stated — что утверждает чтение (store.reread): (субъект, отношение, объект) → доля."""
     subject, ref = store.ref("org", org["id"]), quote_ref(claim.quote)
     if claim.relation == "listed":
@@ -183,7 +207,7 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
         stated[(subject, "chain_end", f"end:{claim.object_type}")] = claim.share
         return bool(store.add_claim(con, subject=subject, relation="chain_end", obj=f"end:{claim.object_type}",
                                     source_id=source_id, method="llm", quote=ref, share_exact=claim.share))
-    if claim.object_country == "RU":
+    if _is_ru(claim):
         target = ru_target
     else:
         matches = store.foreign_org_matches(con, claim.object_name, claim.object_country)
@@ -196,34 +220,46 @@ def _write(con: sqlite3.Connection, org: sqlite3.Row, claim: ExtractedClaim, sou
         else:
             target = store.upsert_org(con, store.Org(
                 id=store.foreign_org_id(country=claim.object_country, name=claim.object_name),
-                name=claim.object_name, name_en=claim.object_name, kind="foreign", country=claim.object_country))
+                name=claim.object_name, name_en=None if re.search("[а-яё]", claim.object_name, re.I) else claim.object_name,
+                kind="foreign", country=claim.object_country))
     if target is None or target == org["id"]:
         return False
     if claim.relation == "owner_ended":
         con.execute("INSERT OR REPLACE INTO page_withdrawal(subject, object, source_id, valid_from) VALUES (?, ?, ?, ?)",
                     (subject, store.ref("org", target), source_id, effective_date(claim)))
         return True
-    stated[(subject, "owner", store.ref("org", target))] = claim.share
-    return bool(store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", target),
-                                source_id=source_id, method="llm", quote=ref, share_exact=claim.share,
-                                valid_from=effective_date(claim)))
+    companies.setdefault(target, []).append(claim)
+    return False
 
 
-def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, accepted: list[ExtractedClaim],
-         resolve_ru) -> int:
-    """Принятые утверждения страницы — одной транзакцией; так же пишет перепроверка (recheck). Копия страницы не
-    сохраняется: в source — адрес и sha256 текста. Возвращает число записанных. Та же версия страницы прежние
-    опровержения не снимает, если чтение не повторило утверждение с той же долей (store.reread)."""
+def aggregate_ends(claims):
+    other = [c for c in claims if c.relation != "owner" or c.object_type not in _MARKERS]
+    for kind in _MARKERS:
+        group = [c for c in dict.fromkeys(claims) if c.relation == "owner" and c.object_type == kind]
+        if group:
+            shares = [c.share for c in group]
+            total = round(sum(shares), 4) if None not in shares else None
+            other.append(replace(group[0], share=total if total is not None and total <= 100 else None))
+    return other
+
+
+def page_content(con, page, text):
     content = text.encode("utf-8")
     # При смене типа документа оставляем старый источник для уже принятых сборок.
     digest = hashlib.sha256(content).hexdigest()
     former = con.execute("SELECT kind FROM source WHERE url = ? AND content_sha256 = ?", (page.url, digest)).fetchone()
     if former and former["kind"] != page.kind:
         content = page.kind.encode("ascii") + b"\0" + content
+    return content
+
+
+def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, accepted: list[ExtractedClaim],
+         resolve_ru) -> int:
+    content = page_content(con, page, text)
     targets = {}
     if resolve_ru:
         for claim in accepted:
-            if claim.object_type == "company" and claim.relation in ("owner", "owner_ended") and claim.object_country == "RU":
+            if claim.object_type == "company" and claim.relation in ("owner", "owner_ended") and _is_ru(claim):
                 name = searchable_name(claim.object_name, claim.quote)
                 if name not in targets:
                     try:
@@ -233,24 +269,36 @@ def save(con: sqlite3.Connection, org: sqlite3.Row, page: OwnerPage, text: str, 
     with tx(con), store.reread(con, page.url, content) as stated:
         source_id = store.add_source(con, url=page.url, kind=page.kind, publisher=registrable_domain(page.url),
                                      content=content)
-        return sum(int(_write(con, org, claim, source_id,
-                              targets.get(searchable_name(claim.object_name, claim.quote)), stated))
-                   for claim in accepted)
+        companies = {}
+        written = sum(int(_write(con, org, claim, source_id,
+                                 targets.get(searchable_name(claim.object_name, claim.quote)), stated, companies))
+                      for claim in aggregate_ends(accepted))
+        subject = store.ref("org", org["id"])
+        for target, mentions in companies.items():
+            share = store.document_share(c.share for c in mentions)
+            best = next((c for c in mentions if c.share == share), mentions[0])
+            obj = store.ref("org", target)
+            stated[(subject, "owner", obj)] = share
+            written += int(bool(store.add_claim(con, subject=subject, relation="owner", obj=obj, source_id=source_id,
+                                                method="llm", quote=quote_ref(best.quote), share_exact=share,
+                                                valid_from=effective_date(best))))
+        return written
 
 
 def note_page(con: sqlite3.Connection, org_id: str, url: str, outcome: str, detail: str = "",
-              truncated: bool = False) -> None:
-    """Итог чтения страницы — в owner_page_check (последний на пару юрлицо + адрес). detail — без текста страницы."""
+              truncated: bool = False, *, digest: str | None = None, empty: bool = False) -> None:
+    now = clock.now_iso()
     with tx(con):
+        if digest:
+            con.execute("INSERT OR REPLACE INTO owner_page_version(org_id, url, sha, checked_at, empty) "
+                        "VALUES (?, ?, ?, ?, ?)", (org_id, url, digest, now, empty))
         con.execute("INSERT INTO owner_page_check(org_id, url, checked_at, outcome, detail, truncated) "
                     "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(org_id, url) DO UPDATE SET checked_at = excluded.checked_at, "
                     "outcome = excluded.outcome, detail = excluded.detail, truncated = excluded.truncated",
-                    (org_id, url, clock.now_iso(), outcome, detail, int(truncated)))
+                    (org_id, url, now, outcome, detail, int(truncated)))
 
 
-def _has_claims(con: sqlite3.Connection, org: sqlite3.Row, url: str, text: str) -> bool:
-    """У этой версии страницы есть утверждения о юрлице: та же версия при повторном чтении новых строк не даёт."""
-    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _has_claims(con: sqlite3.Connection, org: sqlite3.Row, url: str, sha: str) -> bool:
     row = con.execute("SELECT 1 FROM claim c JOIN source s ON s.id = c.source_id WHERE c.subject = ? AND s.url = ? "
                       "AND s.content_sha256 = ?", (store.ref("org", org["id"]), url, sha)).fetchone()
     return row is not None
@@ -286,10 +334,7 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
         counts["errors"] += 1
         return done(False, "llm_error", type(exc).__name__, truncated)
     counts["rejected"] += rejected
-    with tx(con):
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        con.execute("INSERT OR REPLACE INTO owner_page_version VALUES (?, ?, ?, ?)",
-                    (org["id"], page.url, digest, clock.now_iso()))
+    digest = hashlib.sha256(page_content(con, page, text)).hexdigest()
     written = 0
     if accepted:
         try:
@@ -300,8 +345,10 @@ def _read_page(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) 
             counts["errors"] += 1
             return done(False, "error", f"ЕГРЮЛ: {type(exc).__name__}", truncated)
         counts["claims"] += written
-    outcome = "claims" if written or accepted and _has_claims(con, org, page.url, text) else "no_claims"
-    return done(True, outcome, f"принято {len(accepted)}, записано {written}, отвергнуто {rejected}", truncated)
+    outcome = "claims" if written or accepted and _has_claims(con, org, page.url, digest) else "no_claims"
+    detail = f"принято {len(accepted)}, записано {written}, отвергнуто {rejected}"
+    note_page(con, org["id"], page.url, outcome, detail, truncated, digest=digest, empty=not accepted and not rejected)
+    return True
 
 
 def _read_safely(con, org, page: OwnerPage, http, llm, names, counts, resolve_ru) -> bool:

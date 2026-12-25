@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS brand (
     name TEXT NOT NULL,
     norm TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'maker' CHECK (kind IN ('maker', 'private_label')),
-    tm_checked_at TEXT,
+    tm_checked_at TEXT, -- резерв для совместимости
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS brand_alias (
@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS claim (
         ('uses_trademark', 'holder', 'manufacturer', 'owner', 'sold_in', 'chain_end')),
     object TEXT NOT NULL,
     share_exact REAL,
-    share_min REAL,
+    share_min REAL, -- границы доли зарезервированы для совместимости
     share_max REAL,
     valid_from TEXT,
     valid_to TEXT,
@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS owner_page_version (
     org_id TEXT NOT NULL REFERENCES org(id),
     url TEXT NOT NULL,
     sha TEXT NOT NULL,
+    empty INTEGER NOT NULL DEFAULT 0,
     checked_at TEXT NOT NULL,
     PRIMARY KEY (org_id, url)
 );
@@ -208,7 +209,7 @@ CREATE TABLE IF NOT EXISTS published_edge (
     relation TEXT NOT NULL,
     object TEXT NOT NULL,
     share_exact REAL,
-    share_min REAL,
+    share_min REAL, -- границы доли зарезервированы для совместимости
     share_max REAL,
     valid_from TEXT,
     level TEXT NOT NULL CHECK (level IN ('registry', 'company_report', 'press', 'unconfirmed')),
@@ -302,7 +303,7 @@ CREATE TABLE IF NOT EXISTS step_run (
 );
 -- Пояснения ГИР БО (шаг girbo, этап 2Б): когда юрлицо проверено, какой годовой отчёт прочитан (период и id
 -- корректировки) и итог последней проверки. failures — сбоев чтения подряд, error — последний из них; checked_at
--- пуст, пока были только сбои. Отдельная таблица, а не столбцы org: миграций нет, CREATE TABLE IF NOT EXISTS добавит
+-- пуст, пока были только сбои. Отдельная таблица, а не столбцы org: CREATE TABLE IF NOT EXISTS добавит
 -- её и в боевую базу.
 CREATE TABLE IF NOT EXISTS girbo_check (
     org_id TEXT PRIMARY KEY REFERENCES org(id),

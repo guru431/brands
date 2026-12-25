@@ -213,6 +213,10 @@ def chain_view(d: Data, chain: dict, brand_ref: str) -> dict:
                      for t in evidence.get("transfers", [])]
         steps.append({**step_view(d, s, top.get("country")), **d.edge(subject, relation, s["ref"]),
                       "declarations": evidence.get("declarations", []), "transfers": transfers})
+        if s.get("combined"):
+            steps[-1].update(label="Суммарный контроль", edge=None, rechecked="",
+                             note="Голоса участников: " + ", ".join(
+                                 f"{d.name(x['ref'])} {text.pct(x['share'])}" for x in s["combined"]))
         if s["kind"] != "end":
             subject = s["ref"]
     if not steps or steps[-1]["kind"] != "end" or chain.get("stop_reason") or chain.get("conflict"):
@@ -417,6 +421,7 @@ def answer_basis(brand: dict) -> dict:
     не доказывает права на марку) и «совместное владение». Одни и те же у карточки бренда, сравнения
     (explore.brand_graph) и сканера (scan.scan_index)."""
     return {"as_of": text.ru_date(brand["as_of"]), "stale": brand["stale"],
+            "conflict": any(c.get("conflict") for c in brand["chains"]),
             "by_maker": any(c["start"] == "manufacturer" for c in brand["chains"]),
             "joint": any(c["joint"] for c in brand["chains"])}
 
@@ -443,7 +448,6 @@ def brand_page(d: Data, brand: dict, base: str) -> dict:
     owner = owner_card(d, tops[0]) if tops else None
     answer, basis = {"owners": owners, **answer_basis(brand)}, _basis(brand["chains"], chains)
     starts = {c["start"] for c in brand["chains"] if c.get("top")}
-    answer["conflict"] = any(c.get("conflict") for c in brand["chains"])
     answer["label"] = ("Группы по изготовителю и правообладателю" if len(starts) > 1 else
                        ("Группы производителей по этикетке" if len(owners) > 1 else "Группа производителя по этикетке")
                        if starts == {"manufacturer"} else
@@ -549,7 +553,9 @@ def _children(d: Data, ref: str) -> list[tuple[str, float | None]]:
     out = []
     for child in d.orgs.get(ref, {}).get("children", []):
         edge = next((o for o in d.orgs.get(child, {}).get("owners", []) if o["ref"] == ref), None)
-        if edge and edge["level"] != "unconfirmed":
+        if d.orgs.get(child, {}).get("combined_parent") == ref:
+            out.append((child, None))
+        elif edge and edge["level"] != "unconfirmed":
             out.append((child, edge["share"]))
     return sorted(out, key=lambda c: (d.name(c[0]).casefold(), c[0]))
 
@@ -800,7 +806,8 @@ def data_view(manifest: dict) -> dict:
     span = manifest["chains_checked"]
     first, last = text.ru_date(span["from"]), text.ru_date(span["to"])
     return {"schema": manifest["schema"], "build": manifest["build_id"], "date": text.ru_date(manifest["data_date"]),
-            "id": manifest.get("dataset_id"),
+            "id": manifest.get("dataset_id"), "quality": manifest["quality"],
+            "ends": {text.END_LABELS[k]: n for k, n in manifest["quality"]["ends"].items()},
             "shelf": text.ru_date(manifest["shelf_date"]),
             "chains": "" if not first else first if first == last else f"с {first} по {last}",
             "files": [{"name": f["name"], "size": _size(f["bytes"]), "sha256": f["sha256"],
@@ -953,7 +960,7 @@ def home_page(d: Data, base: str) -> dict:
                           "niches": [niche_tile(d, n) for n in market.niches_of(d, c["id"])]}
                          for c in roots if market.niches_of(d, c["id"])],
         "path": "/", "title": "Кому принадлежат бренды с полок магазинов",  # « — Кто владеет» добавляет base.html
-        "description": "Цепочки владения брендами с полок российских сетей: от бренда до верхнего владельца, "
+        "description": "Цепочки владения брендами по каталогу «Магнита»: от бренда до верхнего владельца, "
                        "с источником и датой у каждого звена.",
         "examples": [{**brand_link(d, b["id"]), "owners": ", ".join(d.name(t) for t in b["tops"])} for b in examples],
         "categories": _catalog(d),
@@ -984,11 +991,15 @@ def map_page(d: Data, base: str) -> dict:
     """Карта владельцев: все группы деревьями на одном листе, бренды без владельца — отдельным полем."""
     sheet = ownermap.sheet(d)
     entries = ownermap.index(sheet)
+    groups = {o["slug"]: o for o in d.orgs.values()}
     for entry in entries:
-        if entry["t"] == "b":
+        if entry["t"] == "g":
+            org = groups[entry["k"]]
+            labels = [entry["n"], org["name"], org.get("name_en")]
+        else:
             brand = d.brands[entry["k"]]
             labels = [brand["name"], brand.get("original_name") or brand["name"], *brand["aliases"]]
-            entry["aliases"] = list(dict.fromkeys(v for label in labels for v in text.search_variants(label)))
+        entry["aliases"] = list(dict.fromkeys(v for label in labels if label for v in text.search_variants(label)))
     fresh = sum(1 for b in d.brands.values() if b["shelf"])
     counts = f"{text.plural(len(sheet['trees']), OWNERS)} и {text.plural(len(d.brands), BRANDS)} в справочнике"
     counts += f", на полке — {text.plural(fresh, BRANDS)}"

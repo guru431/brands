@@ -5,7 +5,7 @@ from brands import config, countries
 from brands.http import Http
 from brands.sources.egrul import Egrul
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.live
 
 
 def test_live_extract_and_search(tmp_path):

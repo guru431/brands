@@ -165,3 +165,15 @@ def test_unchanged_extract_does_not_add_a_source(con, settings):
     con.execute("UPDATE org SET owners_checked_at = NULL")
     owners.run(con, fake, settings)
     assert con.execute("SELECT COUNT(*) FROM source WHERE publisher = 'egrul'").fetchone()[0] == 1
+
+
+def test_old_minority_and_self_stake_without_control_are_not_current(con, settings):
+    from brands.steps import girbo
+
+    org(con, "5000000001")
+    text = egrul_text("5000000001", 'АКЦИОНЕРНОЕ ОБЩЕСТВО "ТЕСТ"', 'АО "ТЕСТ"', register_holder=True,
+                      participants=[("ru", "5000000002", "1000000000003", "ООО Доля", 30),
+                                    ("ru", "5000000001", "1000000000001", "АО Тест", 60)])
+    owners.run(con, FakeEgrul(companies={"5000000001": text}), settings)
+    assert claims(con, "org:ru:5000000001") == [("chain_end", "end:ao_not_disclosed", None)]
+    assert [r["inn"] for r in girbo.target_orgs(con)] == ["5000000001"]

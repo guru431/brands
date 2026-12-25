@@ -263,6 +263,7 @@
     if (answer.as_of) p.appendChild(el("span", "tag asof", "По данным на " + answer.as_of));
     if (answer.stale) p.appendChild(el("span", "tag stale", "устарело"));
     if (answer.by_maker) p.appendChild(el("span", "tag", "по производителю"));
+    if (answer.conflict) p.appendChild(el("span", "tag stale", "источники расходятся"));
     if (answer.joint) p.appendChild(el("span", "tag", "совместное владение"));
     return p;
   }
@@ -408,6 +409,10 @@
     }
     SIDES.forEach(function (s) {
       var ans = graphs[s[0]].answer;
+      if (ans && ans.conflict) {
+        ui.notes.appendChild(el("p", "note", "Источники расходятся в том, кто контролирует компанию в цепочке «" +
+                                brandName(s[0]) + "». Верхний владелец этой цепочки не установлен."));
+      }
       if (ans && ans.stale) {
         ui.notes.appendChild(el("p", "note", "Данные о «" + brandName(s[0]) + "» устарели (по данным на " + ans.as_of +
                                             "): звенья цепочки давно не перепроверялись."));

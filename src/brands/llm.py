@@ -80,7 +80,7 @@ class Llm:
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
         try:
-            fetched = self.http.post_json(self.url, payload, headers={"Authorization": f"Bearer {self.key}"})
+            fetched = self.http.post_json(self.url, payload, gateway=True, headers={"Authorization": f"Bearer {self.key}"})
         except FetchError as exc:
             raise LlmError(str(exc)) from exc
         if fetched.status != 200:

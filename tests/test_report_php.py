@@ -33,15 +33,15 @@ def box(tmp_path, php_worker):
     reports = tmp_path / "reports"
     (reports / "new").mkdir(parents=True)  # жалобы — в подкаталоге: шаг reports не забирает из корня rrsync
     ids = tmp_path / "ids.txt"
-    ids.write_text(f"{EDGE}\nffffffffffffffff\n", encoding="utf-8")
+    ids.write_text(f"build=12\n{EDGE}\nffffffffffffffff\n", encoding="utf-8")
 
-    def payload(post, method, ip, raw):
-        return json.dumps({"server": {"REQUEST_METHOD": method, "REMOTE_ADDR": ip},
+    def payload(post, method, ip, raw, headers=None):
+        return json.dumps({"server": {"REQUEST_METHOD": method, "REMOTE_ADDR": ip, **(headers or {})},
                            "post": post, "post_b64": {k: base64.b64encode(v).decode() for k, v in raw.items()},
                            "reports": str(reports), "ids": str(ids), "now": NOW})
 
-    def call(post, *, method="POST", ip="203.0.113.7", raw=None, php_options=None):
-        data = payload(post, method, ip, raw or {})
+    def call(post, *, method="POST", ip="203.0.113.7", raw=None, php_options=None, headers=None):
+        data = payload(post, method, ip, raw or {}, headers)
         if php_options is not None:  # для проверки stderr и настроек PHP нужен отдельный процесс
             result = subprocess.run([PHP, "-n", *php_options, RUNNER], input=data, capture_output=True,
                                     text=True, encoding="utf-8", timeout=20)
@@ -91,7 +91,7 @@ def test_valid_report_is_written_without_ip(box):
     assert files(box.reports) == []
     (path,) = files(box.reports / "new")
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data == {"edge": EDGE, "what": "owner", "note": "Компания продана\nв 2025 году",
+    assert data == {"build": 12, "edge": EDGE, "what": "owner", "note": "Компания продана\nв 2025 году",
                     "received_at": "2026-10-08T12:00:00Z"}
     rate = "".join(p.name + p.read_text(encoding="utf-8") for p in (box.reports / ".rate").iterdir())
     assert "203.0.113.7" not in rate and "203.0.113.7" not in path.read_text(encoding="utf-8")
@@ -160,7 +160,7 @@ def test_unusable_ip_counter_does_not_publish_report(box):
     assert (box.reports / ".rate" / "20261008-all").read_text(encoding="utf-8") == "4"
 
 
-@pytest.mark.integration  # 12 процессов PHP: под нагрузкой >1 с
+@pytest.mark.slow  # 12 процессов PHP: под нагрузкой >1 с
 def test_parallel_requests_do_not_pass_the_limit(box):
     # проверка и увеличение счётчика — под одной блокировкой: одновременные запросы не проходят сверх лимита
     day_total(box, 199)
@@ -171,7 +171,7 @@ def test_parallel_requests_do_not_pass_the_limit(box):
     assert (box.reports / ".rate" / "20261008-all").read_text(encoding="utf-8") == "200"
 
 
-@pytest.mark.integration  # 12 процессов PHP: под нагрузкой >1 с
+@pytest.mark.slow  # 12 процессов PHP: под нагрузкой >1 с
 def test_first_parallel_requests_share_one_salt(box):
     # соли ещё нет: одновременные первые запросы с одного адреса создают одну соль и один счётчик — лимит держится
     results = box.parallel({"e": EDGE, "what": "share"}, ["203.0.113.7"] * 12)
@@ -207,3 +207,25 @@ def test_missing_reports_dir_is_503(box):
 def test_missing_inbox_subdir_is_503(box):
     (box.reports / "new").rmdir()
     assert box({"e": EDGE, "what": "owner"})[0] == 503
+
+
+@pytest.mark.parametrize("build,code", [("12", 303), ("9", 303), ("13", 400), ("no", 400)])
+def test_report_build(box, build, code):
+    assert box({"e": EDGE, "what": "owner", "build": build})[0] == code
+    if code == 303:
+        assert json.loads(files(box.reports / "new")[0].read_text(encoding="utf-8"))["build"] == int(build)
+
+
+def test_array_fields_and_cross_site_rejected(box):
+    valid = {"e": EDGE, "what": "owner"}
+    for key in ["e", "what", "note", "website", "build"]:
+        assert box({**valid, key: ["x"]}, php_options=[])[0] == 400
+        assert not box.stderr
+    assert box(valid, headers={"HTTP_SEC_FETCH_SITE": "cross-site"})[0] == 403
+    assert box(valid, headers={"HTTP_ORIGIN": "https://other.invalid", "HTTP_HOST": "site.invalid"})[0] == 403
+
+
+def test_ipv6_limit_is_shared_by_prefix(box):
+    for i in range(6):
+        assert box({"e": EDGE, "what": "owner"}, ip=f"2001:db8::{i}")[0] == (303 if i < 5 else 429)
+    assert box({"e": EDGE, "what": "owner"}, ip="2001:db8:0:1::1")[0] == 303

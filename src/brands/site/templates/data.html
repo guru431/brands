@@ -25,7 +25,27 @@
   </table>
   </div>
 
+  <h2>Полнота и качество данных</h2>
+  {% set q = dataset.quality %}
+  <table>
+    <thead><tr><th>Откуда начинается цепочка</th><th>Марки</th><th>Свежие товары</th></tr></thead>
+    <tbody>{% for key, label in [('trademark', 'Товарный знак'), ('manufacturer', 'Изготовитель'),
+      ('new_section', 'Изготовитель по этикетке другой марки'), ('none', 'Цепочки нет')] %}
+      <tr><td>{{ label }}</td><td>{{ q.basis[key].brands }}</td><td>{{ q.basis[key]["items"] }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  <p>Если хотя бы одна связь с изготовителем косвенная, марка попадает в строку сопоставлений по другой марке.
+     Каждую марку и каждый товар считаем один раз.</p>
+  <p>Из {{ q.links }} звеньев цепочек у {{ q.stale }} проверка старше {{ q.stale_days }} дней
+     ({{ (q.stale_ratio * 100)|round(1) }}%). Спорный контроль встречается у {{ q.conflicts }} марок.</p>
+  <p>Ниш в каталоге «Магнита» — {{ q.niches }}. Полностью пройдено {{ q.complete }}, частично — {{ q.partial }},
+     без обхода — {{ q.niches - q.complete - q.partial }}.</p>
+  {% if dataset.ends %}<h3>Где заканчиваются цепочки</h3>
+  <ul>{% for reason, count in dataset.ends.items() %}<li>{{ reason }} — {{ count }}</li>{% endfor %}</ul>{% endif %}
   <h2>Как читать</h2>
+  <p>В <code>categories.csv</code> указаны разделы, ниши, полнота обхода и число товаров.
+     В <code>changes.csv</code> собраны последние 500 изменений. Колонки <code>before</code>,
+     <code>after</code> и <code>names</code> содержат JSON.</p>
   <ul>
     {% for rule in dataset.rules %}<li>{{ rule }}</li>{% endfor %}
   </ul>
@@ -48,18 +68,21 @@ with open("brands.csv", encoding="utf-8", newline="") as fh:
 </code></pre>
 
   <h2>Как проверить доли полки</h2>
-  <p>Выберите код ниши в shelf.csv. Товары марки делятся между её группами поровну. Товары без группы тоже входят в общее число.</p>
+  <p>Выберите код ниши или раздела в categories.csv. Доля полки показывает часть свежих товаров каталога «Магнита». Товары марки делятся между её группами поровну. Товары без группы тоже входят в общее число.</p>
 <pre><code>import csv
 from collections import Counter
 from fractions import Fraction
 
-category = "juice"
+category = "drinks"
+with open("categories.csv", encoding="utf-8", newline="") as f:
+    categories = list(csv.DictReader(f))
+included = {category} | {r["id"] for r in categories if r["parent_id"] == category}
 with open("brands.csv", encoding="utf-8", newline="") as f:
     brands = {r["id"]: r for r in csv.DictReader(f)}
 counts, total = Counter(), 0
 with open("shelf.csv", encoding="utf-8", newline="") as f:
     for row in csv.DictReader(f):
-        if row["category_id"] != category:
+        if row["category_id"] not in included:
             continue
         n = int(row["items"])
         total += n

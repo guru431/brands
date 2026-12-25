@@ -39,7 +39,7 @@ def test_hidden_sources_are_counted_in_russian(n, shown):
     assert f"<summary>{shown}</summary>" in page
 
 
-@pytest.mark.integration  # Полная запись всех страниц: под нагрузкой >1 с
+@pytest.mark.slow  # Полная запись всех страниц: под нагрузкой >1 с
 def test_build_writes_pages(export_dir, settings):
     counts = build.build(export_dir, site_with(settings, public=False))
     out = settings.site.out_dir
@@ -55,7 +55,7 @@ def test_build_writes_pages(export_dir, settings):
 
 def test_brand_card_reads_without_js(site_out):
     page = html(site_out, "/brand/dobryy/")
-    body = page.split("<main>", 1)[1].split("</main>", 1)[0]
+    body = page.split('<main id="main" tabindex="-1">', 1)[1].split("</main>", 1)[0]
     assert "<script" not in body
     assert "Coca-Cola HBC AG" in body and "Публичная компания, акции обращаются на бирже" in body
     assert "Кому принадлежит «Добрый»" in page and 'class="badge lvl-registry"' in body
@@ -80,11 +80,8 @@ def test_closed_site_is_noindex_everywhere(site_out):
     assert "Ошибка в этом звене?" in about and "mailto:" not in about
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
-def test_public_site_indexes_only_strong_pages(export_dir, settings):
-    site = site_with(settings, public=True, contact_email="errors@ktovladeet.ru")
-    build.build(export_dir, site)
-    out = site.out_dir
+def test_public_site_indexes_only_strong_pages(site_out_public):
+    out = site_out_public
     about = html(out, "/about/")
     assert "Ошибка в этом звене?" in about and 'href="mailto:errors@ktovladeet.ru"' in about
     assert "noindex" not in html(out, "/brand/dobryy/")
@@ -120,7 +117,7 @@ def test_internal_links_resolve(site_out):
     assert broken_links(site_out) == []
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_category_removed_from_config_leaves_no_broken_links(con, settings):
     export_dir = make_export(con, settings)
     removed = dataclasses.replace(settings, categories={c: value for c, value in settings.categories.items() if c != "water"})
@@ -129,7 +126,7 @@ def test_category_removed_from_config_leaves_no_broken_links(con, settings):
     assert broken_links(settings.site.out_dir) == []
 
 
-@pytest.mark.integration  # Две полные сборки и сравнение файлов: под нагрузкой >1 с
+@pytest.mark.slow  # Две полные сборки и сравнение файлов: под нагрузкой >1 с
 def test_same_export_gives_same_bytes(export_dir, settings, tmp_path):
     build.build(export_dir, settings.site, tmp_path / "a")
     build.build(export_dir, settings.site, tmp_path / "b")
@@ -138,7 +135,7 @@ def test_same_export_gives_same_bytes(export_dir, settings, tmp_path):
     assert a == b
 
 
-@pytest.mark.integration  # Два полных цикла выгрузки/сайта и сравнение всех файлов: >1 с
+@pytest.mark.slow  # Два полных цикла выгрузки/сайта и сравнение всех файлов: >1 с
 def test_nightly_build_without_changes_gives_same_bytes(con, settings, tmp_path):
     """Новая сборка через сутки на тех же данных: built_at другой, а файлы сайта те же — rsync ничего не переносит."""
     export_dir = make_export(con, settings)
@@ -163,7 +160,7 @@ def test_all_brands_link_needs_group_page(d, settings, tmp_path):
     assert 'href="None"' not in page and "всего 22" in page
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_external_links_only_http(export_dir, settings):
     sources = json.loads((export_dir / "sources.json").read_text(encoding="utf-8"))
     for s in sources:
@@ -182,7 +179,7 @@ def test_external_links_only_http(export_dir, settings):
     assert "№ 999001" in html(out, "/company/7701215046/")
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_methodology_uses_stale_days_from_settings(con, settings):
     settings = dataclasses.replace(settings, stale_days=45)
     build.build(make_export(con, settings), settings.site)
@@ -203,15 +200,15 @@ def test_names_are_escaped(site_out):
     assert NASTY_NAME in {doc["n"] for doc in index}  # в JSON название как есть: поиск выводит его через textContent
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
-def test_site_has_no_person_leaks(export_dir, settings, con):
-    build.build(export_dir, settings.site)
-    texts = [p.read_text(encoding="utf-8") for p in settings.site.out_dir.rglob("*")
+def test_site_has_no_person_leaks(site_out, _site_snapshot):
+    texts = [p.read_text(encoding="utf-8") for p in site_out.rglob("*")
              if p.is_file() and p.suffix in (".html", ".json", ".xml", ".txt", ".csv")]
-    assert find_leaks(texts + db.dump_text(con)) == []
+    from contextlib import closing
+    with closing(db.read_only(_site_snapshot.db_path)) as con:
+        assert find_leaks(texts + db.dump_text(con)) == []
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_site_builds_from_export_without_chains(con, settings):
     store.upsert_brand(con, "Пустой", "water")
     add(con, "brand:pustoy", "sold_in", "retailer:magnit", "retailer", "magnit.ru", "p")
@@ -230,7 +227,7 @@ def test_site_builds_from_export_without_chains(con, settings):
     assert ids == "build=1\n" + resolve.edge_id("brand:pustoy|sold_in|retailer:magnit") + "\n"
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_rebuild_replaces_stale_files(export_dir, settings):
     out = settings.site.out_dir
     (out / "brand" / "gone").mkdir(parents=True)
@@ -308,7 +305,7 @@ def test_brand_page_market_blocks(site_out):
     assert "Место в группе" not in html(site_out, "/brand/pustoy/")
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_site_without_shelf_items_has_no_market_blocks(con, settings):
     store.upsert_brand(con, "Пустой", "water")
     add(con, "brand:pustoy", "sold_in", "retailer:magnit", "retailer", "magnit.ru", "p")
@@ -330,7 +327,7 @@ def test_site_without_shelf_items_has_no_market_blocks(con, settings):
     assert "а не доля продаж" not in owner_map and 'class="note"' not in owner_map and "Пустой" in owner_map
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_site_with_owners_but_without_shelf_items(con, settings):
     """Цепочки и владельцы есть, товаров нет ни у кого: сайт собирается в запасном виде, без делений на ноль."""
     export_dir = make_export(con, settings)
@@ -353,7 +350,7 @@ def block(page: str, heading: str) -> str:
     return page[start:page.index("</section>", start)]
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_every_block_with_shares_explains_shelf_share(export_dir, settings):
     """Спецификация сайта 3, критерий 3: пояснение стоит у каждого блока с долями, а не одно на страницу."""
     path = export_dir / "brands.json"
@@ -378,7 +375,7 @@ def test_every_block_with_shares_explains_shelf_share(export_dir, settings):
         assert note in after_kpis[:after_kpis.index("<section")]
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_niche_page_shows_sample_and_warns_before_shares(export_dir, settings):
     """Блок «Выборка»: магазины, дата обхода и дата проверки цепочек раздельно, не рынок России; неполный обход и
     смена состава выборки — пояснение до долей. Ниша без итогов обхода (база до них) собирается с «итогов ещё нет»."""
@@ -403,7 +400,7 @@ def test_niche_page_shows_sample_and_warns_before_shares(export_dir, settings):
     assert "итогов обхода ещё нет" in block(water, "<h2>Выборка") and 'class="sample-alert"' not in water
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_data_page_shows_dataset_passport(export_dir, settings, monkeypatch, capsys):
     build.build(export_dir, settings.site)
     out = settings.site.out_dir
@@ -417,10 +414,13 @@ def test_data_page_shows_dataset_passport(export_dir, settings, monkeypatch, cap
     assert "новая колонка в конце файла" in page and "удаление или переименование колонки" in page
     assert "Производитель — не владелец" in page and "поровну" in page
     # Публичный пример должен читать настоящие файлы выгрузки, включая числовую версию схемы и хеши.
-    example = unescape(re.search(r"<pre><code>(.*?)</code></pre>", page, re.S).group(1))
+    examples = re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S)
+    assert len(examples) == 2
     monkeypatch.chdir(out / "data")
-    exec(compile(example, "data-page-example.py", "exec"), {})
-    assert "Добрый" in capsys.readouterr().out
+    for example in examples:
+        exec(compile(unescape(example), "data-page-example.py", "exec"), {})
+    output = capsys.readouterr().out
+    assert "Добрый" in output and "Всего товаров" in output
 
 
 def test_site_refuses_export_with_broken_reference(export_dir, settings):
@@ -434,13 +434,10 @@ def test_site_refuses_export_with_broken_reference(export_dir, settings):
     assert not settings.site.out_dir.exists()
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
-def test_static_addresses_carry_content_version(export_dir, settings, tmp_path):
-    """Стили и скрипты кешируются на сутки: адрес меняется вместе с содержимым — старый кеш после выкладки не берётся."""
+def test_static_addresses_carry_content_version(site_out, tmp_path):
     import shutil
 
-    build.build(export_dir, settings.site)
-    out = settings.site.out_dir
+    out = site_out
     home = html(out, "/")
     version = re.search(r'href="/static/site\.css\?v=([0-9a-f]{10})"', home).group(1)
     assert version == build.assets_version(build.HERE / "static")
@@ -473,7 +470,7 @@ def test_niche_row_links_to_brands_that_did_not_fit(d, settings):
     assert "Марка 3" in page and "Марка 4" not in page
 
 
-@pytest.mark.integration  # 1,4–2,1 с (2026-10-25): запуск Python, импорт и компиляция шаблонов во втором процессе — ~0,6 с
+@pytest.mark.slow  # 1,4–2,1 с (2026-10-25): запуск Python, импорт и компиляция шаблонов во втором процессе — ~0,6 с
 def test_build_is_the_same_in_another_process(export_dir, settings, tmp_path):
     """Порядок обхода множеств зависит от PYTHONHASHSEED: сборка в другом процессе с другим зерном даёт те же байты."""
     import os
@@ -491,7 +488,7 @@ def test_build_is_the_same_in_another_process(export_dir, settings, tmp_path):
     assert a and [k for k in a if a[k] != b.get(k)] == [] and a.keys() == b.keys()
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_owner_map_page(export_dir, settings):
     counts = build.build(export_dir, settings.site)
     out = settings.site.out_dir
@@ -524,7 +521,7 @@ def test_owner_map_page_has_search_index_and_group_list(site_out):
     assert "<script>alert(1)</script>" not in page
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_namesake_page_names_the_section_and_links_the_other(con, settings):
     build.build(namesake_export(con, settings), settings.site)
     page = html(settings.site.out_dir, "/brand/dobryy/")
@@ -576,7 +573,7 @@ def test_header_marks_current_section(site_out):
     assert '<details class="nav-more">' in header(html(out, "/shelf/"))
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_shelf_page_lists_niches_and_matrix(export_dir, settings):
     site = site_with(settings, public=True)
     build.build(export_dir, site)
@@ -604,7 +601,7 @@ def test_home_first_screen_is_search_and_three_actions(site_out):
     assert re.search(r"Полка — каталог «Магнита»( в \d+ магазин\w+)?, данные на \d\d\.\d\d\.\d{4}\.", hero)
     assert 'href="/methodology/#shelf"' in hero
     assert 'class="kpis"' not in hero and '<ul class="stats-line">' in hero and "брендов на полке" in hero
-    main = home.split("<main>", 1)[1].split("</main>", 1)[0]
+    main = home.split('<main id="main" tabindex="-1">', 1)[1].split("</main>", 1)[0]
     assert "<script" not in main  # переходы первого экрана — обычные ссылки
     assert main.index('id="niches"') < main.index('id="matrix"') < main.index('id="owners"')
     overview = block(home, "<h2>Кто где преобладает")
@@ -628,7 +625,7 @@ def test_brand_card_order_answer_basis_date_bound_actions_then_suggestions(d, se
     """Карточка: результат → основание → дата → граница знания → действия; доказательства (цепочка) — раньше подборок
     и в разметке, и на телефоне, где колонки идут друг под другом."""
     page = _render(d, settings, tmp_path, "brand.html", pages.brand_page(d, d.brands["dobryy"], settings.site.base_url))
-    body = page.split("<main>", 1)[1]
+    body = page.split('<main id="main" tabindex="-1">', 1)[1]
     marks = ["Группа правообладателя знака", "<dt>Основание</dt>", "<dt>Дата</dt>", "<dt>Граница знания</dt>",
              "Что здесь означает «владелец»", 'class="card-actions"', 'id="evidence"', "Ещё у владельца",
              "Владельцы в нише"]
@@ -660,7 +657,7 @@ def test_share_actions_carry_the_text_built_at_build_time(d, settings, tmp_path)
 
 def test_section_short_ranking_comes_before_the_matrix(d, settings, tmp_path):
     page = _render(d, settings, tmp_path, "category.html", pages.category_page(d, "drinks", settings.site.base_url))
-    body = page.split("<main>", 1)[1]
+    body = page.split('<main id="main" tabindex="-1">', 1)[1]
     assert body.index('class="short"') < body.index('class="matrix-wrap"') < body.index("<h2>Доли полки</h2>")
     assert "Владелец не установлен" in body.split('class="short"', 1)[1].split('class="matrix-wrap"', 1)[0]
     assert "от 10 товаров в каталоге «Магнита»" in body  # знаменатель виден рядом с долями
@@ -692,7 +689,7 @@ def test_other_groups_block_is_neutral_and_links_compare(d, settings, tmp_path):
     assert "Недостаточно данных" in block and 'href="/explore/#cat=juice&amp;shelf=unknown"' in block
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_history_and_feeds_keep_names_and_basis_after_three_label_changes(con, settings):
     from test_resolve import shelf_label
 
@@ -726,3 +723,14 @@ def test_retailer_cards_have_distinct_link_text_and_dates(con, settings):
     assert "по этикетке" in body and "Проверено 08.10.2026 · устарело" in body
     for i in range(1, 4):
         assert f"товар {i}" in body
+
+
+def test_static_page_metadata_and_navigation(site_out_public):
+    for path in ("/data/", "/about/", "/methodology/"):
+        page = html(site_out_public, path)
+        assert f'property="og:url" content="https://ktovladeet.ru{path}"' in page
+        assert 'property="og:description"' in page and 'name="description"' in page
+        assert 'href="#main"' in page and 'id="main"' in page
+    assert "с полок российских сетей" not in html(site_out_public, "/")
+    groups = json.loads((site_out_public / "map/index.json").read_text(encoding="utf-8"))
+    assert all(x["aliases"] for x in groups if x["t"] == "g")

@@ -1,6 +1,6 @@
 [Unit]
 Description=brands: ночной цикл (жалобы, перепроверка, производители, владельцы, GLEIF, сборка, выгрузка, сайт, выкладка)
-After=network-online.target
+After=network-online.target brands-backup.service
 OnFailure=brands-failure@%n.service
 
 [Service]
@@ -14,4 +14,10 @@ PrivateTmp=yes
 WorkingDirectory=/opt/brands
 EnvironmentFile=/etc/brands/brands.env
 ExecStart=/bin/bash /opt/brands/current/deploy/run.sh nightly
-TimeoutStartSec=4h
+TimeoutStartSec=4h15min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/opt/brands/data

@@ -5,6 +5,9 @@ import datetime as dt
 import functools
 import hashlib
 import json
+import ipaddress
+import socket
+import zlib
 import os
 import re
 import ssl
@@ -27,7 +30,11 @@ USER_AGENT = "ktovladeet-bot/0.1 (+https://ktovladeet.ru/about/)"
 ROBOTS_AGENT = "ktovladeet-bot"
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 BACKOFF = (0.0, 5.0, 20.0)
-MAX_REDIRECTS = 10  # перенаправлений подряд у одного запроса
+MAX_REDIRECTS = 10
+MAX_PAGE = 8 << 20
+MAX_DOCUMENT = 200 << 20
+MAX_DOWNLOAD = 8 << 30
+HEADERS = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}  # перенаправлений подряд у одного запроса
 # Промежуточный сертификат, которого rospatent.gov.ru не отдаёт в цепочке. В git его нет (сторож ночного
 # пуша блокирует *.pem): качается с адреса AIA и сверяется с отпечатком, копия — в кеше.
 EXTRA_CA_URL = "http://secure.globalsign.com/cacert/gsgccr3dvtlsca2020.crt"
@@ -124,18 +131,81 @@ def extra_ca(cache_dir: Path, fetch: Callable[[str], bytes] | None = None) -> by
     if hashlib.sha256(der).hexdigest() != EXTRA_CA_SHA256:
         raise FetchError(f"{EXTRA_CA_URL}: отпечаток SHA-256 не совпал — сертификат не принят")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(der)
+    write_atomic(path, der)
     return der
 
 
-def _fetch_ca(url: str) -> bytes:
+def _public(url: str, *, resolve: bool = True):
     try:
-        resp = httpx.get(url, timeout=60, follow_redirects=True, headers={"User-Agent": USER_AGENT})
-    except httpx.TransportError as exc:
+        parts = urlsplit(url)
+        host = parts.hostname
+        if not host or parts.scheme not in ("http", "https") or parts.username is not None or "\\" in parts.netloc:
+            raise FetchError("недопустимый адрес источника")
+        port = parts.port
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            if host.rstrip(".").lower() == "localhost":
+                raise FetchError("локальный адрес источника")
+            if not resolve:
+                return
+            addresses = [ipaddress.ip_address(r[4][0]) for r in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+        if not addresses or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in addresses):
+            raise FetchError("непубличный адрес источника")
+    except (OSError, ValueError) as exc:
+        raise FetchError("адрес источника не разрешён") from exc
+
+
+def _redirect(url, resp):
+    target = str(resp.next_request.url)
+    dest = urlsplit(target)
+    if (dest.scheme not in ("http", "https") or dest.port not in (None, 443 if dest.scheme == "https" else 80)
+            or urlsplit(url).scheme == "https" and dest.scheme != "https"):
+        raise FetchError("недопустимая схема или порт перенаправления")
+    return target
+
+
+def _chunks(response, limit, deadline, monotonic):
+    encoding = response.headers.get("content-encoding", "identity").lower()
+    if encoding not in ("identity", "gzip", "deflate"):
+        raise FetchError("неподдерживаемое сжатие ответа")
+    decoder = None if encoding == "identity" else zlib.decompressobj(31 if encoding == "gzip" else 15)
+    buffered = response.is_stream_consumed
+    length = response.headers.get("content-length", "")
+    if re.fullmatch(r"[0-9]+", length) and (len(length) > 16 or int(length) > limit):
+        raise FetchError("превышен размер ответа")
+    chunks = [response.content] if buffered else response.iter_raw()
+    remaining = wire_remaining = limit
+    try:
+        for chunk in chunks:
+            wire_remaining -= len(chunk)
+            if wire_remaining < 0:
+                raise FetchError("превышен размер ответа")
+            if monotonic() > deadline:
+                raise FetchError("истекло время загрузки")
+            if decoder and not buffered:
+                chunk = decoder.decompress(chunk, min(remaining + 1, 16 << 20))
+                if decoder.unconsumed_tail or decoder.unused_data:
+                    raise FetchError("превышен предел распаковки")
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise FetchError("превышен размер ответа")
+            yield chunk
+        if decoder and not buffered and not decoder.eof:
+            raise FetchError("обрыв сжатого ответа")
+    except zlib.error as exc:
+        raise FetchError("повреждён сжатый ответ") from exc
+
+
+def _fetch_ca(url: str) -> bytes:
+    _public(url)
+    try:
+        with httpx.stream("GET", url, timeout=60, follow_redirects=False, headers=HEADERS) as resp:
+            if resp.status_code != 200:
+                raise FetchError(f"{url}: HTTP {resp.status_code}")
+            return b"".join(_chunks(resp, 65536, time.monotonic() + 60, time.monotonic))
+    except httpx.RequestError as exc:
         raise FetchError(f"{url}: {exc}") from exc
-    if resp.status_code != 200:
-        raise FetchError(f"{url}: HTTP {resp.status_code}")
-    return resp.content
 
 
 @functools.cache
@@ -181,10 +251,10 @@ class Http:
         self._sleep = sleep
         self._monotonic = monotonic
         self._last: dict[str, float] = {}
-        # хост → правила; None — запретов нет (robots.txt не найден); строка — robots.txt недоступен, причина
-        self._robots: dict[str, Robots | str | None] = {}
+        # origin → правила; None — запретов нет (robots.txt не найден); строка — robots.txt недоступен, причина
+        self._robots: dict[tuple, Robots | str | None] = {}
         self._transport = transport
-        self._client = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
+        self._client = httpx.Client(follow_redirects=False, timeout=60, headers=HEADERS,
                                     transport=transport)
         self._rospatent: httpx.Client | None = None
 
@@ -193,7 +263,7 @@ class Http:
         if self._transport is not None or parts.scheme != "https" or parts.hostname != "rospatent.gov.ru":
             return self._client
         if self._rospatent is None:
-            self._rospatent = httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": USER_AGENT},
+            self._rospatent = httpx.Client(follow_redirects=False, timeout=60, headers=HEADERS,
                                            verify=ssl_context(self.cache_dir))
         return self._rospatent
 
@@ -208,24 +278,25 @@ class Http:
         фильтра), так что свежий и закешированный ответы одинаковы — и их sha256 в source тоже. Поэтому keep обязан
         быть идемпотентным; полное тело в кеш не пишется — в нём бывают отзывы и ФИО."""
         full = str(httpx.URL(url, params=params)) if params else url
-        if max_age_days is not None:
+        if max_age_days is not None and max_age_days > 0:
             cached = self._cache_read(full, max_age_days)
-            if cached:
+            if cached and cached.content:
                 if keep:
                     clean = keep(cached.content)
                     if clean != cached.content:
                         cached = replace(cached, content=clean)
                         self._cache_write(cached)
-                return cached
-        resp = self._follow(full, headers) if robots else self._request("GET", full, headers=headers)
+                if cached.content:
+                    return cached
+        resp = self._follow(full, headers, robots=robots)
         fetched = Fetched(full, resp.status_code, keep(resp.content) if keep else resp.content,
                           resp.headers.get("content-type", ""), clock.now_iso(), False)
         if max_age_days is not None and resp.status_code == 200:
             self._cache_write(fetched)
         return fetched
 
-    def post_json(self, url: str, payload: dict, *, headers: dict | None = None) -> Fetched:
-        resp = self._request("POST", url, json=payload, headers=headers)
+    def post_json(self, url: str, payload: dict, *, headers: dict | None = None, gateway: bool = False) -> Fetched:
+        resp = self._request("POST", url, json=payload, headers=headers, gateway=gateway)
         return Fetched(url, resp.status_code, resp.content, resp.headers.get("content-type", ""), clock.now_iso(),
                        False)
 
@@ -238,23 +309,25 @@ class Http:
     def download(self, url: str, dest: Path) -> Path:
         """Файл на диск. robots.txt спрашивается у адреса и у каждого адреса, куда ведёт перенаправление."""
         dest.parent.mkdir(parents=True, exist_ok=True)
+        deadline = self._monotonic() + 3600
         tmp = dest.with_name(dest.name + ".part")
         try:
             for _ in range(MAX_REDIRECTS + 1):
                 if not self._allowed(url):
                     raise RobotsDenied(f"robots.txt запрещает {url}")
+                _public(url, resolve=self._transport is None)
                 self._wait(urlsplit(url).hostname or "")
                 try:
                     with self._client_for(url).stream("GET", url, timeout=600, follow_redirects=False) as resp:
                         if resp.next_request is not None:
-                            url = str(resp.next_request.url)
+                            url = _redirect(url, resp)
                             continue
                         if resp.status_code != 200:
                             raise FetchError(f"{url}: HTTP {resp.status_code}")
                         with tmp.open("wb") as fh:
-                            for chunk in resp.iter_bytes(1 << 20):
+                            for chunk in _chunks(resp, MAX_DOWNLOAD, deadline, self._monotonic):
                                 fh.write(chunk)
-                except httpx.HTTPError as exc:  # нет соединения или сервер оборвал тело
+                except (httpx.HTTPError, httpx.InvalidURL) as exc:  # нет соединения или сервер оборвал тело
                     raise FetchError(f"{url}: обрыв загрузки ({type(exc).__name__})") from exc
                 tmp.replace(dest)
                 return dest
@@ -262,21 +335,33 @@ class Http:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _follow(self, url: str, headers: dict | None) -> httpx.Response:
-        """GET с robots.txt на каждом шаге: адрес, куда ведёт перенаправление (другой хост или закрытый раздел того
-        же), спрашивается у robots.txt так же, как исходный; пауза — по хосту каждого шага. Как у httpx, свои Cookie
-        и Authorization по перенаправлению не уходят."""
+    def head(self, url: str) -> int:
+        try:
+            status = self._follow(url, None, method="HEAD", probe=True).status_code
+            if status not in (403, 405, 501):
+                return status
+        except RobotsDenied:
+            raise
+        except FetchError:
+            pass
+        return self._follow(url, None, probe=True).status_code
+
+    def _follow(self, url: str, headers: dict | None, *, robots=True, method="GET", probe=False,
+                limit=None) -> httpx.Response:
+        deadline = self._monotonic() + 240
         for _ in range(MAX_REDIRECTS + 1):
-            if not self._allowed(url):
+            if robots and not self._allowed(url):
                 raise RobotsDenied(f"robots.txt запрещает {url}")
-            resp = self._request("GET", url, headers=headers, follow_redirects=False)
+            resp = self._request(method, url, headers=headers, probe=probe, limit=limit, deadline=deadline)
             if resp.next_request is None:
                 return resp
-            url = str(resp.next_request.url)
+            url = _redirect(url, resp)
             headers = {k: v for k, v in (headers or {}).items() if k.lower() not in ("cookie", "authorization")}
         raise FetchError(f"{url}: больше {MAX_REDIRECTS} перенаправлений подряд")
 
-    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
+    def _request(self, method: str, url: str, *, gateway=False, probe=False, limit=None,
+                 deadline=None, **kwargs) -> httpx.Response:
+        deadline = deadline or self._monotonic() + 240
         host = urlsplit(url).hostname or ""
         resp = None
         for attempt, pause in enumerate(BACKOFF):
@@ -284,12 +369,24 @@ class Http:
                 self._sleep(pause)
             self._wait(host)
             try:
-                resp = self._client_for(url).request(method, url, **kwargs)
+                if not gateway:
+                    _public(url, resolve=self._transport is None)
+                if self._monotonic() > deadline:
+                    raise FetchError("истекло время запроса")
+                with self._client_for(url).stream(method, url, **kwargs) as stream:
+                    content_type = stream.headers.get("content-type", "").split(";")[0].lower()
+                    large = content_type in ("application/pdf", "application/zip", "application/octet-stream")
+                    size = limit or (MAX_DOCUMENT if large else MAX_PAGE)
+                    body = b"" if probe or stream.next_request else b"".join(
+                        _chunks(stream, size, deadline, self._monotonic))
+                    resp = httpx.Response(stream.status_code, content=body,
+                                          headers={"content-type": stream.headers.get("content-type", "")})
+                    resp.next_request = stream.next_request
             except httpx.TransportError as exc:
                 if attempt == len(BACKOFF) - 1:
                     raise FetchError(f"{url}: {exc}") from exc
                 continue
-            except httpx.RequestError as exc:  # редирект по кругу, битое сжатие — повтор не поможет
+            except (httpx.RequestError, httpx.InvalidURL) as exc:  # редирект по кругу, битое сжатие — повтор не поможет
                 raise FetchError(f"{url}: {exc}") from exc
             if resp.status_code not in RETRY_STATUSES:
                 return resp
@@ -309,10 +406,11 @@ class Http:
     def _allowed(self, url: str) -> bool:
         parts = urlsplit(url)
         host = parts.hostname or ""
-        if host not in self._robots:
+        origin = parts.scheme.lower(), host.lower(), parts.port
+        if origin not in self._robots:
             parser = None
             try:
-                resp = self._request("GET", f"{parts.scheme}://{parts.netloc}/robots.txt")
+                resp = self._follow(f"{parts.scheme}://{parts.netloc}/robots.txt", None, robots=False, limit=1 << 20)
             except FetchError as exc:
                 # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой сети) — сайт считается закрытым целиком;
                 # «запретов нет» — только при 4xx. Следующий запуск спросит robots.txt заново.
@@ -322,11 +420,30 @@ class Http:
                     parser = f"{parts.scheme}://{parts.netloc}/robots.txt: HTTP {resp.status_code}"
                 elif resp.status_code == 200:
                     parser = Robots(resp.text, ROBOTS_AGENT)
-            self._robots[host] = parser
-        parser = self._robots[host]
+            self._robots[origin] = parser
+        parser = self._robots[origin]
         if isinstance(parser, str):
             raise RobotsDenied(f"robots.txt недоступен, {url} не запрашивается ({parser})")
         return True if parser is None else parser.allowed(url)
+
+    def maintain(self, days: int) -> dict[str, int]:
+        from brands.persons import find_leaks
+
+        counts = {"removed": 0, "leaks": 0, "errors": 0}
+        root = self.cache_dir / "http"
+        cutoff = clock.now().timestamp() - days * 86400
+        for path in root.rglob("*"):
+            if path.suffix not in (".body", ".json") or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    counts["removed"] += 1
+                elif find_leaks([path.read_text(encoding="utf-8", errors="replace")]):
+                    counts["leaks"] += 1
+            except OSError:
+                counts["errors"] += 1
+        return counts
 
     def _cache_paths(self, url: str) -> tuple[Path, Path]:
         key = hashlib.sha256(url.encode("utf-8")).hexdigest()
@@ -339,7 +456,7 @@ class Http:
             return None
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         age = clock.now() - dt.datetime.fromisoformat(meta["fetched_at"])
-        if age > dt.timedelta(days=max_age_days):
+        if not isinstance(meta.get("url"), str) or meta["url"] != url or age > dt.timedelta(days=max_age_days):
             return None
         body = body_path.read_bytes()
         # тело и мета — два файла: сбой между их записью оставил бы новое тело под старой датой (записи до этой
@@ -349,6 +466,8 @@ class Http:
         return Fetched(url, meta["status"], body, meta["content_type"], meta["fetched_at"], True)
 
     def _cache_write(self, fetched: Fetched) -> None:
+        if not fetched.content:
+            return
         meta_path, body_path = self._cache_paths(fetched.url)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(body_path, fetched.content)

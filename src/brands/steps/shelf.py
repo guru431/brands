@@ -2,6 +2,7 @@
 Итоги обхода — по строке на магазин и категорию за прогон в shelf_crawl: по ним сайт отличает неполный обход."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import Counter
 
@@ -56,7 +57,7 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                 url = magnit.category_url(cat_path, shop=shop, shop_type=settings.magnit_shop_type, page=page)
                 counts["pages"] += 1
                 try:
-                    fetched = http.get(url, max_age_days=1, headers=magnit.shop_cookie(shop))
+                    fetched = http.get(url, max_age_days=None, headers=magnit.shop_cookie(shop))
                 except FetchError:
                     fetched = None
                 if fetched is None or fetched.status != 200:
@@ -104,7 +105,24 @@ def run(con: sqlite3.Connection, http, settings) -> dict[str, int]:
                         "Проверить shelf_crawl, выбранный магазин и разметку каталога.")
     elif pairs and (read or failures.total() < pairs):
         problems.clear(settings, "source:shelf")
+    if pairs and not failures:
+        _check_coverage(con, settings, run_at)
     return counts
+
+
+def _check_coverage(con, settings, run_at):
+    products = con.execute("SELECT COALESCE(SUM(products),0) FROM shelf_crawl WHERE run_at=?", (run_at,)).fetchone()[0]
+    ratio = con.execute("SELECT COALESCE(AVG(COALESCE(manufacturer_raw,'') != ''),0) FROM shelf_item "
+                        "WHERE observed_at=?", (run_at,)).fetchone()[0]
+    previous = json.loads(store.meta_get(con, "shelf:coverage") or "{}")
+    current = {"products": products, "maker_ratio": round(ratio, 4)}
+    if any(n < previous.get(key, 0) * (1 - settings.shelf_drop_ratio) for key, n in current.items()):
+        problems.report(settings, "source:shelf:coverage", "Упало покрытие каталога",
+                        f"Предыдущий полный обход {previous}, текущий {current}.",
+                        "Проверить состав выборки, разметку и чтение этикеток.")
+    else:
+        problems.clear(settings, "source:shelf:coverage")
+        store.meta_set(con, "shelf:coverage", json.dumps(current))
 
 
 def read_product(con, http, settings, shop: str, path: str, category_id: str, counts: dict, *,
@@ -116,7 +134,7 @@ def read_product(con, http, settings, shop: str, path: str, category_id: str, co
     От карточки остаётся только JSON-LD Product (magnit.product_only): отзывы с именами авторов не хранятся."""
     try:
         fetched = http.get(magnit.product_url(path, shop=shop, shop_type=settings.magnit_shop_type),
-                           max_age_days=max_age_days, keep=magnit.product_only)
+                           max_age_days=None if magnit.unsafe_path(path) else max_age_days, keep=magnit.product_only)
     except FetchError:
         counts["skipped"] += 1
         return "error"
@@ -148,11 +166,14 @@ def read_product(con, http, settings, shop: str, path: str, category_id: str, co
                             (store.namesake_key(match_key(brand), section),)).fetchone()
         brand_id = store.upsert_brand(con, brand, category_id, section)
         counts["brands_new"] += 0 if known else 1
-        source_id = store.add_source(con, url=item.url or magnit.BASE + path, kind="retailer", publisher="magnit.ru",
+        url = item.url or magnit.BASE + path
+        if magnit.unsafe_path(url):
+            url = f"{magnit.BASE}/product/{item.sku}"
+        source_id = store.add_source(con, url=url, kind="retailer", publisher="magnit.ru",
                                       content=fetched.content, retrieved_at=fetched.fetched_at)
         maker_norm = org_query(maker) if maker and maker != INDIVIDUAL else None  # ИП в ЕГРЮЛ не ищем
         con.execute(_UPSERT_ITEM, (item.sku, item.name, item.brand, maker, maker_norm, category_id,
-                                   item.url or magnit.BASE + path, source_id, brand_id,
+                                   url, source_id, brand_id,
                                     seen[0] if seen else observed_at or clock.now_iso()))
         store.add_claim(con, subject=store.ref("brand", brand_id), relation="sold_in", obj="retailer:magnit",
                         source_id=source_id, method="parser")

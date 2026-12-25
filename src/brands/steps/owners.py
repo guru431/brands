@@ -28,8 +28,14 @@ def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_i
     upsert_card_org(con, card)
     discovered: list[str] = []
     controlled = False
-    for f in card.founders_ru:
-        if f.restricted:
+    founders = [f for f in card.founders_ru if f.inn != card.inn]
+    # При наличии регистратора старые миноритарии при создании АО не описывают текущий состав.
+    shares = [f.share for f in [*founders, *card.founders_foreign]] + [card.persons_share, card.state_share]
+    historical = ((card.opf_code or "").startswith(AO_PREFIX) and card.opf_code != PAO_CODE
+                  and card.register_holder and not card.restricted and all((s or 0) <= 50 for s in shares)
+                  and sum(s or 0 for s in shares) < 100)
+    for f in founders:
+        if historical or f.restricted:
             continue
         oid = store.upsert_org(con, store.Org(id=store.ru_org_id(f.inn), name=f.name, kind="ru", country="RU",
                                               inn=f.inn, ogrn=f.ogrn))
@@ -38,7 +44,7 @@ def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_i
         discovered.append(oid)
         controlled |= (f.share or 0) > 50
     for f in card.founders_foreign:
-        if f.restricted:
+        if historical or f.restricted:
             continue
         cc = countries.to_iso(f.country_raw)
         oid = (store.find_foreign_org(con, cc, f.reg_no)
@@ -48,13 +54,13 @@ def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_i
         store.add_claim(con, subject=subject, relation="owner", obj=store.ref("org", oid), source_id=source_id,
                         method="parser", share_exact=f.share, valid_from=f.since)
         controlled |= (f.share or 0) > 50
-    has_orgs = bool(card.founders_ru or card.founders_foreign)
+    has_orgs = not historical and bool(founders or card.founders_foreign)
     ends: list[tuple[str, float | None]] = []
-    if card.persons_count:
+    if not historical and card.persons_count:
         ends.append(("persons", card.persons_share))
-    if card.has_state:
+    if not historical and card.has_state:
         ends.append(("state", card.state_share))
-    if card.funds_count:
+    if not historical and card.funds_count:
         ends.append(("fund", None))
     if card.restricted:
         ends.append(("access_restricted", None))
@@ -74,13 +80,13 @@ def apply_card(con: sqlite3.Connection, org_id: str, card: CompanyCard, source_i
 
 def _due_ids(con: sqlite3.Connection, max_age_days: int) -> list[str]:
     rows = con.execute(
-        "SELECT id FROM org WHERE kind = 'ru' AND (owners_checked_at IS NULL OR owners_checked_at < ?) "
+        "SELECT id FROM org WHERE kind = 'ru' AND status != 'liquidated' AND (owners_checked_at IS NULL OR owners_checked_at < ?) "
         "ORDER BY owners_checked_at IS NOT NULL, owners_checked_at", (clock.days_ago_iso(max_age_days),))
     return [r["id"] for r in rows]
 
 
 def _is_due(con: sqlite3.Connection, org_id: str, max_age_days: int) -> bool:
-    row = con.execute("SELECT owners_checked_at FROM org WHERE id = ?", (org_id,)).fetchone()
+    row = con.execute("SELECT owners_checked_at FROM org WHERE id = ? AND status != 'liquidated'", (org_id,)).fetchone()
     return row is not None and (row[0] is None or row[0] < clock.days_ago_iso(max_age_days))
 
 

@@ -294,3 +294,20 @@ def test_brand_namesakes_are_loaded_by_match_key(settings):
 def test_bad_brand_namesakes_are_rejected(tmp_path, new, message):
     with pytest.raises(ValueError, match=f"brand_namesakes.*{message}"):
         config.load(config_with(tmp_path, '"President" = ["hygiene"]', new))
+
+
+def test_offline_keeps_directory_validation(tmp_path, monkeypatch):
+    monkeypatch.delenv("BRANDS_SITE_HOST", raising=False)
+    path = tmp_path / "offline.toml"
+    template = config.DEFAULT_CONFIG.read_text(encoding="utf-8").replace('publish_target = ""', 'publish_target = "site/"')
+    path.write_text(template, encoding="utf-8")
+    assert not config.load(path, require_remote=False).site.publish_target
+    path.write_text(template.replace('"site/"', '"site/.."'), encoding="utf-8")
+    with pytest.raises(ValueError):
+        config.load(path, require_remote=False)
+
+
+def test_label_error_scoped_to_named_section(tmp_path):
+    path = config_with(tmp_path, "label_errors = [", 'label_errors = [\n    ["Завод", "President", "hygiene"],')
+    errors = config.load(path).label_errors
+    assert ("завод", "president@hygiene") in errors and ("завод", "president") not in errors

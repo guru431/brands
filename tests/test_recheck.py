@@ -775,3 +775,24 @@ def test_girbo_recheck_table_header(con, settings, monkeypatch, heading, year, e
     result, _ = recheck.check_claim(con, claim, ctx(
         settings, girbo=FakeGirbo(pdfs={GIRBO_URL: GIRBO_PDF}), llm=FakeLlm(holders=[dict(GIRBO_ANSWER, quote=row)])))
     assert result == expected
+
+
+@pytest.mark.parametrize("extra,expected", [("", "refuted"), (bv_page(100), "unavailable")])
+def test_explicit_mismatch_on_long_report(con, settings, tmp_path, extra, expected):
+    bv_owner(con, settings, tmp_path, bv_page(100), 100)
+    body = html(bv_page(20) + "." + "a" * (gaps.MAX_TEXT + 10) + " " + extra)
+    http = mock_http(tmp_path / "long", {BV_URL: (200, body, HTML)})
+    counts = recheck.run(con, ctx(settings, http=http, llm=FakeLlm(claims=[bv_answer(20, bv_page(20))])))
+    assert counts[expected] == 1
+
+
+def test_retailer_with_changed_slug_and_missing_brand_before_registry(con, settings, tmp_path, monkeypatch):
+    sady_on_shelf(con, settings, tmp_path)
+    queue(con, "brand:moy|manufacturer|org:ru:3400000011")
+    con.execute("UPDATE shelf_item SET url='https://magnit.ru/product/1-renamed' WHERE sku='1'")
+    original = recheck._edge_claims
+    monkeypatch.setattr(recheck, "_edge_claims", lambda *args: sorted(original(*args), key=lambda c: c["source_kind"]))
+    changed = magnit_routes({"/product/1-renamed": dict(sku="1", name="Нектар", brand="", manufacturer="Завод")})
+    assert recheck.run(con, ctx(settings, http=mock_http(tmp_path / "new", changed)))["refuted"] == 1
+    assert checks(con) == ["refuted", "refuted"]
+    assert con.execute("SELECT manufacturer_norm FROM shelf_item WHERE sku='1'").fetchone()[0] is None

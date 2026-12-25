@@ -242,7 +242,8 @@ def _blocks(events: list[_Event]) -> tuple[list[tuple[bool, list[str]]], bool]:
         if not inside:
             continue
         restricted |= _restricted(e.text)
-        only_role = bool(blocks) and len(blocks[-1][2]) == 1 and blocks[-1][2][0].startswith(_ROLE)
+        only_role = (bool(blocks) and bool(blocks[-1][2]) and blocks[-1][2][0].startswith(_ROLE)
+                     and not any(t.startswith(_BLOCK) for t in blocks[-1][2]))
         if e.text.startswith(_ROLE) or (e.text.startswith(_BLOCK) and not only_role):
             blocks.append((sole, sub, []))
             skip = False
@@ -337,7 +338,7 @@ _SEARCH_KEEP = ("c", "n", "i", "o", "rn", "e", "k")  # без g (руковод�
 
 def _company_inn(row: dict) -> str | None:
     inn = str(row.get("i") or "")
-    return inn if row.get("k") == "ul" and len(inn) == 10 and inn.isdigit() else None
+    return inn if row.get("k") == "ul" and len(inn) == 10 and inn.isascii() and inn.isdigit() else None
 
 
 def parse_search(rows: list[dict]) -> list[OrgCandidate]:
@@ -396,6 +397,7 @@ class Egrul:
         self.captcha = False
         self._session = False
         self._extract_tokens: dict[str, str] = {}
+        self._cards: dict[str, CompanyCard] = {}
 
     def _down(self, message: str) -> EgrulError:
         """Сбой сервиса, а не юрлица: после SERVICE_FAILURES_TO_STOP подряд — остановка шага, очередь не трогается."""
@@ -477,7 +479,9 @@ class Egrul:
         return result
 
     def company(self, inn: str) -> tuple[CompanyCard, bytes]:
-        card = parse_extract(self.extract_text(inn), inn)
+        if inn not in self._cards:
+            self._cards[inn] = parse_extract(self.extract_text(inn), inn)
+        card = self._cards[inn]
         self.succeeded = True
         return card, card_bytes(card)
 

@@ -47,6 +47,7 @@ note = "О компании: «Компания входит в группу Э�
 org = "ru:3800000220"
 url = "https://ar2025.enplusgroup.com/download/ru/ar/full-report/ar_ru_annual-report_pages_enplus_2025.pdf"
 kind = "company_report"
+report_year = 2025
 pdf_pages = "153"
 note = "Единый отчёт Эн+ 2025, прим. 25 «Существенные дочерние предприятия» МКПАО «ЭН+ ГРУП»: «АО «Иркутскэнерго» … 100,0%»"
 
@@ -55,6 +56,7 @@ note = "Единый отчёт Эн+ 2025, прим. 25 «Существенн�
 org = "ru:7706697347"
 url = "https://ar2025.enplusgroup.com/download/ru/ar/full-report/ar_ru_annual-report_pages_enplus_2025.pdf"
 kind = "company_report"
+report_year = 2025
 pdf_pages = "153"
 note = "Единый отчёт Эн+ 2025, прим. 25 «Существенные дочерние предприятия» МКПАО «ЭН+ ГРУП»: «АО «ЭН+ ГЕНЕРАЦИЯ» … 100,0%»"
 
@@ -64,6 +66,7 @@ note = "Единый отчёт Эн+ 2025, прим. 25 «Существенн�
 org = "xx:CH:СНЕ-106.839.680"
 url = "https://www.sec.gov/Archives/edgar/data/77476/000007747626000007/pepsico202510-kexhibit21.htm"
 kind = "company_report"
+report_year = 2025
 note = "PepsiCo 10-K за 2025 г., Exhibit 21 «Subsidiaries of PepsiCo, Inc.»: строка «Frito-Lay Trading Company (Europe) GmbH — Switzerland»"
 
 # "КОКА-КОЛА ЭЙЧБИСИ ХОЛДИНГС БИ.ВИ." — годовой отчёт Coca-Cola HBC AG за 2025 год из хранилища регулятора (FCA
@@ -79,6 +82,7 @@ note = "PepsiCo 10-K за 2025 г., Exhibit 21 «Subsidiaries of PepsiCo, Inc.»
 org = "xx:NL:58229906"
 url = "https://data.fca.org.uk/artefacts/NSM/DirectUpload/NI-000141275/NI-000141275_549300EFP3TNG7JGVE49-2025-12-31.zip"
 kind = "company_report"
+report_year = 2025
 text_from = "Coca-Cola HBC AG (the 'Company') was incorporated"
 note = "Integrated Annual Report 2025, Swiss statutory reporting, 2.3 Investments in subsidiaries: «Direct subsidiary … Coca-Cola HBC Holdings B.V., Amsterdam … 100% 100%»"
 
@@ -90,6 +94,7 @@ note = "Integrated Annual Report 2025, Swiss statutory reporting, 2.3 Investment
 org = "ru:7810249327"
 url = "https://data.fca.org.uk/artefacts/NSM/DirectUpload/NI-000141275/NI-000141275_549300EFP3TNG7JGVE49-2025-12-31.zip"
 kind = "company_report"
+report_year = 2025
 text_from = "15. Interests in other entities"
 subsidiary_of = { name = "Coca-Cola HBC AG", country = "CH" }
 note = "Integrated Annual Report 2025, прим. 15: «The following are the principal subsidiaries of the Group … Multon AO … Russia … 50.0%»"

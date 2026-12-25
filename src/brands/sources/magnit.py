@@ -5,14 +5,14 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from brands.pagetext import html_text
 from brands.persons import is_individual, mask_person_inns
 
 BASE = "https://magnit.ru"
 _PRODUCT_RE = re.compile(r'href="(/product/\d+-[^"?#]+)')
-_PRODUCT_PATH = re.compile(r"^/product/(\d+)-[^/]+/?$")
+_PRODUCT_PATH = re.compile(r"^/product/(\d+)(?:-[^/]+)?/?$")
 _EMPTY_CATEGORY = re.compile(r"в этой категории (?:пока )?нет товаров|в категории пока нет товаров", re.I)
 _LDJSON_RE = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
 _NUXT_RE = re.compile(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', re.S)
@@ -113,6 +113,11 @@ def _name(value) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def unsafe_path(value: str) -> bool:
+    text = unquote(value)
+    return is_individual(text) or mask_person_inns(text) != text
+
+
 def product_only(body: bytes) -> bytes:
     """Карточка товара → только JSON-LD Product с полями из _KEEP, в той же разметке (parse_product разбирает её
     как прежде). Отзывы и вся остальная страница в кеш и в source не попадают, ФИО предпринимателя-производителя
@@ -125,7 +130,9 @@ def product_only(body: bytes) -> bytes:
             if key in ("brand", "manufacturer"):
                 value = _name(value)
             if isinstance(value, str) or (key == "sku" and type(value) is int):
-                if key in ("brand", "name") and isinstance(value, str) and is_individual(value):
+                if key in ("brand", "name") and is_individual(value):
+                    continue
+                if key in ("url", "@id") and unsafe_path(value):
                     continue
                 clean = mask_person_inns(str(value))
                 if clean != str(value):

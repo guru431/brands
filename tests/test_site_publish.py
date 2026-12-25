@@ -15,12 +15,13 @@ def test_rsync_command(settings):
     # IdentitiesOnly: ключ из ssh-agent (без ограничения rrsync) не должен подменить ключ выкладки
     assert cmd[5] == "-e" and cmd[6] == ("ssh -i /home/deploy/.ssh/ktovladeet_publish -p 22 -o BatchMode=yes "
                                          "-o IdentitiesOnly=yes -o ConnectTimeout=30 "
-                                         "-o StrictHostKeyChecking=accept-new")
-    assert cmd[7].endswith("/site/") and cmd[8] == "deploy@example.invalid:public/"
+                                         "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/brands/known_hosts")
+    assert cmd[7:9] == ["--exclude=/publish-manifest.json", "--"]
+    assert cmd[-2].endswith("/site/") and cmd[-1] == "deploy@example.invalid:public/"
     assert "-i '/home/u c/key' -p" in publish.command(site, "/home/u c/key")[6]  # путь с пробелом — в кавычках
 
 
-@pytest.mark.parametrize("target", ["deploy@example.invalid:", "deploy@example.invalid:/", "deploy@example.invalid:.", "deploy@example.invalid:~", "deploy@example.invalid:./"])
+@pytest.mark.parametrize("target", ["host:public/..", "host:/var", "deploy@example.invalid:", "deploy@example.invalid:/", "deploy@example.invalid:.", "deploy@example.invalid:~", "deploy@example.invalid:./"])
 def test_publish_refuses_target_without_subdirectory(settings, monkeypatch, target):
     """Без подкаталога rsync --delete при ключе без rrsync ушёл бы в домашний каталог на сервере сайта и стёр его."""
     site = dataclasses.replace(settings.site, publish_target=target)

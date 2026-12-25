@@ -12,7 +12,7 @@ from brands.db import tx
 from brands.evidence import names_in_full, normalize_text, quote_ref, verify_quote
 from brands.llm import MAX_TEXT, Holder, LlmBadOutput, LlmError, extract_shareholders
 from brands.norm import inn_ok, match_key, norm_name, org_query, searchable_name
-from brands.persons import foreign_holder_is_org
+from brands.persons import find_leaks, foreign_holder_is_org, is_individual
 from brands.sources.egrul import EgrulError, EgrulLimit, EgrulServiceError
 from brands.sources.girbo import PUBLISHER, GirboError, Report, usable
 
@@ -129,6 +129,8 @@ def accept(holder: Holder, text: str, *, as_of: str | None = None) -> bool:
     «Аудитор Общества — ООО …» — владельцем. У компании название стоит в цитате целиком (одно общее слово с чужим
     названием не в счёт) и несёт признак юрлица — российскую ОПФ или иностранную форму: без него это может быть
     человек, которого LLM назвала компанией («Иванов Б.В.»)."""
+    if is_individual(holder.object_name) or find_leaks([holder.object_name or ""]):
+        return False
     if not verify_quote(holder.quote, text) or not _about_owners(holder.quote, text, as_of):
         return False
     if holder.object_type != "company":
@@ -240,13 +242,18 @@ def write(con: sqlite3.Connection, org_id: str, holders: list[Holder], source_id
 
     direct = [h for h in holders if h.role == "direct"]
     written = 0
+    companies = {}
     for h in direct:
         if h.object_type == "company":
             target = _target(con, h, resolve_ru)
             if target is None:
                 counts["unresolved"] += 1
             elif target != org_id:
-                written += claim("owner", store.ref("org", target), h, quoted_share(h))
+                companies.setdefault(target, []).append(h)
+    for target, mentions in companies.items():
+        share = store.document_share(map(quoted_share, mentions))
+        best = next((h for h in mentions if quoted_share(h) == share), mentions[0])
+        written += claim("owner", store.ref("org", target), best, share)
     for code, h, share in chain_ends(holders):
         written += claim("chain_end", f"end:{code}", h, share)
     if not direct:
@@ -352,7 +359,7 @@ def read_text(girbo, url: str, settings) -> tuple[str, bytes, int]:
     return "\n".join(texts), pdf, scanned
 
 
-def extract(llm, subject: str, text: str) -> list[Holder] | None:
+def extract(llm, subject: str, text: str, *, as_of: str | None = None) -> list[Holder] | None:
     """Записи LLM по фрагментам документа — по первым MAX_PARTS частям, вместе; упоминаний владельцев нет — None (LLM
     не вызывается). Так же читает документ перепроверка (recheck). LLM строку таблицы то цитирует дословно, то склеивает
     через «…» — такая цитата проверку не проходит: если из названных по части записей не принята ни одна, вопрос по
@@ -364,7 +371,7 @@ def extract(llm, subject: str, text: str) -> list[Holder] | None:
     for chunk in parts(part)[:MAX_PARTS]:
         for _ in range(ATTEMPTS):
             answer = extract_shareholders(llm, subject=subject, text=chunk)
-            if not answer or any(accept(h, text) for h in answer):
+            if not answer or any(accept(h, text, as_of=as_of) for h in answer):
                 break
         found += [h for h in answer if h not in found]  # одна строка в двух частях не удваивает долю
     return found
@@ -399,7 +406,7 @@ def _check(con, org, girbo, llm, settings, resolve_ru, counts: dict[str, int]) -
     counts["ocr_pages"] += scanned
     counts["truncated"] += int(len(parts(fragments(text))) > MAX_PARTS)  # LLM прочтёт не всё: абзац мог не попасть
     try:
-        found = extract(llm, org["name"], text)
+        found = extract(llm, org["name"], text, as_of=report.period_end)
     except LlmBadOutput:
         # ответ не по схеме (или обрезан по max_tokens) — отметка без отчёта: документ перечитается через
         # recheck_days, как в gaps, а не через год; сбой шлюза (LlmError) идёт выше
@@ -479,7 +486,7 @@ def describe(girbo, llm, settings, inn: str, name: str | None = None) -> list[st
                  f"частей {count}{cut}")
     if not part:
         return lines + ["упоминаний владельцев нет — LLM не вызывается"]
-    for h in extract(llm, name or f"ИНН {inn}", text):
+    for h in extract(llm, name or f"ИНН {inn}", text, as_of=report.period_end) or ():
         accepted = accept(h, text, as_of=report.period_end)
         share = quoted_share(h)
         lines.append(f"{h.role} · {h.object_type} · {_shown(h, accepted)} · {h.object_country or '-'} · "

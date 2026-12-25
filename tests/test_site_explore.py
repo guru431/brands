@@ -112,14 +112,14 @@ def test_brand_graph_answer_agrees_with_card(d):
     for brand in d.brands.values():
         g = explore.brand_graph(d, brand)
         card = pages.brand_page(d, brand, "https://ktovladeet.ru")["answer"]
-        assert g["answer"] == {k: card[k] for k in ("as_of", "stale", "by_maker", "joint")}, brand["id"]
+        assert g["answer"] == {k: card[k] for k in pages.answer_basis(brand)} == pages.answer_basis(brand), brand["id"]
         assert [m["start"] for m in g["chain_meta"]] == [c["start"] for c in brand["chains"]]
         assert len(g["chain_meta"]) == len(g["chains"])
     rich, dobryy = explore.brand_graph(d, d.brands["rich"]), explore.brand_graph(d, d.brands["dobryy"])
     assert rich["answer"]["by_maker"] and rich["chain_meta"] == [
-        {"start": "manufacturer", "open": False, "top": AG, "stop_reason": None}]
+        {"start": "manufacturer", "open": False, "top": AG, "stop_reason": None, "conflict": False}]
     assert not dobryy["answer"]["by_maker"] and dobryy["chain_meta"] == [
-        {"start": "trademark", "open": False, "top": AG, "stop_reason": None}]
+        {"start": "trademark", "open": False, "top": AG, "stop_reason": None, "conflict": False}]
     assert dobryy["answer"]["as_of"] == "01.10.2026"
     # акционеры АО не раскрываются — цепочка не доведена до конца, общий владелец может быть выше
     assert explore.brand_graph(d, d.brands["moya-tsena"])["chain_meta"][0]["open"]
@@ -146,7 +146,7 @@ def test_brand_graph_shows_unconfirmed_owner_one_step_up(d):
     assert {"s": NASTY, "r": "owner", "o": AG, "p": None, "l": "unconfirmed"} in g["edges"]
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_build_writes_explore_compare_and_graphs(export_dir, settings):
     counts = build.build(export_dir, settings.site)
     out = settings.site.out_dir
@@ -158,7 +158,7 @@ def test_build_writes_explore_compare_and_graphs(export_dir, settings):
     assert json.loads((out / "brand" / "dobryy" / "graph.json").read_text(encoding="utf-8"))["brand"] == "dobryy"
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_compare_is_noindex_and_explore_is_in_sitemap(export_dir, settings):
     site = dataclasses.replace(settings.site, public=True)
     build.build(export_dir, site)
@@ -168,7 +168,7 @@ def test_compare_is_noindex_and_explore_is_in_sitemap(export_dir, settings):
     assert "https://ktovladeet.ru/explore/" in sitemap and "/compare/" not in sitemap
 
 
-@pytest.mark.integration  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
+@pytest.mark.slow  # Полная сборка сайта / сквозной конвейер: под нагрузкой >1 с
 def test_explore_and_compare_pages_load_their_scripts(export_dir, settings, monkeypatch):
     # примеры пар — ссылки, которые работают и без JS
     examples = [{"href": "/compare/#a=dobryy&b=rich", "a": "Добрый", "b": "Rich", "note": "Одна группа"}]
@@ -184,3 +184,15 @@ def test_explore_and_compare_pages_load_their_scripts(export_dir, settings, monk
         assert f'<script src="/static/{script}?v={version}" defer></script>' in compare_page
     assert 'id="explore-static"' in explore_page and 'id="compare-app" hidden' in compare_page
     assert '<a href="/compare/#a=dobryy&amp;b=rich">«Добрый» и «Rich»</a>' in compare_page and "Одна группа" in compare_page
+
+
+def test_conflicting_chain_is_flagged_in_scan_compare_and_filters(d):
+    brand = d.brands["rich"]
+    brand["chains"][0]["conflict"] = True
+    brand["indirect"] = True
+    entry = scan.scan_index(d)["rich"][0]
+    assert entry["cf"] and not entry["o"]
+    graph = explore.brand_graph(d, brand)
+    assert graph["chain_meta"][0]["conflict"] and graph["answer"]["conflict"]
+    row = next(b for b in explore.explore_data(d)["brands"] if b["id"] == "rich")
+    assert row["conflict"] and row["indirect"]

@@ -89,3 +89,23 @@ def test_incomplete_release_preserves_previous_snapshot(con, tmp_path, broken):
     with pytest.raises((ValueError, csv.Error)):
         rospatent.load(con, write(tmp_path, text, "new.csv"), "20261002", batch=1)
     assert db.dump_text(con) == before
+
+
+def test_foreign_people_and_mixed_numbers():
+    for name, country, inn in (("ИП Иванов Foods", "BY", ""), ("Глава КФХ Иванов", "RU", "1234567890"),
+                               ("Ivanov Group", "ru", ""), ("Ivanov Group", "KZ", "БИН 123456789012")):
+        row = rospatent.parse_row({**ROSPATENT_ROWS[0], "right holder name": name, "right holder inn": inn,
+                                   "right holder country code": country})
+        assert row.holder_is_person and not find_leaks([str(row)], ["Иванов", "Ivanov"])
+    row = rospatent.parse_row({**ROSPATENT_ROWS[0], "right holder name": "Foods 123456789012",
+                               "right holder country code": "kz", "right holder inn": "", "publication URL": "/123456789012"})
+    assert row.holder_country == "KZ" and not find_leaks([str(row)])
+
+
+def test_existing_registry_is_scrubbed_idempotently(con, tmp_path):
+    rospatent.load(con, write(tmp_path, rospatent_csv()), "20261002")
+    con.execute("UPDATE tm_registry SET holder_name = 'КФХ Тестов' WHERE reg_no='999001'")
+    assert rospatent.scrub_holders(con) == 1
+    assert rospatent.scrub_holders(con) == 0
+    assert not find_leaks(db.dump_text(con), ["Тестов"])
+    assert con.execute("SELECT COUNT(*) FROM tm_registry").fetchone()[0] == 5

@@ -86,7 +86,7 @@ def test_linkcheck_marks_ok_archived_and_dead(con, tmp_path):
     counts = linkcheck.run(con, http)
     assert counts == {"checked": 3, "ok": 1, "archived": 1, "dead": 1, "blocked": 0, "temporary": 0}
     rows = dict((r["url"], (r["link_status"], r["archive_url"])) for r in con.execute("SELECT * FROM source"))
-    assert rows[DEAD_ARCHIVED] == ("archived", SNAPSHOT)
+    assert rows[DEAD_ARCHIVED] == ("archived", SNAPSHOT.replace("http:", "https:"))
     assert rows[DEAD] == ("dead", None) and rows[ALIVE] == ("ok", None)
 
 
@@ -108,3 +108,16 @@ def test_linkcheck_respects_robots_of_the_source(con, tmp_path):
     assert counts == {"checked": 1, "ok": 0, "archived": 0, "dead": 0, "blocked": 1, "temporary": 0}
     assert seen == ["https://closed.example/robots.txt"]
     assert con.execute("SELECT link_status FROM source").fetchone()[0] == before
+
+
+@pytest.mark.parametrize("body", [b"[]", b"no JSON", b'{"archived_snapshots":{"closest":[]}}',
+                                  b'{"archived_snapshots":{"closest":{"available":true,"url":"https://other/web/x"}}}'])
+def test_temporary_wayback_failure_preserves_all_versions(con, tmp_path, body):
+    for content in [b"first", b"second"]:
+        store.add_source(con, url=DEAD, kind="press", publisher="p", content=content)
+    con.execute("UPDATE source SET link_status='archived', archive_url=?", (SNAPSHOT,))
+    http = mock_http(tmp_path, {wayback(DEAD): (200, body, "application/json")})
+    counts = linkcheck.run(con, http)
+    assert counts["checked"] == counts["temporary"] == 1
+    assert con.execute("SELECT count(*) FROM source WHERE link_status='archived' AND archive_url=?",
+                       (SNAPSHOT,)).fetchone()[0] == 2

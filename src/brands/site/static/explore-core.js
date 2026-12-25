@@ -6,7 +6,7 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  var FACETS = ["cat", "owner", "country", "ret", "kind", "lvl", "basis", "shelf", "chg"];
+  var FACETS = ["cat", "owner", "country", "ret", "kind", "lvl", "basis", "quality", "shelf", "chg"];
   var TYPES = ["brands", "companies", "groups"];
   var VIEWS = ["list", "table", "graph"];
   var LEVELS = ["registry", "company_report", "press", "none"];
@@ -89,6 +89,7 @@
       cat: function (v) { return Object.hasOwn(ix.catName, v); }, owner: function (v) { return Object.hasOwn(ix.bySlug, v); },
       country: function (v) { return Object.hasOwn(ix.data.countries, v); }, ret: function (v) { return Object.hasOwn(ix.data.retailers, v); },
       kind: function (v) { return v === "maker" || v === "pl"; }, lvl: function (v) { return LEVELS.indexOf(v) >= 0; },
+      quality: function (v) { return ["conflict", "indirect", "stale"].indexOf(v) >= 0; },
       basis: function (v) { return Object.hasOwn(BASIS, v); },
       shelf: function (v) { return v === "unknown" || v === "fresh"; },
       chg: function (v) { return v === "1"; }
@@ -118,6 +119,7 @@
       kind: [b.pl.length ? "pl" : "maker"],
       lvl: [b.lvl],
       basis: basis,
+      quality: ["conflict", "indirect", "stale"].filter(function (key) { return b[key]; }),
       shelf: !(b.shelf || []).length ? [] :
         b.tops.some(function (t) { return Object.hasOwn(ix.orgs, t); }) ? ["fresh"] : ["fresh", "unknown"],
       chg: b.chg && b.chg >= ix.cutoff ? ["1"] : []
@@ -177,7 +179,7 @@
         maker: names(ix, b.makers).join(", "), owner: names(ix, b.tops).join(", "),
         country: values(ix, b).country.map(function (c) { return countryName(ix, c); }).join(", "),
         asof: b.asof || "", lvl: b.lvl, stale: b.stale,
-        pl: b.pl.length > 0, bymaker: byMaker(ix, b),
+        pl: b.pl.length > 0,
         basis: values(ix, b).basis.map(function (key) { return BASIS[key]; }).join(", "),
         freshness: b.stale ? "Устарело" : ""
       };
@@ -265,7 +267,11 @@
   function edgeOf(e) { return { s: e[0], r: e[1], o: e[2], p: e[3], l: e[4] }; }
 
   function graphOf(ix, ids, edges) {
-    return { nodes: Object.keys(ids).sort().map(function (id) { return nodeFor(ix, id); }), edges: edges.map(edgeOf) };
+    return { nodes: Object.keys(ids).sort().map(function (id) {
+      var node = nodeFor(ix, id);
+      if (node.g && ix.orgs[node.g]) node.gn = ix.orgs[node.g].n;
+      return node;
+    }), edges: edges.map(edgeOf) };
   }
 
   /* Граф выборки: бренды, их знаки и производители, вверх — правообладатели, владельцы и концы цепочки. */
@@ -321,7 +327,7 @@
     function tops(chains, orgs) {
       return orgs.map(function (org, i) {
         var m = meta && meta.get(chains[i]);
-        if (m && m.stop_reason) return null;
+        if (m && (m.stop_reason || m.conflict)) return null;
         return m && Object.hasOwn(m, "top") ? m.top : org[org.length - 1];
       }).filter(Boolean);
     }

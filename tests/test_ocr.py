@@ -31,15 +31,17 @@ class FakeRun:
         return subprocess.CompletedProcess(cmd, 0, self.texts[number].encode("utf-8"), b"")
 
 
-def test_only_pages_without_layer_are_recognized_in_order():
-    run = FakeRun({2: "Акционером Общества является АО «Нарт Инвест»"})
+def test_only_pages_without_layer_are_recognized_in_order(monkeypatch):
+    monkeypatch.setenv("GATEWAY_KEY_BRANDS", "private")
+    run = FakeRun({2: "Акционеры общества — АО «Нарт Инвест» и Example Holdings B.V."})
     texts, scanned = ocr.page_texts(tiny_pdf(LAYER, "", LAYER), max_pages=80, workers=2, run=run)
-    assert scanned == 1 and texts[1] == "Акционером Общества является АО «Нарт Инвест»"
+    assert scanned == 1 and texts[1] == "Акционеры общества — АО «Нарт Инвест» и Example Holdings B.V."
     assert LAYER in texts[0] and LAYER in texts[2]
     assert [c[0] for c in run.cmds] == ["pdftoppm", "tesseract"]
+    assert all("GATEWAY_KEY_BRANDS" not in env for env in run.envs)
     pdftoppm, tesseract = run.cmds
     assert pdftoppm[pdftoppm.index("-f") + 1] == "2" and "-gray" in pdftoppm and "300" in pdftoppm
-    assert tesseract[tesseract.index("-l") + 1] == "rus" and tesseract[tesseract.index("--psm") + 1] == "1"
+    assert tesseract[tesseract.index("-l") + 1] == "rus+eng" and tesseract[tesseract.index("--psm") + 1] == "1"
 
 
 def test_tesseract_runs_single_threaded():
@@ -141,7 +143,7 @@ def test_tools_missing_needs_orientation_data(monkeypatch):
     assert ocr.tools_missing(run=langs) == ["данные osd для tesseract (автоповорот)"]
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_real_tesseract_reads_a_rendered_page(tmp_path):
     if ocr.tools_missing():
         pytest.skip("нет tesseract с языком rus или pdftoppm (есть на debian)")

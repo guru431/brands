@@ -98,7 +98,7 @@ def test_dataset_brands_have_kind(out):
 
 
 def test_contract_version_and_org_top(out):
-    assert load(out, "meta")["contract"] == export.CONTRACT == 9
+    assert load(out, "meta")["contract"] == export.CONTRACT == 10
     tops = {o["id"]: o["top"] for o in load(out, "orgs")}
     assert tops[MULTON] == AG and tops[AG] == AG and tops[TANDER] == MAGNIT
 

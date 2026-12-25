@@ -13,7 +13,7 @@ from brands import clock
 from brands.db import tx
 from brands.fsutil import write_atomic
 from brands.norm import latin_lookalikes, match_key, slugify
-from brands.persons import is_person_inn
+from brands.persons import find_leaks, is_individual, is_person_inn
 
 SOURCE_KINDS = ("registry", "company_report", "press", "retailer")
 RELATIONS = ("uses_trademark", "holder", "manufacturer", "owner", "sold_in", "chain_end")
@@ -50,7 +50,7 @@ def ref(kind: str, ident: str) -> str:
 
 def ru_org_id(inn: str) -> str:
     inn = (inn or "").strip()
-    if len(inn) != 10 or not inn.isdigit():
+    if len(inn) != 10 or not inn.isascii() or not inn.isdigit():
         raise StoreError(f"ИНН юрлица должен состоять из 10 цифр: {inn!r}")
     return f"ru:{inn}"
 
@@ -63,6 +63,8 @@ def _reg_key(reg_no: str) -> str:
 def foreign_org_id(*, country: str | None, reg_no: str | None = None, lei: str | None = None,
                    name: str | None = None) -> str:
     cc = (country or "ZZ").upper()
+    if not re.fullmatch("[A-Z]{2}", cc) or lei is not None and not re.fullmatch("[A-Z0-9]{20}", lei):
+        raise StoreError("неверная страна или LEI")
     if reg_no:
         return f"xx:{cc}:{_reg_key(reg_no)}"
     if lei:
@@ -97,6 +99,11 @@ def same_share(a: float | None, b: float | None) -> bool:
     return a is b is None or (a is not None and b is not None and abs(a - b) < 0.01)
 
 
+def document_share(values) -> float | None:
+    numbers = [n for n in values if n is not None]
+    return min(numbers) if numbers and same_share(min(numbers), max(numbers)) else None
+
+
 REREAD_DETAIL = "повторное чтение той же версии источника этого не подтвердило"
 
 
@@ -126,6 +133,9 @@ def add_claim(con: sqlite3.Connection, *, subject: str, relation: str, obj: str,
               share_exact: float | None = None, share_min: float | None = None, share_max: float | None = None,
               valid_from: str | None = None, valid_to: str | None = None, quote: str | None = None,
               confidence: float | None = None) -> int | None:
+    fields = (subject, obj, quote or "", valid_from or "", valid_to or "")
+    if find_leaks(fields) or any(map(is_individual, fields)):
+        raise StoreError("признаки физлица в утверждении")
     if relation not in RELATIONS:
         raise StoreError(f"неизвестное отношение: {relation}")
     for value in (subject, obj):
@@ -156,6 +166,9 @@ def upsert_org(con: sqlite3.Connection, org: Org) -> str:
         raise StoreError(f"неизвестный вид юрлица: {org.kind}")
     if org.inn and is_person_inn(org.inn):
         raise StoreError("ИНН физлица не сохраняется")
+    fields = (org.name, org.name_en, org.id, org.reg_no, org.inn, org.ogrn, org.lei, org.website, org.country_raw)
+    if find_leaks(filter(None, fields)) or is_individual(org.name) or is_individual(org.name_en):
+        raise StoreError("признаки физлица в записи юрлица")
     if org.kind == "ru" and org.id != ru_org_id(org.inn or ""):
         raise StoreError(f"id российского юрлица должен быть ru:<ИНН>: {org.id}")
     con.execute(
@@ -252,6 +265,20 @@ def enqueue_recheck(con: sqlite3.Connection, key: str, requested: str) -> None:
                 "ELSE excluded.requested_at END, done_at = NULL, result = NULL", (key, requested))
 
 
+def _clean_declarations(con, brand_id):
+    for table in ("declaration_match", "declaration_role", "declaration_transfer", "declaration_support"):
+        extra = {
+            "declaration_transfer": "AND k.outcome = 'new_section' AND d.origin != d.brand_id",
+            "declaration_role": "AND d.source_id = k.source_id AND d.number = k.decl_no",
+            "declaration_match": "AND k.outcome IN ('confirmed', 'replaced', 'new', 'foreign')",
+        }.get(table, "")
+        con.execute(f"DELETE FROM {table} AS d WHERE brand_id = ? AND NOT EXISTS (SELECT 1 FROM maker_check k "
+                    f"WHERE k.brand_id = d.brand_id AND k.name_norm = d.name_norm {extra})", (brand_id,))
+    con.execute("DELETE FROM maker_check AS k WHERE brand_id = ? AND outcome = 'new_section' AND NOT EXISTS ("
+                "SELECT 1 FROM declaration_transfer d WHERE d.brand_id = k.brand_id AND d.name_norm = k.name_norm)",
+                (brand_id,))
+
+
 def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
     """Всё, что записано о бренде old, переходит к бренду new; old удаляется."""
     con.execute("UPDATE brand_merge SET brand_id = ? WHERE brand_id = ?", (new, old))
@@ -274,6 +301,7 @@ def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
                 "SELECT 1 FROM maker_check o WHERE o.brand_id = ? AND o.name_norm = n.name_norm "
                 "AND o.outcome IN ('confirmed', 'replaced', 'new') "
                 "AND n.outcome NOT IN ('confirmed', 'replaced', 'new'))", (new, old))
+    _clean_declarations(con, new)
     con.execute("UPDATE OR IGNORE maker_check SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("DELETE FROM maker_check WHERE brand_id = ?", (old,))
     con.execute("INSERT OR IGNORE INTO declaration_role SELECT ?, name_norm, number, source_id, role "
@@ -284,6 +312,7 @@ def _move_brand(con: sqlite3.Connection, old: str, new: str) -> None:
     con.execute("UPDATE OR IGNORE declaration_transfer SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("UPDATE declaration_transfer SET origin = ? WHERE origin = ?", (new, old))
     con.execute("UPDATE OR IGNORE declaration_match SET brand_id = ? WHERE brand_id = ?", (new, old))
+    _clean_declarations(con, new)
     con.execute("UPDATE brand_alias SET brand_id = ? WHERE brand_id = ?", (new, old))
     con.execute("DELETE FROM brand WHERE id = ?", (old,))
 
@@ -355,7 +384,7 @@ def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[s
             con.executemany("INSERT OR IGNORE INTO maker_check(brand_id, name_norm, outcome, inn, foreign_name, decl_no, "
                             "source_id, org_id, rejected, rejected_at, checked_at) SELECT ?, name_norm, outcome, inn, "
                             "foreign_name, decl_no, source_id, org_id, rejected, rejected_at, checked_at FROM maker_check "
-                            "WHERE brand_id = ? AND name_norm = ?",
+                            "WHERE brand_id = ? AND name_norm = ? AND outcome != 'new_section'",
                             [(new, old, norm) for norm in {r["manufacturer_norm"] for r in moved} if norm])
             con.execute("INSERT OR IGNORE INTO declaration_role SELECT ?, r.name_norm, r.number, r.source_id, r.role "
                         "FROM declaration_role r JOIN maker_check k ON k.brand_id = ? AND k.name_norm = r.name_norm "
@@ -367,14 +396,15 @@ def split_namesakes(con: sqlite3.Connection, namesakes: Mapping[str, frozenset[s
                         "valid_from, valid_to, source_id, method, quote, confidence, observed_at) "
                         "SELECT ?, c.relation, c.object, c.share_exact, c.share_min, c.share_max, c.valid_from, c.valid_to, "
                         "c.source_id, c.method, c.quote, c.confidence, c.observed_at FROM claim c "
+                        "JOIN source s ON s.id = c.source_id "
                         "JOIN maker_check k ON k.brand_id = ? AND 'org:' || k.org_id = c.object "
-                        "AND k.source_id = c.source_id WHERE c.subject = ? AND c.relation = 'manufacturer'",
+                        "AND k.source_id = c.source_id WHERE c.subject = ? AND c.relation = 'manufacturer' "
+                        "AND (SELECT result FROM claim_check WHERE claim_id = c.id AND checked_at >= s.retrieved_at "
+                        "ORDER BY id DESC LIMIT 1) IS NOT 'refuted'",
                         (ref("brand", new), new, ref("brand", old)))
             con.execute("DELETE FROM maker_check WHERE brand_id = ? AND NOT EXISTS (SELECT 1 FROM shelf_item s "
                         "WHERE s.brand_id = maker_check.brand_id AND s.manufacturer_norm = maker_check.name_norm)", (old,))
-            con.execute("DELETE FROM declaration_role WHERE brand_id = ? AND NOT EXISTS (SELECT 1 FROM maker_check k "
-                        "WHERE k.brand_id = declaration_role.brand_id AND k.name_norm = declaration_role.name_norm)",
-                        (old,))
+            _clean_declarations(con, old)
             # утверждения прежнего бренда с карточек товаров тёзки — и только что перенесённых, и тех, что полка уже
             # отдала тёзке, прочитав карточку после записи в конфиг; любой версии страницы (источник того же адреса)
             cards = ("SELECT source_id FROM shelf_item WHERE brand_id = :new "

@@ -68,13 +68,16 @@
     opener.focus();
   }
   function keys(ev) {
-    if (ev.key === "Escape") { close(); return; }
+    if (ev.key === "Escape" && layer && (layer.classList.contains("graph-layer") || layer.contains(document.activeElement))) {
+      close(); return;
+    }
     if (ev.key !== "Tab" || !layer || !layer.classList.contains("graph-layer")) return;
     var f = Array.from(layer.querySelectorAll("button, a[href], select, input, textarea, [tabindex]"))
       .filter(function (e) { return !e.disabled && e.tabIndex >= 0 && e.getClientRects().length; });
     if (!f.length) return;
     var first = f[0], last = f[f.length - 1];
-    if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    if (!layer.contains(document.activeElement)) { ev.preventDefault(); (ev.shiftKey ? last : first).focus(); }
+    else if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
     else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
   }
   function open() {

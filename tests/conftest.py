@@ -151,3 +151,21 @@ def con(settings):
     db.seed(connection, settings)
     yield connection
     connection.close()
+
+
+@pytest.fixture(scope="session")
+def site_out_public(_site_snapshot):
+    from brands.site import build
+
+    site = replace(_site_snapshot.site, public=True, contact_email="errors@ktovladeet.ru",
+                   out_dir=_site_snapshot.site.out_dir.with_name("public"))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(clock, "_override", FIXED_NOW)
+        build.build(_site_snapshot.export_dir, site)
+    return site.out_dir
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item.get_closest_marker("live") or item.get_closest_marker("slow"):
+            item.add_marker(pytest.mark.integration)
