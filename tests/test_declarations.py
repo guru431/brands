@@ -208,6 +208,8 @@ def test_prior_inn_among_the_brand_declarations_is_not_contradicted(con, setting
     ("1905909000", declarations.FOOD), ("401201109", declarations.FOOD),   # ТН ВЭД без ведущего нуля — молоко
     ("10.82.22.110", declarations.FOOD), ("3304300000", frozenset({"hygiene"})), ("3402", frozenset({"household"})),
     ("6203110000;1806", declarations.FOOD), ("", None), (None, None),
+    ("; 9403;bad;²; 10.82.22.110 ;", declarations.FOOD),
+    (";12ab;10.foo; 3402 ;", declarations.HOUSEHOLD),
 ])
 def test_sections_of_codes(codes, sections):
     assert declarations.sections_of(codes) == sections

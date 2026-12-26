@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from itertools import islice
 from pathlib import Path
 
-from brands import clock, owner_pages, resolve, store
+from brands import clock, resolve, store
 from brands.display import org_display
 from brands.fsutil import staging
 from brands.norm import is_generic, norm_name, translit
@@ -135,7 +135,7 @@ def _chain(by_subject, brand_ref: str, start_kind: str, start: str, settings, us
     if start_kind == "trademark":
         for tm in (e for e in own if e.relation == "uses_trademark" and e.level != "unconfirmed"):
             holder = next((h for h in by_subject.get(tm.object, [])
-                           if h.relation == "holder" and h.object == start), None)
+                           if h.confirmed_holder and h.object == start), None)
             if holder:
                 steps += [_step("trademark", tm, used), _step("holder", holder, used)]
                 break
@@ -228,8 +228,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
     combined_children = defaultdict(set)
     for child, parent in combined.items():
         combined_children[parent].add(child)
-    controlled = (frozenset(map(tuple, snapshot["consolidated"])) if "consolidated" in snapshot else
-                  resolve.consolidated(con, edges, owner_pages.load(settings.owner_pages_path)))
+    controlled = resolve.snapshot_consolidated(con, edges, snapshot, settings)
     used: set[int] = set()  # источники звеньев цепочек (_chain); итог — по выгружаемым связям после списка брендов
     history: dict[str, list[dict]] = defaultdict(list)
     previous = {row[0]: row[1] for row in con.execute(
@@ -266,15 +265,16 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         ref = f"brand:{row['id']}"
         if ref not in tops or is_generic(row["name"], settings.generic_brand_names):
             continue  # псевдобренд, созданный до того, как его слова попали в конфиг, не публикуется
-        start_kind, top_refs = tops[ref]
+        saved_kind, top_refs = tops[ref]
+        start_kind, starts = resolve.brand_starts(by_subject, ref)
         own = by_subject.get(ref, [])
-        chains = [_chain(by_subject, ref, start_kind, s, settings, used, controlled, combined)
-                  for s in resolve.brand_starts(by_subject, ref)[1]]
+        chains = [_chain(by_subject, ref, start_kind, s, settings, used, controlled, combined) for s in starts]
+        if saved_kind != start_kind:  # старая сборка могла считать неподтверждённого правообладателя
+            top_refs = sorted({c["top"] for c in chains if c["top"]})
         levels = {s["level"] for c in chains for s in c["steps"]}
         levels |= {e.level for e in own if e.relation == "manufacturer"}
-        holders = {h.object for tm in own if tm.relation == "uses_trademark" and tm.level != "unconfirmed"
-                   for h in by_subject.get(tm.object, []) if h.relation == "holder"}
-        makers = {e.object for e in own if e.relation == "manufacturer"}
+        holders = set(starts) if start_kind == "trademark" else set()
+        makers = {e.object for e in own if e.relation == "manufacturer" and e.level != "unconfirmed"}
         private_label_of = sorted({retailer_of[r] for r in holders | makers if r in retailer_of})
         brands.append({
             "id": row["id"], "name": row["name"], "kind": "private_label" if private_label_of else "maker",
@@ -339,7 +339,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
             "participations": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "owner"
                                       and e.level != "unconfirmed"
                                       and resolve.controlling(by_subject, e.subject, controlled, combined) != ref}),
-            "trademarks": sorted({e.subject for e in by_object.get(ref, []) if e.relation == "holder"}),
+            "trademarks": sorted({e.subject for e in by_object.get(ref, []) if e.confirmed_holder}),
             "brands": sorted(brands_of.get(ref, ())),
         })
 
@@ -357,8 +357,7 @@ def collect(con: sqlite3.Connection, settings, build_id: int) -> dict:
         row = con.execute("SELECT reg_date, expiry_date, card_url, actual FROM tm_registry WHERE reg_no = ?",
                           (ref[3:],)).fetchone()
         trademarks.append({"id": ref, "reg_no": ref[3:],
-                           "holder": next((e.object for e in by_subject.get(ref, []) if e.relation == "holder"),
-                                          None),
+                           "holder": next((e.object for e in by_subject.get(ref, []) if e.confirmed_holder), None),
                            "reg_date": row["reg_date"] if row else None,
                            "expiry_date": row["expiry_date"] if row else None,
                            "card_url": row["card_url"] if row else None,

@@ -6,7 +6,7 @@ import sqlite3
 from brands import clock, store
 from brands.db import tx
 from brands.http import FetchError
-from brands.sources.gleif import PERSON_REASONS, LeiRecord, is_person, latin_name
+from brands.sources.gleif import PERSON_REASONS, GleifRecordError, LeiRecord, is_person, latin_name
 
 
 def _due_ids(con: sqlite3.Connection, cutoff: str) -> list[str]:
@@ -97,10 +97,13 @@ def run(con: sqlite3.Connection, gleif, settings, *, max_age_days: int = 7, max_
             continue
         try:
             discovered, _ = check_org(con, gleif, org, counts)
-        except FetchError:
+        except (GleifRecordError, store.StoreError, KeyError, TypeError, AttributeError):
             counts["errors"] += 1
+            # Сбой одной записи не должен занимать квоту до следующей плановой проверки.
+            with tx(con):
+                con.execute("UPDATE org SET owners_checked_at = ? WHERE id = ?", (clock.now_iso(), org_id))
             continue
-        except (store.StoreError, KeyError, TypeError, AttributeError):
+        except FetchError:
             counts["errors"] += 1
             continue
         counts["checked"] += 1

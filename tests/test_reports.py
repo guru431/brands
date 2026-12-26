@@ -1,6 +1,8 @@
 """Шаг reports (спецификация 2б, 7.3–7.4): забор жалоб, очередь перепроверки, сообщение владельцу без записи в базу."""
 import dataclasses
 import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -76,8 +78,13 @@ def test_reports_are_queued_and_note_goes_only_to_the_owner(con, live):
 
 def test_unsent_note_waits_on_disk_and_is_not_queued_twice(con, live):
     make_export(con, live)
+    outbox = live.reports_dir / "outbox"
+    outbox.mkdir(parents=True)  # прежняя очередь с обычными правами
     runner = pull({"a.json": report(resolve.edge_id(KEY), note="продано в 2025")})
     assert reports.run(con, live, runner=runner, send=lambda text: False)["unsent"] == 1  # Telegram недоступен
+    if os.name == "posix":
+        assert stat.S_IMODE(outbox.stat().st_mode) == 0o700
+        assert stat.S_IMODE((outbox / "a.txt").stat().st_mode) == 0o600
     sent = []
     assert reports.run(con, live, runner=pull({}), send=lambda text: sent.append(text) or True)["unsent"] == 0
     (message,) = sent
@@ -146,6 +153,7 @@ def test_failed_outbox_write_rolls_back_receipt_and_report(con, live, monkeypatc
             reports.run(con, live, runner=pull({"a.json": report(resolve.edge_id(KEY))}), send=lambda text: True)
     assert con.execute("SELECT count(*) FROM report").fetchone()[0] == 0
     assert con.execute("SELECT count(*) FROM report_file").fetchone()[0] == 0
+    assert not list((live.reports_dir / "outbox").iterdir())
     assert reports.run(con, live, runner=pull({}), send=lambda text: True)["reports"] == 1
 
 
@@ -278,7 +286,6 @@ def test_merged_report_reaches_original_claim_even_if_collected_late(con, live, 
 
 
 def test_delivery_alarm_uses_only_remaining_outbox(con, live):
-    import os
     from brands import clock, problems
 
     folder = live.reports_dir / "outbox"

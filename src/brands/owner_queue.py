@@ -44,8 +44,7 @@ def _brands_through(con: sqlite3.Connection, settings, pages: list[OwnerPage]) -
     edges = resolve.load_build_edges(con, build_id)
     by_subject = resolve.index(edges)
     stats = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (build_id,)).fetchone()[0])
-    controlled = (frozenset(map(tuple, stats["consolidated"])) if "consolidated" in stats
-                  else resolve.consolidated(con, edges, pages))
+    controlled = resolve.snapshot_consolidated(con, edges, stats, settings, pages)
     names = dict(con.execute("SELECT id, name FROM brand").fetchall())
     out: dict[str, set[str]] = defaultdict(set)
     for ref in resolve.load_build_tops(con, build_id):
@@ -174,11 +173,8 @@ def review_priorities(con: sqlite3.Connection, settings, *, limit: int | None = 
         return "Нет принятой сборки.\n"
     data = export.collect(con, settings, build)
     edges = resolve.load_build_edges(con, build)
-    index = resolve.index(edges)
-    reviewed = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (build,)).fetchone()[0])
-    controlled = frozenset(map(tuple, reviewed.get("consolidated", ())))
     pending = {r[0] for r in con.execute("SELECT edge_key FROM recheck WHERE done_at IS NULL")}
-    conflicts = {ref for ref in index if resolve.control_conflict(index, ref, controlled)}
+    conflicts = {org["id"] for org in data["orgs"] if org["conflict"]}
     queue = {e.key: e for e in edges if e.key in pending or (e.subject in conflicts and e.relation == "owner")}
     brands = {b["id"]: b for b in data["brands"]}
     sources = {s["id"]: s for s in data["sources"]}
@@ -244,12 +240,13 @@ def review_build(con: sqlite3.Connection, settings, build_id: int, limit: int | 
         versions.append({e.key: e for e in edges})
         index = resolve.index(edges)
         stats = json.loads(con.execute("SELECT stats FROM build WHERE id = ?", (version,)).fetchone()[0])
-        controlled = frozenset(map(tuple, stats.get("consolidated", ())))
+        controlled = resolve.snapshot_consolidated(con, edges, stats, settings)
+        combined = stats.get("combined_control", {})
         for ref in tops:
             relevant = {ref}
             relevant.update(e.object for e in index.get(ref, ()) if e.relation == "uses_trademark")
             for start in resolve.brand_starts(index, ref)[1]:
-                relevant.update(resolve.walk_up(index, start, controlled))
+                relevant.update(resolve.ownership_path(index, start, controlled, combined)[0])
             for subject in relevant:
                 affected[ref].update(e.key for e in index.get(subject, ()) if e.key in changes)
 

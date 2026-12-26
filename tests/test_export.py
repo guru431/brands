@@ -78,6 +78,25 @@ def test_orgs_groups_and_sources(graph, settings):
     assert "dobryy" in csv_text and "Coca-Cola HBC AG" in csv_text
 
 
+def test_unconfirmed_holder_does_not_replace_maker_or_imply_private_label(con, settings):
+    store.upsert_brand(con, "Тест", "juice")
+    for inn, name in (("7701215046", "Завод"), ("2310031475", "Сеть")):
+        store.upsert_org(con, store.Org(f"ru:{inn}", name, "ru", inn=inn))
+    add(con, "brand:test", "manufacturer", "org:ru:7701215046", "retailer", "magnit.ru", "test")
+    add(con, "brand:test", "uses_trademark", "tm:1", "registry", "marks", "test")
+    add(con, "tm:1", "holder", "org:ru:2310031475", "press", "news.example", "one")
+    build = resolve.run(con, settings)
+    data = export.collect(con, settings, build.build_id)
+    brand, = data["brands"]
+    assert brand["chains"][0]["start"] == "manufacturer" and brand["tops"] == ["org:ru:7701215046"]
+    assert not brand["private_label_of"] and data["trademarks"][0]["holder"] is None
+    assert not any(org["trademarks"] for org in data["orgs"])
+    # В старой сборке основание и вершина могли быть записаны до проверки уровня правообладателя.
+    con.execute("UPDATE top_owner SET start_kind='trademark', tops=?", (json.dumps(["org:ru:2310031475"]),))
+    old, = export.collect(con, settings, build.build_id)["brands"]
+    assert old["chains"] == brand["chains"] and old["tops"] == brand["tops"]
+
+
 def test_generic_brand_created_earlier_is_not_exported(graph, settings):
     store.upsert_brand(graph, "Вода минеральная", "water")  # создан до того, как слово попало в конфиг
     add(graph, "brand:voda-mineralnaya", "sold_in", "retailer:magnit", "retailer", "magnit.ru", "p3")

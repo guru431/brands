@@ -298,6 +298,24 @@ def test_notification_is_retried_without_rechecking_the_sources(con, settings, t
     assert con.execute("SELECT COUNT(*) FROM recheck_notice").fetchone()[0] == 0
 
 
+def test_notice_waits_for_configuration_then_retries_only_missing_receipt(con, monkeypatch):
+    con.execute("INSERT INTO recheck_notice(edge_key, corrected) VALUES ('org:a|owner|org:b', 0)")
+    recheck._send_notices(con)
+    assert con.execute("SELECT COUNT(*) FROM recheck_notice").fetchone()[0] == 1
+    monkeypatch.setenv("TG_BOT_TOKEN", "stub")
+    monkeypatch.setenv("TG_CHAT_ID", "42")
+    monkeypatch.setattr(notify, "matrix_enabled", lambda: True)
+    attempts = []
+    monkeypatch.setattr(notify, "send_matrix", lambda text, delivery_id: attempts.append(delivery_id) or False)
+    monkeypatch.setattr(notify, "send_telegram", lambda text: attempts.append("telegram") or True)
+    recheck._send_notices(con)
+    assert con.execute("SELECT channel FROM recheck_notice_sent").fetchone()[0] == "telegram"
+    monkeypatch.setattr(notify, "send_matrix", lambda text, delivery_id: attempts.append(delivery_id) or True)
+    recheck._send_notices(con)
+    assert attempts == ["recheck-1", "telegram", "recheck-1"]
+    assert con.execute("SELECT COUNT(*) FROM recheck_notice").fetchone()[0] == 0
+
+
 def test_press_share_complaint_same_page_text_only_refutes(con, settings, sent, tmp_path):
     # страница не менялась (при сборе LLM ошиблась в доле): источник прежний, нового утверждения нет — доля, которую
     # страница при перечитывании не подтвердила, не публикуется

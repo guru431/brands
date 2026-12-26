@@ -102,14 +102,16 @@ test("CSV: BOM, «;» — Excel с русской локалью делит по
 test("«по производителю»: цепочка от производителя, а не от правообладателя знака", () => {
   const mini = core.index({
     built: "2026-10-08", categories: [], retailers: {}, ends: {}, countries: {}, orgs: {},
-    brands: [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }],
+    brands: [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }, { id: "e" }],
     edges: [["brand:a", "manufacturer", "org:m", null, "registry"],
             ["brand:b", "manufacturer", "org:m", null, "registry"], ["brand:b", "uses_trademark", "tm:1", null, "registry"],
             ["tm:1", "holder", "org:h", null, "registry"],
             ["brand:c", "manufacturer", "org:m", null, "unconfirmed"],
-            ["brand:d", "manufacturer", "org:m", null, "registry"], ["brand:d", "uses_trademark", "tm:1", null, "unconfirmed"]]
+            ["brand:d", "manufacturer", "org:m", null, "registry"], ["brand:d", "uses_trademark", "tm:1", null, "unconfirmed"],
+            ["brand:e", "manufacturer", "org:m", null, "registry"], ["brand:e", "uses_trademark", "tm:2", null, "registry"],
+            ["tm:2", "holder", "org:h", null, "unconfirmed"]]
   });
-  assert.deepEqual(mini.brands.map((b) => core.byMaker(mini, b)), [true, false, false, true]);
+  assert.deepEqual(mini.brands.map((b) => core.byMaker(mini, b)), [true, false, false, true, true]);
 });
 
 test("граф выборки и соседи узла", () => {

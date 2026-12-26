@@ -1,6 +1,7 @@
 """Очередь ручного пополнения owner-pages (owner-pages-queue) и сухая проба новой записи (owner-page-try)."""
 import datetime as dt
 import tomllib
+from dataclasses import replace
 
 import httpx
 
@@ -74,6 +75,38 @@ def fixture_db(con, settings):
                    "https://www.coca-colahellenic.com/report.zip: в тексте нет строки text_from", truncated=True)
     gaps.note_page(con, AG, "https://old.example/removed", "error", "старая запись, из файла удалена")
     con.execute("UPDATE org SET gaps_checked_at = '2026-10-01T06:00:00+00:00' WHERE id = ?", (AG,))
+
+
+def subsidiary(con, settings):
+    store.upsert_org(con, store.Org(AO, "Завод", "ru", inn=AO[3:]))
+    store.upsert_org(con, store.Org("ru:5000000001", "Группа", "ru", inn="5000000001"))
+    store.upsert_org(con, store.Org(AG, "Holding AG", "foreign", country="CH"))
+    shelf(con, store.upsert_brand(con, "Тест", "juice"), AO, 2)
+    add(con, f"org:{AO}", "owner", "org:ru:5000000001", "company_report", "group.example", "list", share_exact=40)
+    settings.owner_pages_path.write_text(
+        f'[[page]]\norg = "{AO}"\nurl = "https://group.example/list"\nkind = "company_report"\n'
+        'subsidiary_of = { name = "Группа", country = "RU" }\n', encoding="utf-8")
+
+
+def test_review_priorities_reconstructs_only_missing_consolidation(con, settings):
+    subsidiary(con, settings)
+    add(con, f"org:{AO}", "owner", f"org:{AG}", "company_report", "holding.example", "report", share_exact=60)
+    assert resolve.run(con, settings).stats["control_conflicts"] == 1
+    con.execute("UPDATE build SET stats = '{}'")
+    assert owner_queue.review_priorities(con, settings).count("Свежих товаров: 2") == 2
+    con.execute("""UPDATE build SET stats = '{"consolidated":[]}'""")
+    assert "Свежих товаров" not in owner_queue.review_priorities(con, settings)
+
+
+def test_held_review_follows_consolidated_parent_in_legacy_builds(con, settings):
+    subsidiary(con, settings)
+    assert resolve.run(con, settings).status == "ok"
+    add(con, "org:ru:5000000001", "owner", f"org:{AG}", "registry", "egrul", "parent", share_exact=100)
+    held = resolve.run(con, replace(settings, breaker_min_brands=1))
+    assert held.status == "held"
+    con.execute("UPDATE build SET stats = '{}'")
+    report = owner_queue.review_build(con, settings, held.build_id)
+    assert "  добавлено: Группа: владелец — Holding AG" in report
 
 
 def test_queue_is_sorted_by_fresh_items_then_brands(con, settings):

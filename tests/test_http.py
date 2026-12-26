@@ -106,6 +106,15 @@ def test_keep_applies_to_body_cached_before_filter(tmp_path):
     assert cached.from_cache and cached.content == b"keep-this"
 
 
+def test_empty_filter_removes_old_cache_before_failed_refetch(tmp_path):
+    replies = iter([httpx.Response(200, content=b"private"), httpx.Response(501)])
+    client, _ = make(tmp_path, lambda req: next(replies))
+    url = "https://example.com/old"
+    client.get(url, max_age_days=1, robots=False)
+    assert client.get(url, max_age_days=1, robots=False, keep=lambda body: b"").status == 501
+    assert not any(path.exists() for path in client._cache_paths(url))
+
+
 def test_pause_between_requests_to_same_host(tmp_path):
     http, slept = make(tmp_path, ok(), {"default": 0.0, "example.com": 3.0})
     http.get("https://example.com/a", robots=False)
@@ -393,7 +402,8 @@ def test_ca_outage_is_local_to_rospatent(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("target", ["http://example.com/plain", "https://127.0.0.1/", "https://[::1]/",
-                                    "https://10.1.1.1/", "https://169.254.169.254/", "https://x.example:8443/"])
+                                    "https://10.1.1.1/", "https://169.254.169.254/", "https://x.example:8443/",
+                                    "https://x.example:abc/", "https://x.example:65536/"])
 def test_redirect_policy_covers_robots_and_downloads(tmp_path, target):
     for start in ["/robots.txt", "/file"]:
         def handler(req):

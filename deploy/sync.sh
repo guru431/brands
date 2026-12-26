@@ -26,7 +26,15 @@ fi
 SSH=(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 -i "$KEY" -p "$PORT" -- "$HOST")
 
 REVISION="$(git rev-parse --verify HEAD)"
-.venv/Scripts/python -m pytest -q -m "not live and not manual" --timeout=300
+if [[ -x .venv/bin/python ]]; then
+  PYTHON=.venv/bin/python
+elif [[ -x .venv/Scripts/python ]]; then
+  PYTHON=.venv/Scripts/python
+else
+  echo 'В .venv не найден интерпретатор Python' >&2
+  exit 1
+fi
+"$PYTHON" -m pytest -q -m "not live and not manual" --timeout=300
 if [ "$(git rev-parse --verify HEAD)" != "$REVISION" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "рабочая копия изменилась — выкладывается только проверенный коммит" >&2
   exit 1

@@ -42,6 +42,9 @@ def sections_of(codes: str | None) -> frozenset[str] | None:
         return None
     found: set[str] = set()
     for code in codes.split(";"):
+        code = code.strip()
+        if not fsa.CODE_RE.fullmatch(code):
+            continue
         if "." in code:
             found |= _OKPD2.get(code[:5], _OKPD2.get(code[:2], frozenset()))
             continue

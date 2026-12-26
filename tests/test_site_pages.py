@@ -155,6 +155,14 @@ def test_trademark_change_links_to_holder_not_to_brand(d):
     assert pages.describe_change(d, gone)["url"] is None
 
 
+def test_chain_end_change_uses_readable_label(d):
+    change = {"kind": "edge", "change": "removed", "subject": AG, "relation": "chain_end", "object": "end:persons",
+              "before": {"level": "registry", "share": 60}, "after": None, "date": "2026-10-08", "build": 2}
+    item = pages.describe_change(d, change)
+    assert text.END_LABELS["persons"] in item["text"] and "end:persons" not in item["text"]
+    assert "60%" in item["text"] and item["url"] == d.org_url(AG)
+
+
 def test_category_groups_computed_once_per_category(d, monkeypatch):
     calls = []
     original = d.category_ids

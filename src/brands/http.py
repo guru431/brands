@@ -158,8 +158,12 @@ def _public(url: str, *, resolve: bool = True):
 
 def _redirect(url, resp):
     target = str(resp.next_request.url)
-    dest = urlsplit(target)
-    if (dest.scheme not in ("http", "https") or dest.port not in (None, 443 if dest.scheme == "https" else 80)
+    try:
+        dest = urlsplit(target)
+        port = dest.port
+    except ValueError as exc:
+        raise FetchError("некорректный адрес перенаправления") from exc
+    if (dest.scheme not in ("http", "https") or port not in (None, 443 if dest.scheme == "https" else 80)
             or urlsplit(url).scheme == "https" and dest.scheme != "https"):
         raise FetchError("недопустимая схема или порт перенаправления")
     return target
@@ -466,9 +470,12 @@ class Http:
         return Fetched(url, meta["status"], body, meta["content_type"], meta["fetched_at"], True)
 
     def _cache_write(self, fetched: Fetched) -> None:
-        if not fetched.content:
-            return
         meta_path, body_path = self._cache_paths(fetched.url)
+        if not fetched.content:
+            if fetched.from_cache:  # фильтр отверг старое тело, его нельзя оставлять даже при сбое повторного GET
+                body_path.unlink(missing_ok=True)
+                meta_path.unlink(missing_ok=True)
+            return
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(body_path, fetched.content)
         write_atomic(meta_path, json.dumps({"url": fetched.url, "status": fetched.status,

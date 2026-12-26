@@ -30,6 +30,11 @@ def test_translit():
     assert translit("щука и ёж") == "shchuka i ezh"
 
 
+def test_skeleton_recognizes_ch_before_single_c():
+    assert norm.skeleton("Чайбург") == norm.skeleton("Tschaiburg") == norm.skeleton("Tsaiburg") == "sbrg"
+    assert norm.skeleton("Хайбург") == "hbrg"
+
+
 def test_org_query_removes_russian_legal_forms():
     assert org_query("ООО «Сады Придонья»") == "сады придонья"
     assert org_query('Акционерное общество "Мултон"') == "мултон"

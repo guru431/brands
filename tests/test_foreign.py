@@ -1,8 +1,8 @@
 from brands import clock, store
 from brands.http import FetchError
-from brands.sources.gleif import LeiRecord, Parent
+from brands.sources.gleif import API, Gleif, LeiRecord, Parent
 from brands.steps import foreign
-from fakes import FakeGleif
+from fakes import FakeGleif, mock_http
 from samples import LEI_AG, LEI_BV
 
 BV = LeiRecord(LEI_BV, "Coca-Cola HBC Holdings B.V.", "NL", "58229906")
@@ -94,9 +94,19 @@ def test_broken_gleif_record_of_one_org_does_not_stop_the_queue(con, settings):
     fake = FakeGleif(records={("58229906", "NL"): BV}, parents={LEI_BV: Parent(broken, None)})
     counts = foreign.run(con, fake, settings)
     assert counts["errors"] == 1 and counts["checked"] == 1
-    checked = con.execute("SELECT id FROM org WHERE owners_checked_at IS NOT NULL ORDER BY id").fetchall()
-    assert [r[0] for r in checked] == ["xx:NL:2"]  # повреждённый ответ нужно запросить заново
+    assert con.execute("SELECT count(owners_checked_at) FROM org").fetchone()[0] == 2
+    assert con.execute("SELECT lei FROM org WHERE id = 'xx:NL:58229906'").fetchone()[0] is None
     assert con.execute("SELECT COUNT(*) FROM claim WHERE subject = 'org:xx:NL:58229906'").fetchone()[0] == 0
+
+
+def test_invalid_gleif_record_frees_the_next_runs_quota(con, settings, tmp_path):
+    child = nl_org(con)
+    invalid = Gleif(mock_http(tmp_path, {f"{API}/lei-records?": (200, b'{"data":[{"id":"bad"}]}', "application/json")}))
+    assert foreign.run(con, invalid, settings, max_orgs=1)["errors"] == 1
+    assert con.execute("SELECT owners_checked_at FROM org WHERE id = ?", (child,)).fetchone()[0] == clock.now_iso()
+    store.upsert_org(con, store.Org(id="xx:NL:2", name="Second B.V.", kind="foreign", country="NL", reg_no="2"))
+    assert foreign.run(con, FakeGleif(), settings, max_orgs=1)["checked"] == 1
+    assert ends(con, "org:xx:NL:2") == ["end:foreign_untraced"] and not ends(con, f"org:{child}")
 
 
 def test_max_orgs_per_run(con, settings):
@@ -118,6 +128,7 @@ def test_max_orgs_counts_failed_requests(con, settings):
     gleif = Down()
     assert foreign.run(con, gleif, settings, max_orgs=1) == {"checked": 0, "found": 0, "parents": 0, "errors": 1}
     assert len(gleif.searched) == 1
+    assert con.execute("SELECT count(owners_checked_at) FROM org").fetchone()[0] == 0
 
 
 def test_registry_and_gleif_spell_one_number_in_different_alphabets(con, settings):

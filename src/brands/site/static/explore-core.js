@@ -167,7 +167,7 @@
     var own = ix.bySubject["brand:" + b.id] || [];
     var holder = own.some(function (e) {
       return e[1] === "uses_trademark" && e[4] !== "unconfirmed" &&
-        (ix.bySubject[e[2]] || []).some(function (h) { return h[1] === "holder"; });
+        (ix.bySubject[e[2]] || []).some(function (h) { return h[1] === "holder" && h[4] !== "unconfirmed"; });
     });
     return !holder && own.some(function (e) { return e[1] === "manufacturer" && e[4] !== "unconfirmed"; });
   }

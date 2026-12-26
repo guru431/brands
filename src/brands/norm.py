@@ -81,8 +81,8 @@ def org_query(s: str) -> str:
 _FOREIGN_FORMS_RE = re.compile(r"(?<!\w)(s\.p\.a|spa|s\.a|sa|s\.r\.l|srl|gmbh|ag|kg|ltd|limited|inc|llc|corp|"
                                r"corporation|plc|b\.v|bv|n\.v|nv|co)\.?(?!\w)")
 _SKELETON_SKIP = frozenset({"and", "end", "und", "i", "y"})
-_SKELETON_SUBS = (("ph", "f"), ("ck", "k"), ("c", "k"), ("q", "k"), ("w", "v"), ("x", "ks"), ("zh", "z"),
-                  ("kh", "h"), ("ts", "s"), ("ch", "s"), ("sh", "s"))
+_SKELETON_SUBS = (("ph", "f"), ("ck", "k"), ("zh", "z"), ("kh", "h"), ("ts", "s"), ("ch", "s"), ("sh", "s"),
+                  ("c", "k"), ("q", "k"), ("w", "v"), ("x", "ks"))
 
 
 def _org_core(s: str) -> str:

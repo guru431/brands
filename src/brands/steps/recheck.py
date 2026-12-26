@@ -402,8 +402,7 @@ def run(con: sqlite3.Connection, ctx) -> dict[str, int]:
 
 
 def _send_notices(con: sqlite3.Connection) -> None:
-    matrix = notify.matrix_enabled()
-    channels = ("matrix", "telegram") if matrix else ("telegram",)
+    channels = notify.delivery_channels()
     for channel in channels:
         pending = con.execute("SELECT id, edge_key, corrected FROM recheck_notice n WHERE NOT EXISTS "
                               "(SELECT 1 FROM recheck_notice_sent d WHERE d.notice_id = n.id AND d.channel = ?) "
@@ -420,7 +419,7 @@ def _send_notices(con: sqlite3.Connection) -> None:
                 if channel == "matrix":
                     sent = notify.send_matrix(text, delivery_id="recheck-" + "-".join(map(str, ids)))
                 else:
-                    sent = notify.send_telegram(text) if matrix else notify.send(text)
+                    sent = notify.send_telegram(text) if "matrix" in channels else notify.send(text)
                 if not sent:
                     break
                 with tx(con):
@@ -428,9 +427,10 @@ def _send_notices(con: sqlite3.Connection) -> None:
                                     [(notice_id, channel) for notice_id in ids])
                 batch = batch[n:]
     with tx(con):
-        con.execute("DELETE FROM recheck_notice WHERE id IN (SELECT notice_id FROM recheck_notice_sent "
-                    "WHERE channel = 'telegram') AND (? = 0 OR id IN "
-                    "(SELECT notice_id FROM recheck_notice_sent WHERE channel = 'matrix'))", (matrix,))
+        con.execute("DELETE FROM recheck_notice WHERE (? = 0 OR id IN "
+                    "(SELECT notice_id FROM recheck_notice_sent WHERE channel = 'telegram')) AND (? = 0 OR id IN "
+                    "(SELECT notice_id FROM recheck_notice_sent WHERE channel = 'matrix'))",
+                    ("telegram" in channels, "matrix" in channels))
 
 
 def record_publication(con: sqlite3.Connection, build: int, previous: int | None) -> int:

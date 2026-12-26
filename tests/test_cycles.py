@@ -183,12 +183,35 @@ def test_reports_step_sends_privately_and_retries_only_the_failed_channel(monkey
 
     sent_to_matrix, seen = [], []
     (tmp_path / "a.txt").write_text("текст", encoding="utf-8")
+    monkeypatch.setenv("TG_BOT_TOKEN", "stub")
+    monkeypatch.setenv("TG_CHAT_ID", "42")
     monkeypatch.setattr(notify, "matrix_enabled", lambda: True)
     monkeypatch.setattr(notify, "send_matrix", lambda text, delivery_id: sent_to_matrix.append(delivery_id) or True)
     monkeypatch.setattr(notify, "send_telegram", lambda text, echo=True: seen.append(echo) or len(seen) == 2)
     assert reports._deliver_private(tmp_path) == 1
     assert reports._deliver_private(tmp_path) == 0
     assert seen == [False, False] and sent_to_matrix == ["report-a"]
+
+
+def test_matrix_only_confirms_messages_reports_and_rechecks(con, settings, monkeypatch):
+    from brands.steps import recheck, reports
+
+    delivered = []
+    monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "stub")
+    monkeypatch.setenv("MATRIX_ROOM_ID", "!room:matrix.example.invalid")
+    monkeypatch.setattr(notify, "send_matrix", lambda text, delivery_id=None: delivered.append(delivery_id) or True)
+    monkeypatch.setattr(notify, "send_telegram", lambda *a, **kw: pytest.fail("нет настроек Telegram"))
+    assert notify.send("проверка")
+    outbox = settings.reports_dir / "outbox"
+    outbox.mkdir(parents=True)
+    (outbox / "a.txt").write_text("текст", encoding="utf-8")
+    status = reports.status(con, settings.reports_dir)
+    assert status["telegram_pending"] == 0 and status["matrix_pending"] == 1
+    assert reports._deliver_private(outbox) == 0
+    con.execute("INSERT INTO recheck_notice(edge_key, corrected) VALUES ('org:a|owner|org:b', 0)")
+    recheck._send_notices(con)
+    assert con.execute("SELECT COUNT(*) FROM recheck_notice").fetchone()[0] == 0
+    assert delivered == [None, "report-a", "recheck-1"]
 
 
 def test_notify_posts_to_telegram(monkeypatch):
@@ -414,7 +437,7 @@ def test_idle_nightly_rechecks_an_existing_egrul_problem(shared_con, settings, m
 
 
 def test_notify_duplicates_to_matrix_without_leaking_text(monkeypatch, capsys):
-    # тот же текст — в комнату Matrix-двойника @cl_cd_as_bot; его отказ не меняет ответа и не выводит текст
+    # При отказе Matrix Telegram всё равно получает сообщение, но общей квитанции нет.
     seen = []
 
     class Response:
@@ -439,7 +462,8 @@ def test_notify_duplicates_to_matrix_without_leaking_text(monkeypatch, capsys):
     monkeypatch.setenv("MATRIX_ROOM_ID", "!room:matrix.example.invalid")
     monkeypatch.setenv("MATRIX_HOMESERVER", "https://matrix.example.invalid")
     monkeypatch.setattr(notify.urllib.request, "urlopen", fake_urlopen)
-    assert notify.send("Иванов Иван пишет: владелец другой", echo=False) is True
+    assert notify.send("Иванов Иван пишет: владелец другой", echo=False) is False
+    assert any(r.host == "api.telegram.org" for r in seen)
     mx = next(r for r in seen if "_matrix" in r.full_url)
     assert mx.get_method() == "PUT" and mx.get_header("Authorization") == "Bearer syt_stub"
     assert mx.full_url.startswith("https://matrix.example.invalid/_matrix/client/v3/rooms/%21room%3Amatrix.example.invalid/send/m.room.message/")

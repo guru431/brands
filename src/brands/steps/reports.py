@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -17,6 +18,7 @@ from pathlib import Path
 from brands import clock, notify, problems, resolve, store
 from brands.config import MissingSecret, SiteSettings, secret, ssh_command, validate_remote
 from brands.db import tx
+from brands.fsutil import write_atomic
 from brands.site.text import END_LABELS
 
 WHAT = {"owner": "владелец указан неверно", "share": "неверная доля", "ended": "связь прекращена",
@@ -116,8 +118,8 @@ def _send_outbox(outbox: Path, send: Callable[[str], bool]) -> int:
 
 def _deliver_private(outbox: Path) -> int:
     unsent = 0
-    matrix_enabled = notify.matrix_enabled()
-    telegram_available, matrix_available = True, matrix_enabled
+    channels = notify.delivery_channels()
+    telegram_available, matrix_available = "telegram" in channels, "matrix" in channels
     deadline = clock.monotonic() + DELIVERY_SECONDS
     for path in sorted(outbox.glob("*.txt")):
         line = _read_message(path)
@@ -135,7 +137,7 @@ def _deliver_private(outbox: Path) -> int:
             matrix_available = notify.send_matrix(text, delivery_id=f"report-{path.stem}")
             if matrix_available:
                 matrix.touch()
-        if telegram.exists() and (matrix.exists() or not matrix_enabled):
+        if all(path.with_suffix(f".{channel}").exists() for channel in channels):
             path.unlink()
             telegram.unlink(missing_ok=True)
             matrix.unlink(missing_ok=True)
@@ -146,7 +148,7 @@ def _deliver_private(outbox: Path) -> int:
 
 @contextmanager
 def queue_lock(directory: Path):
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(directory / ".queue-lock.sqlite", timeout=30)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         yield
@@ -164,8 +166,10 @@ def _run(con, settings, runner, send) -> dict[str, int]:
     if not source:
         print("reports: [site] reports_source пуст — забор жалоб пропущен", file=sys.stderr)
     inbox, bad, outbox = (settings.reports_dir / name for name in ("inbox", "bad", "outbox"))
-    inbox.mkdir(parents=True, exist_ok=True)
-    outbox.mkdir(parents=True, exist_ok=True)
+    for folder in (inbox, outbox):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "posix":  # mkdir не меняет права прежней очереди
+            folder.chmod(0o700)
     try:
         if source:
             validate_remote(source, "reports_source")
@@ -186,7 +190,7 @@ def _run(con, settings, runner, send) -> dict[str, int]:
             counts["errors"] += 1
             continue
         except ValueError:
-            bad.mkdir(parents=True, exist_ok=True)
+            bad.mkdir(mode=0o700, parents=True, exist_ok=True)
             dest = bad / path.name
             if dest.exists():
                 dest = bad / f"{path.stem}-{uuid.uuid4().hex}{path.suffix}"
@@ -211,9 +215,7 @@ def _run(con, settings, runner, send) -> dict[str, int]:
             con.execute("INSERT INTO report_file(name, report_id) VALUES (?, ?)", (path.name, cursor.lastrowid))
             if key:  # ещё не проверенное звено сохраняет место в очереди, проверенное встаёт в неё заново
                 store.enqueue_recheck(con, key, now)
-            tmp = outbox / f".{path.stem}.tmp"
-            tmp.write_text(line, encoding="utf-8")
-            tmp.replace(outbox / f"{path.stem}.txt")
+            write_atomic(outbox / f"{path.stem}.txt", line.encode("utf-8"))
         path.unlink()
         counts["reports" if key else "stale"] += 1
     counts["unsent"] = _send_outbox(outbox, send) if send is not None else _deliver_private(outbox)
@@ -268,10 +270,14 @@ def status(con: sqlite3.Connection, directory: Path) -> dict:
             key: counts[key] for key in ("reports", "stale", "unsent", "errors", "edges", "confirmed", "refuted",
                                          "unavailable", "stopped")
             if type(counts.get(key)) is int}})
+    channels = notify.delivery_channels()
+
+    def awaiting(channel: str) -> int:
+        return sum(not p.with_suffix(f".{channel}").is_file() for p in outgoing) if channel in channels else 0
+
     return {"inbox": len(incoming), "inbox_oldest_seconds": oldest(incoming),
             "outbox": len(outgoing), "outbox_oldest_seconds": oldest(outgoing),
-            "telegram_pending": sum(not p.with_suffix(".telegram").is_file() for p in outgoing),
-            "matrix_pending": sum(not p.with_suffix(".matrix").is_file() for p in outgoing) if notify.matrix_enabled() else 0,
+            "telegram_pending": awaiting("telegram"), "matrix_pending": awaiting("matrix"),
             "rechecks_pending": pending, "recheck_oldest_seconds": age(dt.datetime.fromisoformat(first)) if first else None,
             "recheck_notices": con.execute("SELECT COUNT(*) FROM recheck_notice").fetchone()[0],
             "corrections_pending": waiting, "corrections_published": published, "corrections": corrections,

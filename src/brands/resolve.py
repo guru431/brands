@@ -48,6 +48,10 @@ class Edge:
     def key(self) -> str:
         return f"{self.subject}|{self.relation}|{self.object}"
 
+    @property
+    def confirmed_holder(self) -> bool:
+        return self.relation == "holder" and self.level != "unconfirmed"
+
 
 def edge_id(key: str) -> str:
     """Короткий id звена «субъект|отношение|объект» для форм сайта и жалоб (одинаков на сайте и в конвейере)."""
@@ -180,8 +184,9 @@ def _confirm_trademark_links(edges: list[Edge], retailer_refs: frozenset[str], e
             if not enabled:
                 e = replace(e, level="unconfirmed")
             elif e.level == "unconfirmed":
-                holders = {h.object for h in by_subject.get(e.object, []) if h.relation == "holder"}
-                makers = {m.object for m in by_subject.get(e.subject, []) if m.relation == "manufacturer"}
+                holders = {h.object for h in by_subject.get(e.object, []) if h.confirmed_holder}
+                makers = {m.object for m in by_subject.get(e.subject, [])
+                          if m.relation == "manufacturer" and m.level != "unconfirmed"}
                 maker_group: set[str] = set()
                 for maker in makers:
                     maker_group.update(walk_up(by_subject, maker, controlled))
@@ -286,6 +291,13 @@ def consolidated(con: sqlite3.Connection, edges: list[Edge],
             listed[(f"org:{page.org}", page.url)] = f"org:{candidates[0]}"
     return frozenset((e.subject, e.object) for e in edges if e.relation == "owner"
                      and any(listed.get((e.subject, urls.get(sid))) == e.object for sid in e.source_ids))
+
+
+def snapshot_consolidated(con, edges, stats, settings, pages=None) -> frozenset[tuple[str, str]]:
+    """Сохранённое решение, включая пустое. Только для старых сборок восстанавливаем его по страницам групп."""
+    if "consolidated" in stats:
+        return frozenset(map(tuple, stats["consolidated"]))
+    return consolidated(con, edges, pages if pages is not None else owner_pages.load(settings.owner_pages_path))
 
 
 def _control_candidates(own: list[Edge], ref: str, controlled: Collection[tuple[str, str]]) -> set[str]:
@@ -399,7 +411,7 @@ def ownership_path(by_subject: dict[str, list[Edge]], start: str,
 def brand_starts(by_subject: dict[str, list[Edge]], brand_ref: str) -> tuple[str, list[str]]:
     own = by_subject.get(brand_ref, [])
     marks = [e.object for e in own if e.relation == "uses_trademark" and e.level != "unconfirmed"]
-    holders = sorted({h.object for tm in marks for h in by_subject.get(tm, []) if h.relation == "holder"})
+    holders = sorted({h.object for tm in marks for h in by_subject.get(tm, []) if h.confirmed_holder})
     if holders:
         return "trademark", holders
     makers = sorted({e.object for e in own if e.relation == "manufacturer" and e.level != "unconfirmed"})
@@ -408,13 +420,13 @@ def brand_starts(by_subject: dict[str, list[Edge]], brand_ref: str) -> tuple[str
     return "none", []
 
 
-def top_owners(edges: list[Edge],
-               controlled: Collection[tuple[str, str]] = ()) -> dict[str, tuple[str, list[str]]]:
+def top_owners(edges: list[Edge], controlled: Collection[tuple[str, str]] = (),
+               combined: dict | None = None) -> dict[str, tuple[str, list[str]]]:
     by_subject = index(edges)
     result = {}
     for brand in sorted({e.subject for e in edges if e.subject.startswith("brand:")}):
         kind, starts = brand_starts(by_subject, brand)
-        paths = (ownership_path(by_subject, s, controlled) for s in starts)
+        paths = (ownership_path(by_subject, s, controlled, combined) for s in starts)
         result[brand] = (kind, sorted({path[-1] for path, end in paths if end is None}))
     return result
 
@@ -487,10 +499,10 @@ def _run(con: sqlite3.Connection, settings, accept_held: bool, reviewed_build: i
                          inactive_marks=inactive, makers=labels,
                          consolidation=lambda candidates: consolidated(con, candidates, pages))
     controlled = consolidated(con, edges, pages)
-    tops = top_owners(edges, controlled)
-    # юрлица, где источники называют разных контролирующих владельцев: цепочка на них остановлена
     by_subject = index(edges)
     combined = {ref: group for ref in by_subject if (group := combined_control(by_subject, ref, controlled)[0])}
+    tops = top_owners(edges, controlled, combined)
+    # юрлица, где источники называют разных контролирующих владельцев: цепочка на них остановлена
     conflicts = sum(1 for ref in by_subject if control_conflict(by_subject, ref, controlled))
     new_edges = {e.key: e for e in edges}
     ratio_shelf = ratio_assignment = 0.0

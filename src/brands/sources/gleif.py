@@ -17,6 +17,10 @@ PAGE_SIZE = 50
 VALID_LEI = ("ISSUED", "PENDING_TRANSFER", "PENDING_ARCHIVAL")
 
 
+class GleifRecordError(FetchError):
+    """Источник ответил, но конкретная запись не пригодна для построения цепочки."""
+
+
 @dataclass(frozen=True)
 class LeiRecord:
     lei: str
@@ -38,7 +42,7 @@ class Parent:
 
 def _check_lei(lei):
     if not isinstance(lei, str) or not re.fullmatch("[A-Z0-9]{20}", lei):
-        raise FetchError("GLEIF: неверный LEI")
+        raise GleifRecordError("GLEIF: неверный LEI")
 
 
 def _record(item: dict) -> LeiRecord:
@@ -51,7 +55,7 @@ def _record(item: dict) -> LeiRecord:
     country = (entity.get("legalAddress") or {}).get("country")
     _check_lei(lei)
     if country is not None and (not isinstance(country, str) or not re.fullmatch("[A-Z]{2}", country)):
-        raise FetchError("GLEIF: неверный код страны")
+        raise GleifRecordError("GLEIF: неверный код страны")
     return LeiRecord(lei=lei, name=legal, country=country,
                      registered_as=entity.get("registeredAs"),
                      names=tuple(dict.fromkeys(n for n in (legal, *others) if n)),
@@ -71,9 +75,9 @@ def parse_records(data: dict) -> list[LeiRecord]:
     if isinstance(items, dict):
         items = [items]
     try:
-        return [_record(i) for i in items if isinstance(i, dict)]
+        return [_record(i) for i in items]
     except (AttributeError, TypeError) as exc:
-        raise FetchError("GLEIF: неверный формат записи") from exc
+        raise GleifRecordError("GLEIF: неверный формат записи") from exc
 
 
 # Юридические формы и служебные слова — не часть имени: «SANPELLEGRINO S.P.A» = «Sanpellegrino» с этикетки.
@@ -168,7 +172,7 @@ class Gleif:
                         return []  # неполная выдача не доказывает уникальность
             for record in parse_records(data):
                 if not record.lei or not record.name:
-                    raise FetchError(f"GLEIF: неполная запись на {what}")
+                    raise GleifRecordError(f"GLEIF: неполная запись на {what}")
                 records.setdefault(record.lei, record)
                 if len(records) > MAX_PAGES * PAGE_SIZE:
                     return []
@@ -209,10 +213,10 @@ class Gleif:
         records = parse_records(data or {})
         if records:
             if len(records) != 1 or not records[0].lei or not records[0].name:
-                raise FetchError(f"GLEIF: некорректная запись родителя {lei}")
+                raise GleifRecordError(f"GLEIF: некорректная запись родителя {lei}")
             return Parent(records[0], None), fetched.content, url
         if data and data["data"] not in (None, []):
-            raise FetchError(f"GLEIF: некорректная запись родителя {lei}")
+            raise GleifRecordError(f"GLEIF: некорректная запись родителя {lei}")
         ex_url = f"{url}-reporting-exception"
         exception = self.http.get(ex_url, robots=False)
         data = _data(exception, f"исключение {lei}", missing_ok=True)
@@ -222,5 +226,5 @@ class Gleif:
         attrs = entry.get("attributes") if isinstance(entry, dict) else None
         reason = attrs.get("reason") if isinstance(attrs, dict) else None
         if not isinstance(reason, str) or not reason:
-            raise FetchError(f"GLEIF: некорректное исключение {lei}")
+            raise GleifRecordError(f"GLEIF: некорректное исключение {lei}")
         return Parent(None, reason), exception.content, ex_url

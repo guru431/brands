@@ -29,6 +29,8 @@ def pytest_configure():
 @pytest.fixture(autouse=True)
 def _frozen_env(monkeypatch):
     monkeypatch.setenv("BRANDS_NO_DOTENV", "1")
+    for key in ("TG_BOT_TOKEN", "TG_CHAT_ID", "MATRIX_ACCESS_TOKEN", "MATRIX_ROOM_ID", "MATRIX_HOMESERVER"):
+        monkeypatch.delenv(key, raising=False)
     clock.set_now(FIXED_NOW)
     yield
     clock.set_now(None)

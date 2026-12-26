@@ -96,6 +96,13 @@ def test_unrelated_holder_leaves_link_unconfirmed(con):
     assert resolve.top_owners(list(edges.values()))["brand:d"] == ("manufacturer", ["org:ch"])
 
 
+def test_unconfirmed_holder_does_not_confirm_a_trademark(con):
+    add(con, "brand:d", "manufacturer", "org:m", src(con, "retailer", "magnit.ru"))
+    add(con, "brand:d", "uses_trademark", "tm:1", src(con, "press", "one.ru"))
+    add(con, "tm:1", "holder", "org:m", src(con, "press", "one.ru"))
+    assert build(con)["brand:d|uses_trademark|tm:1"].level == "unconfirmed"
+
+
 def test_retailer_holder_confirms_and_switch_disables(con):
     chain(con, holder="org:ru:2310031475")
     retailers = frozenset({"org:ru:2310031475"})
@@ -603,6 +610,26 @@ def test_combined_control_excludes_conflicting_and_cyclic_votes():
     assert resolve.walk_up(resolve.index(edges), "a") == ["a", "d"]
     for bad in [edge("b", "e", 70), edge("d", "b", 100), edge("d", "a", 100)]:
         assert resolve.controlling(resolve.index(edges + [bad]), "a") is None
+
+
+def test_shared_manufacturer_uses_the_builds_combined_control(con, settings, monkeypatch):
+    for brand in ("a", "b"):
+        add(con, f"brand:{brand}", "manufacturer", "org:m", src(con, "retailer", "magnit.ru", brand))
+    for parent in ("x", "y"):
+        add(con, "org:m", "owner", f"org:{parent}", src(con, "registry", "egrul"), share_exact=30)
+        add(con, f"org:{parent}", "owner", "org:g", src(con, "registry", "egrul", parent), share_exact=100)
+    calculate, calls = resolve.combined_control, []
+
+    def counted(index, ref, controlled):
+        calls.append(ref)
+        return calculate(index, ref, controlled)
+
+    monkeypatch.setattr(resolve, "combined_control", counted)
+    result = resolve.run(con, settings)
+    assert result.stats["combined_control"] == {"org:m": "org:g"}
+    assert resolve.load_build_tops(con, result.build_id) == {
+        "brand:a": ("manufacturer", ["org:g"]), "brand:b": ("manufacturer", ["org:g"])}
+    assert calls.count("org:m") == 1
 
 
 def test_assignment_of_one_group_to_previously_unknown_brands_is_held(con, settings):
