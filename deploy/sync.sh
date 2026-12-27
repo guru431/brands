@@ -46,7 +46,8 @@ if [[ $suffix == "$RELEASE" || ! $suffix =~ ^[a-zA-Z0-9]{8}$ ]]; then
   echo 'Сервер вернул неожиданный путь выпуска' >&2
   exit 1
 fi
-if ! git archive "$REVISION" src config deploy pyproject.toml constraints.txt | "${SSH[@]}" "cat > '$RELEASE/input.tar'"; then
+if ! git archive "$REVISION" src config deploy tools/check_transfers.py pyproject.toml constraints.txt |
+    "${SSH[@]}" "cat > '$RELEASE/input.tar'"; then
   "${SSH[@]}" "rm -f -- '$RELEASE/input.tar' && rmdir -- '$RELEASE'"
   exit 1
 fi

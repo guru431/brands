@@ -273,12 +273,35 @@ def test_failure_without_config_uses_project_root(tmp_path, monkeypatch, relativ
     assert (root / (relative or "data/brands.sqlite")).with_name("problems.json").is_file()
 
 
+def test_schedule_change_keeps_previous_completions_and_checks_new_windows(con, settings):
+    import datetime as dt
+
+    from brands import clock, store
+
+    def overdue(now):
+        clock.set_now(dt.datetime.fromisoformat(now + "+03:00"))
+        assert cli.main(["check-schedule"]) == 0
+        return problems.load(settings).keys() & {"schedule:monthly", "schedule:weekly", "schedule:backup"}
+
+    store.meta_set(con, "cycle_completed:monthly", "2026-12-03T01:33:35+00:00")
+    store.meta_set(con, "cycle_completed:weekly", "2026-12-20T02:16:02+00:00")
+    assert overdue("2026-12-26T19:00") == {"schedule:backup"}
+    store.meta_set(con, "backup_verified_at", "2026-12-27T00:55:00+03:00")
+    store.meta_set(con, "cycle_completed:weekly", "2026-12-27T05:16:00+03:00")
+    assert overdue("2026-12-27T12:19") == set()
+    assert overdue("2026-12-27T12:20") == {"schedule:weekly"}
+    store.meta_set(con, "cycle_completed:weekly", "2026-12-27T08:16:00+03:00")
+    assert overdue("2026-12-27T19:00") == set()
+    assert overdue("2026-12-28T03:04") == set()
+    assert overdue("2026-12-28T03:05") == {"schedule:backup"}
+
+
 def test_monthly_completion_expires_when_the_next_window_closes(con, settings):
     import datetime as dt
 
     from brands import clock, store
 
-    store.meta_set(con, "cycle_completed:monthly", "2026-12-03T10:00:00+00:00")
+    store.meta_set(con, "cycle_completed:monthly", "2026-12-03T01:33:35+00:00")
     for now, overdue in [("2027-01-02T19:00", False), ("2027-01-04T00:39", False),
                          ("2027-01-04T00:40", True), ("2027-01-04T19:00", True)]:
         clock.set_now(dt.datetime.fromisoformat(now + "+03:00"))

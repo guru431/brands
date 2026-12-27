@@ -815,11 +815,22 @@ def cmd_check_schedule(ctx: Ctx, args) -> int:
     if ctx.settings.site.publish_target:
         checks.append(("publish", day, 3, 40, 4, dt.timedelta(days=1),
                        store.meta_get(ctx.read_con, "published_site_at")))
-    for name, date, hour, minute, hours, interval, observed in checks:
+
+    # В выпуске от 26.12.2026 сдвинулись weekly и monthly. До первого
+    # нового срока проверяется ещё прежнее окно, в том числе в начале января.
+    def window(name, date, hour, minute, hours):
+        extra = 20
+        if date < dt.date(2026, 12, 26) and name in ("weekly", "monthly"):
+            hour, minute = (5, 10) if name == "weekly" else (4, 20)
+            extra = 5
         start = dt.datetime.combine(date, dt.time(hour, minute), now.tzinfo)
-        if now < start + dt.timedelta(hours=hours, minutes=20):
+        return start, start + dt.timedelta(hours=hours, minutes=extra)
+
+    for name, date, hour, minute, hours, interval, observed in checks:
+        start, deadline = window(name, date, hour, minute, hours)
+        if now < deadline:
             older = date - interval if interval else (date.replace(day=1) - dt.timedelta(days=1)).replace(day=3)
-            start = dt.datetime.combine(older, start.timetz())
+            start, _ = window(name, older, hour, minute, hours)
         key = f"schedule:{name}"
         if observed and dt.datetime.fromisoformat(observed) >= start:
             problems.clear(ctx.settings, key)

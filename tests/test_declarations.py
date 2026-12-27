@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from brands import clock, resolve, store
+from brands import clock, health, resolve, store
 from brands.http import Http
 from brands.persons import find_leaks
 from brands.sources import fsa
@@ -275,6 +275,12 @@ def test_section_link_goes_when_its_pair_is_banned_later(con, settings):
     declarations.check(con, dcon, settings)
     assert con.execute("SELECT outcome FROM maker_check WHERE brand_id = 'alenka'").fetchone()[0] == "none"
     assert ("brand:alenka", "manufacturer", "org:ru:0500005416") not in published_edges(con, settings)
+    assert health.check_db(con, settings) == {}
+    assert con.execute("SELECT COUNT(*) FROM manufacturer_inferred").fetchone()[0] == 1
+    # Утверждение из самого реестра нельзя помечать как перенос по карточке.
+    con.execute("INSERT INTO manufacturer_inferred SELECT c.id FROM claim c JOIN source s ON s.id=c.source_id "
+                "WHERE c.relation='manufacturer' AND s.kind='registry'")
+    assert health.check_db(con, settings) == {"inferred": 1}
 
 
 def test_empty_period_is_a_format_error_and_keeps_former_rows(settings):
@@ -407,6 +413,38 @@ def test_same_name_in_the_same_section_is_reused(con, settings):
     transfer = declarations.explain(con, dcon, settings, "korkunov", "марс")["transfer"]
     assert transfer["origin"] == "snickers" and transfer["roles"] == ["изготовитель"]
     assert declarations.review(con, 5)["соседняя марка"]["sample"][0]["declaration"] == transfer["decl_no"]
+
+
+def test_missing_transfers_rehearsal_preserves_both_databases(con, settings):
+    from brands import db
+    from tools.check_transfers import rehearse
+
+    shelf_pair(con, "Snickers", "Марс", "candy-chocolate")
+    shelf_pair(con, "Коркунов", "Марс", "candy-chocolate")
+    shelf_pair(con, "Хрустим", "Марс", "chips")
+    dcon = mirror(con, settings, ("SNICKERS", ('ООО "МАРС"', "5045016560")))
+    # Старая сверка оставляла только исход и ИНН. Для второй пары раздел уже другой.
+    con.executemany("INSERT INTO maker_check(brand_id,name_norm,outcome,inn,checked_at) "
+                    "VALUES (?, 'марс', 'new_section', '5045016560', ?)",
+                    [(brand, clock.now_iso()) for brand in ("korkunov", "khrustim")])
+    dcon.execute("DROP TABLE decl_revoked")
+    before = db.dump_text(con), db.dump_text(dcon)
+    result = rehearse(settings)
+    assert result["before"] == {"missing_transfer": 2}
+    assert result["checked_at"] == {clock.now_iso(): 2}
+    assert result["outcomes"] == {"new_section": 1, "none": 1}
+    assert result["restored_same_inn"] == 1 and result["after"] == {}
+    assert not result["revocations_available"]
+    assert (db.dump_text(con), db.dump_text(dcon)) == before
+    assert health.check_db(con, settings) == {"missing_transfer": 2}
+    dcon.executescript(fsa.MIRROR_SCHEMA)
+    dcon.execute("INSERT INTO decl_revoked SELECT period, number FROM decl")
+    revoked = rehearse(settings)
+    assert revoked["revocations_available"] and revoked["restored_same_inn"] == 0
+    assert revoked["outcomes"] == {"none": 2}
+    dcon.execute("DELETE FROM decl_archive")
+    with pytest.raises(ValueError, match="загрузка выпуска"):
+        rehearse(settings)
 
 
 def test_transfer_requires_overlap_with_the_declaration_sections(con, settings):

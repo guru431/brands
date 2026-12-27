@@ -10,7 +10,7 @@ def check_db(con, settings) -> dict[str, int]:
     actual = migrations.version(con)
     if actual != migrations.VERSION:
         return {"schema_actual": actual, "schema_required": migrations.VERSION}
-    required = {"brand", "org", "tm_registry", "claim", "maker_check", "declaration_transfer", "declaration_match",
+    required = {"brand", "org", "tm_registry", "source", "claim", "maker_check", "declaration_transfer", "declaration_match",
                 "declaration_role", "manufacturer_inferred", "recheck", "shelf_item", "brand_category"}
     missing = required - {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if missing:
@@ -37,11 +37,11 @@ def check_db(con, settings) -> dict[str, int]:
           "WHERE k.outcome IS NULL OR k.outcome NOT IN ('confirmed','replaced','new','foreign')")
     count("role", "SELECT 1 FROM declaration_role d LEFT JOIN maker_check k USING(brand_id,name_norm) "
           "WHERE k.source_id IS NOT d.source_id OR k.decl_no IS NOT d.number")
+    # Метка относится к версии карточки. После новой сверки она по-прежнему нужна
+    # makers.legacy_links, иначе снятый перенос станет самостоятельным основанием.
     count("inferred", "SELECT 1 FROM manufacturer_inferred i JOIN claim c ON c.id=i.claim_id "
-          "WHERE c.relation != 'manufacturer' OR NOT EXISTS (SELECT 1 FROM maker_check k "
-          "JOIN shelf_item s ON s.brand_id=k.brand_id AND s.manufacturer_norm=k.name_norm "
-          "WHERE k.brand_id=substr(c.subject,7) AND k.outcome='new_section' AND k.org_id=substr(c.object,5) "
-          "AND s.source_id=c.source_id)")
+          "JOIN source s ON s.id=c.source_id WHERE c.relation != 'manufacturer' OR s.kind != 'retailer' "
+          "OR c.subject NOT LIKE 'brand:%' OR c.object NOT LIKE 'org:%'")
     count("recheck", "SELECT 1 FROM recheck r WHERE r.done_at IS NULL AND NOT EXISTS "
           "(SELECT 1 FROM claim c WHERE c.subject || '|' || c.relation || '|' || c.object = r.edge_key)")
     for table in ("shelf_item", "brand_category"):
