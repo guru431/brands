@@ -816,11 +816,11 @@ def cmd_check_schedule(ctx: Ctx, args) -> int:
         checks.append(("publish", day, 3, 40, 4, dt.timedelta(days=1),
                        store.meta_get(ctx.read_con, "published_site_at")))
 
-    # В выпуске от 26.12.2026 сдвинулись weekly и monthly. До первого
-    # нового срока проверяется ещё прежнее окно, в том числе в начале января.
+    # Последний weekly по прежнему расписанию прошёл 27.12.2026.
+    # До первого нового срока проверяется ещё прежнее окно.
     def window(name, date, hour, minute, hours):
         extra = 20
-        if date < dt.date(2026, 12, 26) and name in ("weekly", "monthly"):
+        if date <= dt.date(2026, 12, 27) and name in ("weekly", "monthly"):
             hour, minute = (5, 10) if name == "weekly" else (4, 20)
             extra = 5
         start = dt.datetime.combine(date, dt.time(hour, minute), now.tzinfo)

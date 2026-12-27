@@ -287,13 +287,17 @@ def test_schedule_change_keeps_previous_completions_and_checks_new_windows(con, 
     store.meta_set(con, "cycle_completed:weekly", "2026-12-20T02:16:02+00:00")
     assert overdue("2026-12-26T19:00") == {"schedule:backup"}
     store.meta_set(con, "backup_verified_at", "2026-12-27T00:55:00+03:00")
-    store.meta_set(con, "cycle_completed:weekly", "2026-12-27T05:16:00+03:00")
-    assert overdue("2026-12-27T12:19") == set()
-    assert overdue("2026-12-27T12:20") == {"schedule:weekly"}
-    store.meta_set(con, "cycle_completed:weekly", "2026-12-27T08:16:00+03:00")
+    store.meta_set(con, "cycle_completed:weekly", "2026-12-27T02:18:06+00:00")
     assert overdue("2026-12-27T19:00") == set()
     assert overdue("2026-12-28T03:04") == set()
     assert overdue("2026-12-28T03:05") == {"schedule:backup"}
+
+    store.meta_set(con, "backup_verified_at", "2027-01-03T00:55:00+03:00")
+    assert overdue("2027-01-03T12:19") == set()
+    store.meta_set(con, "cycle_completed:weekly", "2027-01-03T05:16:00+03:00")
+    assert overdue("2027-01-03T12:20") == {"schedule:weekly"}
+    store.meta_set(con, "cycle_completed:weekly", "2027-01-03T08:16:00+03:00")
+    assert overdue("2027-01-03T19:00") == set()
 
 
 def test_monthly_completion_expires_when_the_next_window_closes(con, settings):
